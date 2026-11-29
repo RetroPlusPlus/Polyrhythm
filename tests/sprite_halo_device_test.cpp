@@ -31,6 +31,19 @@
 #include "retropp/renderer.h"
 #include "retropp/viewport.h"
 
+// After every other header, so nothing above sees its macros; `near` and `far` are empty macros there, and a
+// case below names a local `far`.
+#if defined(_WIN32) && defined(_M_X64)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#undef near
+#undef far
+
+#include <cstdint>
+#include <cstdio>
+#endif
+
 namespace golden_scenes {
 // The sprite_halo golden scene (golden_readback_test.cpp): two Bloom sprites on a translucent Multiply layer,
 // a Glow sprite and an edge-hanging Bloom sprite on a Normal layer above, over a pale-then-dark backdrop.
@@ -48,20 +61,113 @@ inline constexpr bool kDeviceOptional = true;
 inline constexpr bool kDeviceOptional = false;
 #endif
 
+#if defined(_WIN32) && defined(_M_X64)
+// Diagnostics for the D3D12 device on Windows x64: where a fault lands, what the D3D12 debug layer reports.
+
+// One stack frame as module path + offset from the module's base.
+void printFrame(int index, DWORD64 pc) {
+    HMODULE module = nullptr;
+    char    path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(static_cast<std::uintptr_t>(pc)), &module)) {
+        GetModuleFileNameA(module, path, MAX_PATH);
+    }
+    std::fprintf(stderr, "fault:   #%02d %s +0x%llx\n", index, path,
+                 static_cast<unsigned long long>(pc - reinterpret_cast<std::uintptr_t>(module)));
+}
+
+// Reports an access violation, a fail-fast, an illegal instruction or a breakpoint as it is raised, before any
+// handler runs: the code, the address it touched, and the faulting thread's stack unwound from its context.
+LONG CALLBACK reportFault(EXCEPTION_POINTERS* info) {
+    const DWORD code = info->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != 0xC0000409u && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_BREAKPOINT) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    std::fprintf(stderr, "fault: exception 0x%08lx", static_cast<unsigned long>(code));
+    if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters >= 2) {
+        const ULONG_PTR kind = info->ExceptionRecord->ExceptionInformation[0];
+        std::fprintf(stderr, ", %s of 0x%llx", kind == 0 ? "read" : (kind == 1 ? "write" : "execute"),
+                     static_cast<unsigned long long>(info->ExceptionRecord->ExceptionInformation[1]));
+    }
+    std::fprintf(stderr, "\n");
+    CONTEXT context = *info->ContextRecord;
+    for (int i = 0; i < 48 && context.Rip != 0; ++i) {
+        printFrame(i, context.Rip);
+        DWORD64           imageBase = 0;
+        PRUNTIME_FUNCTION function  = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr);
+        if (function == nullptr) {  // a leaf: the return address is at the stack pointer
+            context.Rip = *reinterpret_cast<DWORD64*>(static_cast<std::uintptr_t>(context.Rsp));
+            context.Rsp += 8;
+            continue;
+        }
+        PVOID   handlerData = nullptr;
+        DWORD64 establisher = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, function, &context, &handlerData, &establisher,
+                         nullptr);
+    }
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// Every SDL log line to stderr, which the test runner captures.
+void SDLCALL logToStderr(void*, int category, SDL_LogPriority priority, const char* message) {
+    std::fprintf(stderr, "sdl[%d/%d]: %s\n", category, static_cast<int>(priority), message);
+    std::fflush(stderr);
+}
+
+// Where the engine's and SDL's code sit in the test binary, so a frame's offset can be placed.
+void printAnchors() {
+    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleA(nullptr));
+    const auto at   = [&](const char* name, std::uintptr_t fn) {
+        std::fprintf(stderr, "anchor: %s +0x%llx\n", name, static_cast<unsigned long long>(fn - base));
+    };
+    at("SDL_CreateGPUTexture", reinterpret_cast<std::uintptr_t>(&SDL_CreateGPUTexture));
+    at("SDL_BeginGPURenderPass", reinterpret_cast<std::uintptr_t>(&SDL_BeginGPURenderPass));
+    at("SDL_BindGPUFragmentSamplers", reinterpret_cast<std::uintptr_t>(&SDL_BindGPUFragmentSamplers));
+    at("SDL_BindGPUFragmentStorageTextures", reinterpret_cast<std::uintptr_t>(&SDL_BindGPUFragmentStorageTextures));
+    at("SDL_DrawGPUPrimitives", reinterpret_cast<std::uintptr_t>(&SDL_DrawGPUPrimitives));
+    at("SDL_CopyGPUTextureToTexture", reinterpret_cast<std::uintptr_t>(&SDL_CopyGPUTextureToTexture));
+    at("SDL_SubmitGPUCommandBufferAndAcquireFence",
+       reinterpret_cast<std::uintptr_t>(&SDL_SubmitGPUCommandBufferAndAcquireFence));
+    at("SDL_ReleaseGPUTexture", reinterpret_cast<std::uintptr_t>(&SDL_ReleaseGPUTexture));
+    at("retropp::hashFrameStructure", reinterpret_cast<std::uintptr_t>(&retropp::hashFrameStructure));
+}
+#endif
+
 class SpriteHaloDevice : public ::testing::Test {
 protected:
     static inline SDL_GPUDevice* device_ = nullptr;
     static inline std::string    initError_;
 
     static void SetUpTestSuite() {
+#if defined(_WIN32) && defined(_M_X64)
+        AddVectoredExceptionHandler(1, reportFault);
+        SDL_SetHint(SDL_HINT_ASSERT, "abort");
+        SDL_SetLogOutputFunction(logToStderr, nullptr);
+        SDL_SetLogPriorities(SDL_LOG_PRIORITY_VERBOSE);
+        printAnchors();
+        constexpr bool kDebugMode = true;
+#else
+        constexpr bool kDebugMode = false;
+#endif
         if (!SDL_Init(SDL_INIT_VIDEO)) {
             initError_ = std::string("SDL_Init(SDL_INIT_VIDEO) failed: ") + SDL_GetError();
             return;
         }
         device_ = SDL_CreateGPUDevice(
             SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_METALLIB,
-            /*debug_mode=*/false, /*name=*/nullptr);
+            /*debug_mode=*/kDebugMode, /*name=*/nullptr);
         if (!device_) initError_ = std::string("SDL_CreateGPUDevice failed: ") + SDL_GetError();
+#if defined(_WIN32) && defined(_M_X64)
+        if (device_) {
+            const SDL_PropertiesID props = SDL_GetGPUDeviceProperties(device_);
+            std::fprintf(stderr, "device: %s | driver %s | %s\n",
+                         SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_NAME_STRING, "?"),
+                         SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, "?"),
+                         SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING, "?"));
+        }
+#endif
     }
     static void TearDownTestSuite() {
         if (device_) {
