@@ -34,7 +34,7 @@ Active development. The core is in place and exercised end to end by a real cons
 - **Run loop & timing** — fixed-step simulation with sim/render decoupling, frame interpolation across the ticks a frame actually ran, a per-layer declaration of how often a world advances (a simulation on a divider eases across the ticks it takes), and a host-selected timing profile.
 - **Worker pool** — one pool of worker threads sized from the machine's cores, that a tick hands a batch of independent jobs at its end and collects at the start of the next: the workers step while the main thread renders, and the result is a plain loop's at every worker count.
 - **Platform & input** — SDL3 window, `SDL_GPU` device and event pump; native fullscreen and high-DPI; an action-based input surface — a game declares its own actions, binds each to any number of sources, and the input surface resolves them per controller family; a controls screen captures the player's next press as a source to bind.
-- **Rendering** — an `SDL_GPU` pipeline with an internal viewport, a window-filling integer/letterbox blit (nearest/bilinear), and a layered compositor:
+- **Rendering** — an `SDL_GPU` pipeline with an internal viewport, a window-filling blit at a whole or fractional scale with the console's pixel aspect (nearest/bilinear), and a layered compositor:
   - arbitrary Z-sorted tile and sprite layers, indexed atlases with runtime palettes
   - per-layer and per-sprite alpha, geometric transforms (scale/rotate/skew/perspective), tilemap wrap modes, PNG image ingestion — indexed sheets, and truecolor images shown as layers
   - blend modes, a frame-level color modifier/blend, and region-confined effects with analytic and mask-based shapes

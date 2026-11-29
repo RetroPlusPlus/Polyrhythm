@@ -14,12 +14,14 @@
 #include "retropp/asset_registry.h"  // detail::findEmbeddedAsset
 #include "retropp/frame_timing.h"    // frameTiming() — the run loop's sub-tick factor + tick signal
 #include "retropp/geometry.h"
+#include "retropp/output_rect.h"     // publishOutputRect() — the rect the blit drew, for the pointer map
 #include "retropp/postprocess.h"
 #include "retropp/shader_format.h"
 #include "retropp/shader_registry.h"
 #include "store_upload.h"            // detail::paletteAppend / atlasRect / grownCapacity
 #include "shaders/generated/blend_frag.h"
 #include "shaders/generated/blit_frag.h"
+#include "shaders/generated/blit_fractional_frag.h"
 #include "shaders/generated/blit_vert.h"
 #include "shaders/generated/emission_blur_frag.h"
 #include "shaders/generated/emission_composite_frag.h"
@@ -56,9 +58,14 @@ namespace retropp {
 namespace {
 
 // The backdrop the viewport pass clears to before compositing (opaque black, behind every
-// layer) and the letterbox bars around the scaled viewport on the swapchain.
+// layer) and the bars around the scaled viewport on the swapchain and on captureOutput's target.
 constexpr SDL_FColor kBackdropClear{0.0f, 0.0f, 0.0f, 1.0f};
 constexpr SDL_FColor kLetterboxClear{0.0f, 0.0f, 0.0f, 1.0f};
+
+// The color format of captureOutput's offscreen target, the target that stands in for the window: 8 bits a
+// channel like a swapchain, so the blit's write quantizes the way a present does and the download is packed
+// Rgba8 as it lands.
+constexpr SDL_GPUTextureFormat kOutputCaptureFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 
 // The offscreen color intermediates — the viewport composite target, the post-process ping-pong
 // scratch, and the per-layer effect scratch — and the captureViewport download all use this format.
@@ -511,6 +518,16 @@ struct HaloCompositeFragUniforms {
 static_assert(sizeof(HaloCompositeFragUniforms) == 16,
               "HaloCompositeFragUniforms must match the halo_composite.frag cbuffer");
 
+// Fractional-blit uniform — must match blit_fractional.frag.hlsl's cbuffer exactly (two 16-byte registers, in
+// output pixels and compose texels per axis): the fit rect's origin, the texels one output pixel spans and its
+// reciprocal, and one over the compose grid's size. Filled by drawBlit from the rect it draws into.
+struct BlitFractionalFragUniforms {
+    float originX, originY, texelsPerPixelX, texelsPerPixelY;  // register 0
+    float pixelsPerTexelX, pixelsPerTexelY, invSourceW, invSourceH;  // register 1
+};
+static_assert(sizeof(BlitFractionalFragUniforms) == 32,
+              "BlitFractionalFragUniforms must match the blit_fractional.frag cbuffer");
+
 // Scratch buffer size for a custom effect's cbuffer. A custom shader declares its OWN cbuffer
 // (its own named params); the build reflects it and generates a packer (custom_effect_packers.h) that
 // writes those params' bytes from the effect's inline fields. The renderer hands the packer a buffer this
@@ -952,6 +969,36 @@ SDL_GPUShader* createShader(SDL_GPUDevice* device, SDL_GPUShaderStage stage,
     return shader;
 }
 
+// A blit pipeline writing `format`: the fullscreen-triangle blit.vert with `fragment` over one sampled texture
+// (the composed viewport) and `uniformBuffers` fragment uniform buffers, no blending — the blit replaces what it
+// covers. Throws std::runtime_error (via fail, naming `what`) when SDL cannot create it.
+SDL_GPUGraphicsPipeline* createBlitPipeline(SDL_GPUDevice* device, const ShaderVariants& fragment,
+                                            Uint32 uniformBuffers, SDL_GPUTextureFormat format, const char* what) {
+    SDL_GPUShader* vertexShader   = createShader(device, SDL_GPU_SHADERSTAGE_VERTEX, shaders::blit_vert, 0);
+    SDL_GPUShader* fragmentShader = createShader(device, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment, 1, 0,
+                                                 uniformBuffers);
+
+    SDL_GPUColorTargetDescription colorTarget{};
+    colorTarget.format = format;
+
+    SDL_GPUGraphicsPipelineCreateInfo pipeline{};
+    pipeline.vertex_shader                         = vertexShader;
+    pipeline.fragment_shader                       = fragmentShader;
+    pipeline.primitive_type                        = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pipeline.rasterizer_state.fill_mode            = SDL_GPU_FILLMODE_FILL;
+    pipeline.rasterizer_state.cull_mode            = SDL_GPU_CULLMODE_NONE;
+    pipeline.rasterizer_state.front_face           = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    pipeline.multisample_state.sample_count        = SDL_GPU_SAMPLECOUNT_1;
+    pipeline.target_info.color_target_descriptions = &colorTarget;
+    pipeline.target_info.num_color_targets         = 1;
+    SDL_GPUGraphicsPipeline* created = SDL_CreateGPUGraphicsPipeline(device, &pipeline);
+
+    SDL_ReleaseGPUShader(device, vertexShader);
+    SDL_ReleaseGPUShader(device, fragmentShader);
+    if (!created) fail(what);
+    return created;
+}
+
 }  // namespace
 
 const Renderer* Renderer::instance_ = nullptr;
@@ -1061,7 +1108,7 @@ Renderer::Renderer(SDL_GPUDevice* device, SDL_Window* window, ViewportResolution
 
     // Nearest filtering, clamped — the faithful default (bilinear is a runtime SamplingMode;
     // CRT-style filters are a post-process stage). Shared by the tile compositor (atlas sampling)
-    // and the blit (viewport sampling).
+    // and the ScaleMode::Integer blit under SamplingMode::Nearest (viewport sampling).
     SDL_GPUSamplerCreateInfo samplerInfo{};
     samplerInfo.min_filter     = SDL_GPU_FILTER_NEAREST;
     samplerInfo.mag_filter     = SDL_GPU_FILTER_NEAREST;
@@ -1073,9 +1120,10 @@ Renderer::Renderer(SDL_GPUDevice* device, SDL_Window* window, ViewportResolution
     if (!sampler_) fail("SDL_CreateGPUSampler failed");
 
     // Bilinear filtering, same CLAMP_TO_EDGE so the viewport edge never bleeds the letterbox —
-    // the blit-only alternate the renderer binds under SamplingMode::Bilinear. The
-    // tile/atlas path keeps the nearest sampler above; only the final viewport→swapchain blit
-    // swaps to this one. Sampler state is pipeline-independent, so this needs no shader change.
+    // the alternate the blit binds under SamplingMode::Bilinear, and the fetch the fractional fill's
+    // crisp filter (blit_fractional.frag) samples through at the coordinate it computes. The
+    // tile/atlas path keeps the nearest sampler above. Sampler state is pipeline-independent, so the
+    // passthrough blit takes either sampler with no shader change.
     SDL_GPUSamplerCreateInfo bilinearInfo = samplerInfo;
     bilinearInfo.min_filter = SDL_GPU_FILTER_LINEAR;
     bilinearInfo.mag_filter = SDL_GPU_FILTER_LINEAR;
@@ -2160,34 +2208,20 @@ Renderer::Renderer(SDL_GPUDevice* device, SDL_Window* window, ViewportResolution
         SDL_ReleaseGPUShader(device_, fragment);
     }
 
-    // Blit pipeline: the fragment shader uses one sampled texture (the viewport); the vertex
-    // shader needs none. The pipeline's color target must match the swapchain — which needs the
-    // window. A compose-only renderer (window == nullptr) skips it: it composes + captures the
-    // viewport offscreen but never presents, so it has no swapchain and no blit pipeline (blit_ stays
-    // null; the destructor and renderFrame's blit section both guard on it).
+    // Blit pipelines: the fragment shader uses one sampled texture (the viewport); the vertex
+    // shader needs none. Their color target must match the swapchain — which needs the
+    // window. A compose-only renderer (window == nullptr) skips them: it composes + captures the
+    // viewport offscreen but never presents, so it has no swapchain and no swapchain blit pipelines (blit_
+    // and blitFractional_ stay null; the destructor and renderFrame's blit section both guard on them).
+    // captureOutput builds its own pair for its offscreen format on its first call, on any renderer.
     if (window_) {
-        SDL_GPUShader* vertex   = createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::blit_vert, 0);
-        // 1 sampler (the viewport), no uniform buffer — the blit is a plain passthrough sample+write.
-        SDL_GPUShader* fragment = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, shaders::blit_frag, 1, 0, 0);
-
-        SDL_GPUColorTargetDescription colorTarget{};
-        colorTarget.format = SDL_GetGPUSwapchainTextureFormat(device_, window_);
-
-        SDL_GPUGraphicsPipelineCreateInfo pipeline{};
-        pipeline.vertex_shader                         = vertex;
-        pipeline.fragment_shader                       = fragment;
-        pipeline.primitive_type                        = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
-        pipeline.rasterizer_state.fill_mode            = SDL_GPU_FILLMODE_FILL;
-        pipeline.rasterizer_state.cull_mode            = SDL_GPU_CULLMODE_NONE;
-        pipeline.rasterizer_state.front_face           = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
-        pipeline.multisample_state.sample_count        = SDL_GPU_SAMPLECOUNT_1;
-        pipeline.target_info.color_target_descriptions = &colorTarget;
-        pipeline.target_info.num_color_targets         = 1;
-        blit_ = SDL_CreateGPUGraphicsPipeline(device_, &pipeline);
-
-        SDL_ReleaseGPUShader(device_, vertex);
-        SDL_ReleaseGPUShader(device_, fragment);
-        if (!blit_) fail("SDL_CreateGPUGraphicsPipeline (blit) failed");
+        const SDL_GPUTextureFormat swapchainFormat = SDL_GetGPUSwapchainTextureFormat(device_, window_);
+        // No uniform buffer — the passthrough blit is a plain sample + write.
+        blit_ = createBlitPipeline(device_, shaders::blit_frag, 0, swapchainFormat,
+                                   "SDL_CreateGPUGraphicsPipeline (blit) failed");
+        // One uniform buffer — the fit rect and the two scales the fractional filter's fetch is computed from.
+        blitFractional_ = createBlitPipeline(device_, shaders::blit_fractional_frag, 1, swapchainFormat,
+                                             "SDL_CreateGPUGraphicsPipeline (fractional blit) failed");
     }
 }
 
@@ -2394,14 +2428,71 @@ bool Renderer::ensureEmissionTargets() {
     return true;
 }
 
-int Renderer::resolveComposeScale() const {
-    if (!interpolation_ || window_ == nullptr) return 1;  // faithful path: compose at viewport resolution
-    int w = 0, h = 0;
-    if (!SDL_GetWindowSizeInPixels(window_, &w, &h) || w <= 0 || h <= 0) return 1;
-    // The window's integer-scale-to-fit factor (clamped): compose at exactly the drawn-region size so the
+int Renderer::resolveComposeScale(PixelSize drawable) const {
+    // Faithful path: compose at viewport resolution.
+    if (!interpolation_ || drawable.width <= 0 || drawable.height <= 0) return 1;
+    const PixelSize viewport{viewport_.width, viewport_.height};
+    if (scaleMode_ == ScaleMode::Fractional) {
+        // The smaller axis's whole scale of the fractional fit (clamped): the blit is then an upscale on both
+        // axes, by the fraction each leaves over, which keeps every viewport cell a solid block.
+        return composeScaleForRect(fractionalScaleToFitRect(drawable, viewport, pixelAspect_), viewport,
+                                   kMaxComposeScale);
+    }
+    // The drawable's integer-scale-to-fit factor (clamped): compose at exactly the drawn-region size so the
     // blit is a 1:1 centering copy — fill parity with the faithful path.
-    return composeScaleToFit(PixelSize{w, h},
-                             PixelSize{viewport_.width, viewport_.height}, kMaxComposeScale);
+    return composeScaleToFit(drawable, viewport, kMaxComposeScale);
+}
+
+IntRect Renderer::blitDestination(PixelSize target) const noexcept {
+    if (scaleMode_ == ScaleMode::Fractional) {
+        return fractionalScaleToFitRect(target, PixelSize{viewport_.width, viewport_.height}, pixelAspect_);
+    }
+    // The scale is relative to the compose grid (== the viewport at composeScale_ 1).
+    return integerScaleToFitRect(target, PixelSize{composeW_, composeH_});
+}
+
+void Renderer::drawBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* source,
+                        BlitPipelines pipelines, IntRect dest, PixelSize target) {
+    const SDL_GPUViewport vp{static_cast<float>(dest.x), static_cast<float>(dest.y),
+                             static_cast<float>(dest.width), static_cast<float>(dest.height),
+                             0.0f, 1.0f};
+    SDL_SetGPUViewport(pass, &vp);
+
+    const int sx = std::max(0, dest.x);
+    const int sy = std::max(0, dest.y);
+    const int sr = std::min(target.width, dest.x + dest.width);
+    const int sb = std::min(target.height, dest.y + dest.height);
+    const SDL_Rect scissor{sx, sy, std::max(0, sr - sx), std::max(0, sb - sy)};
+    SDL_SetGPUScissor(pass, &scissor);
+
+    // Integer: the passthrough blit, the sampler chosen by the sampling mode — nearest (crisp) or bilinear
+    // (smoothed); sampler state is pipeline-independent, so the bound sampler is the whole difference.
+    // Fractional + Nearest: the crisp filter, fetching through the linear sampler at the coordinate it computes.
+    // Fractional + Bilinear: the passthrough blit over the linear sampler, which softens each block edge.
+    const bool fractionalFilter = scaleMode_ == ScaleMode::Fractional && sampling_ == SamplingMode::Nearest;
+    SDL_GPUSampler* const blitSampler =
+        (scaleMode_ == ScaleMode::Fractional || sampling_ == SamplingMode::Bilinear) ? bilinear_ : sampler_;
+    SDL_BindGPUGraphicsPipeline(pass, fractionalFilter ? pipelines.fractional : pipelines.passthrough);
+    if (fractionalFilter) {
+        // The same per-axis scales detail::blitToOutput computes, so the two land on the same coordinates.
+        const float pixelsPerTexelX = static_cast<float>(dest.width) / static_cast<float>(composeW_);
+        const float pixelsPerTexelY = static_cast<float>(dest.height) / static_cast<float>(composeH_);
+        const BlitFractionalFragUniforms u{
+            .originX         = static_cast<float>(dest.x),
+            .originY         = static_cast<float>(dest.y),
+            .texelsPerPixelX = 1.0f / pixelsPerTexelX,
+            .texelsPerPixelY = 1.0f / pixelsPerTexelY,
+            .pixelsPerTexelX = pixelsPerTexelX,
+            .pixelsPerTexelY = pixelsPerTexelY,
+            .invSourceW      = 1.0f / static_cast<float>(composeW_),
+            .invSourceH      = 1.0f / static_cast<float>(composeH_),
+        };
+        SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
+    }
+    // The blit source is the post-process chain's final output, or target_ when the chain is empty.
+    const SDL_GPUTextureSamplerBinding binding{source, blitSampler};
+    SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);  // one fullscreen triangle
 }
 
 Renderer::~Renderer() {
@@ -2416,6 +2507,9 @@ Renderer::~Renderer() {
     releaseBatchResources();
     if (rowDataStore_) SDL_ReleaseGPUTexture(device_, rowDataStore_);
     if (paletteStore_) SDL_ReleaseGPUTexture(device_, paletteStore_);
+    if (blitFractionalOutput_) SDL_ReleaseGPUGraphicsPipeline(device_, blitFractionalOutput_);
+    if (blitOutput_)           SDL_ReleaseGPUGraphicsPipeline(device_, blitOutput_);
+    if (blitFractional_)       SDL_ReleaseGPUGraphicsPipeline(device_, blitFractional_);
     if (blit_)          SDL_ReleaseGPUGraphicsPipeline(device_, blit_);
     if (blend_)         SDL_ReleaseGPUGraphicsPipeline(device_, blend_);
     if (regionStencilCurveMaskBlend_) SDL_ReleaseGPUGraphicsPipeline(device_, regionStencilCurveMaskBlend_);
@@ -6974,10 +7068,16 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     phase.interpMs = elapsedMs(interpStart, Clock::now());
 
     // Resolve the compose grid from the window and resize the offscreen targets when it changes. On the
-    // interpolation path this composites at the output resolution so sub-pixel motion has a finer grid to
-    // land on; off / headless it stays 1 (viewport res, blit upscales) — the faithful, byte-identical path.
+    // interpolation path this composites at the output resolution's whole scale (the drawn region exactly under
+    // ScaleMode::Integer, the floor of the fit under ScaleMode::Fractional) so sub-pixel motion has a finer grid
+    // to land on; off / headless it stays 1 (viewport res, blit upscales) — the faithful, byte-identical path.
     // A recreate here nulls lastComposed_, so a window resize this frame forces a recompose.
-    resizeComposeTargets(resolveComposeScale());
+    PixelSize drawable{};
+    if (window_ != nullptr) {
+        int w = 0, h = 0;
+        if (SDL_GetWindowSizeInPixels(window_, &w, &h)) drawable = PixelSize{w, h};
+    }
+    resizeComposeTargets(resolveComposeScale(drawable));
 
     // ── Frame-level compose skip ────────────────────────────────────────────────────────────────
     // When the submission is provably bit-identical to the frame that produced the retained output, skip
@@ -7021,7 +7121,7 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         phase.composeMs = elapsedMs(viewportStart, Clock::now());
     }
 
-    // ── Blit pass: viewport → swapchain, integer-scaled + letterboxed. ──────────────────────────
+    // ── Blit pass: viewport → swapchain, scaled to the window under the scale mode, bars beside it. ──
     const auto      presentStart = Clock::now();
     SDL_GPUTexture* swapchain = nullptr;
     Uint32 width  = 0;
@@ -7041,36 +7141,18 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         scTarget.store_op    = SDL_GPU_STOREOP_STORE;
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &scTarget, 1, nullptr);
 
-        // The compose image always fills the window at the largest integer scale that fits, centered +
-        // letterboxed. Output SIZE is the window's size (Platform owns it, via setWindowSize sized to
-        // viewport × the chosen scale); the blit just fills whatever window it's given, crisply. The
-        // scale is relative to the compose grid (== the viewport at composeScale_ 1).
-        const IntRect dest = integerScaleToFitRect(
-            PixelSize{static_cast<int>(width), static_cast<int>(height)},
-            PixelSize{composeW_, composeH_});
-
-        const SDL_GPUViewport vp{static_cast<float>(dest.x), static_cast<float>(dest.y),
-                                 static_cast<float>(dest.width), static_cast<float>(dest.height),
-                                 0.0f, 1.0f};
-        SDL_SetGPUViewport(pass, &vp);
-
-        const int sx = std::max(0, dest.x);
-        const int sy = std::max(0, dest.y);
-        const int sr = std::min(static_cast<int>(width), dest.x + dest.width);
-        const int sb = std::min(static_cast<int>(height), dest.y + dest.height);
-        const SDL_Rect scissor{sx, sy, std::max(0, sr - sx), std::max(0, sb - sy)};
-        SDL_SetGPUScissor(pass, &scissor);
-
-        SDL_BindGPUGraphicsPipeline(pass, blit_);
-        // Select the blit sampler by the runtime mode — nearest (crisp) or bilinear (smoothed). Same blit
-        // pipeline; only the bound sampler differs (sampler state is pipeline-independent, no shader change).
-        SDL_GPUSampler* blitSampler = (sampling_ == SamplingMode::Bilinear) ? bilinear_ : sampler_;
-        // The blit source is the post-process chain's final output, or target_ when the chain is empty.
-        const SDL_GPUTextureSamplerBinding binding{blitSource, blitSampler};
-        SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
-        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);  // one fullscreen triangle
+        // The compose image fills the window under the scale mode, centered, with bars for the leftover:
+        // the largest whole multiple that fits (Integer) or the largest scale that fits with the pixel aspect
+        // applied (Fractional). Output SIZE is the window's size (Platform owns it, via window().size(), sized
+        // to viewport × the chosen scale); the blit fills whatever window it's given.
+        const PixelSize target{static_cast<int>(width), static_cast<int>(height)};
+        const IntRect   dest = blitDestination(target);
+        drawBlit(pass, cmd, blitSource, BlitPipelines{.passthrough = blit_, .fractional = blitFractional_}, dest,
+                 target);
 
         SDL_EndGPURenderPass(pass);
+        // The rect the viewport went into this frame, for the platform's pointer map (output_rect.h).
+        publishOutputRect(dest);
     }
 
     // Submit even with no swapchain texture (e.g. minimized) so the command buffer is never
@@ -7170,6 +7252,99 @@ std::vector<Rgba8> Renderer::captureViewport(const FrameDrawState& frame, int co
 
     // captureViewport composes into the shared offscreen targets, so any renderFrame-retained blit source is
     // now stale — drop it so the next renderFrame recomposes rather than re-blitting a disturbed target.
+    lastComposed_ = nullptr;
+    return pixels;
+}
+
+std::vector<Rgba8> Renderer::captureOutput(const FrameDrawState& frame, PixelSize output) {
+    if (output.width <= 0 || output.height <= 0) return {};
+
+    // The blit pipelines for the offscreen format, made once, on the first capture.
+    if (blitOutput_ == nullptr) {
+        blitOutput_ = createBlitPipeline(device_, shaders::blit_frag, 0, kOutputCaptureFormat,
+                                         "SDL_CreateGPUGraphicsPipeline (captureOutput blit) failed");
+    }
+    if (blitFractionalOutput_ == nullptr) {
+        blitFractionalOutput_ =
+            createBlitPipeline(device_, shaders::blit_fractional_frag, 1, kOutputCaptureFormat,
+                               "SDL_CreateGPUGraphicsPipeline (captureOutput fractional blit) failed");
+    }
+
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_);
+    if (!cmd) fail("SDL_AcquireGPUCommandBuffer (captureOutput) failed");
+
+    // Compose at the scale a window of this size would compose at, with the submission as given.
+    resizeComposeTargets(resolveComposeScale(output));
+    FrameScratch    scratch;
+    SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false);
+
+    // The target standing in for the window, cleared to the bars' color and blitted into as renderFrame blits.
+    SDL_GPUTextureCreateInfo texInfo{};
+    texInfo.type                 = SDL_GPU_TEXTURETYPE_2D;
+    texInfo.format               = kOutputCaptureFormat;
+    texInfo.usage                = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    texInfo.width                = static_cast<Uint32>(output.width);
+    texInfo.height               = static_cast<Uint32>(output.height);
+    texInfo.layer_count_or_depth = 1;
+    texInfo.num_levels           = 1;
+    texInfo.sample_count         = SDL_GPU_SAMPLECOUNT_1;
+    SDL_GPUTexture* target = SDL_CreateGPUTexture(device_, &texInfo);
+    if (!target) fail("SDL_CreateGPUTexture (captureOutput) failed");
+    scratch.textures.push_back(target);  // released with the frame's scratch, after the download lands
+
+    SDL_GPUColorTargetInfo colorTarget{};
+    colorTarget.texture     = target;
+    colorTarget.clear_color = kLetterboxClear;
+    colorTarget.load_op     = SDL_GPU_LOADOP_CLEAR;
+    colorTarget.store_op    = SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &colorTarget, 1, nullptr);
+    drawBlit(pass, cmd, composed,
+             BlitPipelines{.passthrough = blitOutput_, .fractional = blitFractionalOutput_},
+             blitDestination(output), output);
+    SDL_EndGPURenderPass(pass);
+
+    // Download the target tightly packed (output.width pixels a row, no padding): 4 bytes a pixel, already Rgba8.
+    const Uint32 bytes = static_cast<Uint32>(output.width) * static_cast<Uint32>(output.height) * 4u;
+    SDL_GPUTransferBufferCreateInfo dlInfo{};
+    dlInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    dlInfo.size  = bytes;
+    SDL_GPUTransferBuffer* download = SDL_CreateGPUTransferBuffer(device_, &dlInfo);
+    if (!download) fail("SDL_CreateGPUTransferBuffer (captureOutput) failed");
+
+    SDL_GPUCopyPass*     copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion region{};
+    region.texture = target;
+    region.w       = static_cast<Uint32>(output.width);
+    region.h       = static_cast<Uint32>(output.height);
+    region.d       = 1;
+    SDL_GPUTextureTransferInfo dst{};
+    dst.transfer_buffer = download;
+    dst.offset          = 0;
+    dst.pixels_per_row  = static_cast<Uint32>(output.width);
+    dst.rows_per_layer  = static_cast<Uint32>(output.height);
+    SDL_DownloadFromGPUTexture(copy, &region, &dst);
+    SDL_EndGPUCopyPass(copy);
+
+    // A capture, not the runtime loop — submit and block on the fence until the download lands.
+    SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if (fence) {
+        SDL_WaitForGPUFences(device_, true, &fence, 1);
+        SDL_ReleaseGPUFence(device_, fence);
+    }
+    for (SDL_GPUTransferBuffer* transfer : scratch.transfers) SDL_ReleaseGPUTransferBuffer(device_, transfer);
+    for (SDL_GPUTexture* texture : scratch.textures)          SDL_ReleaseGPUTexture(device_, texture);
+    for (SDL_GPUBuffer* buffer : scratch.buffers)             SDL_ReleaseGPUBuffer(device_, buffer);
+
+    static_assert(sizeof(Rgba8) == 4, "captureOutput copies R8G8B8A8_UNORM texels straight into Rgba8");
+    std::vector<Rgba8> pixels(static_cast<std::size_t>(output.width) * static_cast<std::size_t>(output.height));
+    const void* mapped = SDL_MapGPUTransferBuffer(device_, download, false);
+    if (!mapped) fail("SDL_MapGPUTransferBuffer (captureOutput) failed");
+    std::memcpy(pixels.data(), mapped, pixels.size() * sizeof(Rgba8));
+    SDL_UnmapGPUTransferBuffer(device_, download);
+    SDL_ReleaseGPUTransferBuffer(device_, download);
+
+    // The compose went into the shared offscreen targets, so a renderFrame-retained blit source is stale —
+    // drop it so the next renderFrame recomposes.
     lastComposed_ = nullptr;
     return pixels;
 }

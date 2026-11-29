@@ -12,6 +12,7 @@ shaders/
 ├── src/                       ← HLSL source (the human-authored truth)
 │   ├── blit.vert.hlsl         ← fullscreen-triangle blit (viewport → swapchain)
 │   ├── blit.frag.hlsl         ← samples the viewport texture
+│   ├── blit_fractional.frag.hlsl ← the fractional fill's area-exact filter
 │   ├── tile.vert.hlsl         ← fullscreen-triangle over the viewport (tile layer)
 │   ├── tile.frag.hlsl         ← tilemap index → atlas sample (the compositor's tile path)
 │   ├── sprite.vert.hlsl       ← instanced per-sprite quad from a sprite storage buffer

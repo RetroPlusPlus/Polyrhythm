@@ -8,8 +8,8 @@ namespace retropp {
 //              whole output pixels. Under ScaleMode::Fractional, the area-exact blit: every viewport pixel a
 //              solid block, and the one output pixel on each block edge carries the two pixels it covers in
 //              proportion. The default.
-//   Bilinear — linear filtering: a softer picture. Under Fractional it blends across each block edge over two
-//              output pixels.
+//   Bilinear — linear filtering: a softer picture. Under Fractional, the plain bilinear blit of the composed
+//              image, where Nearest is the area-exact one.
 //
 // Identity is the named enumerator — never a raw filter constant at the call site. Richer post-process
 // filtering (CRT and friends) is a separate post-process stage, not a sampler mode, and attaches in the
