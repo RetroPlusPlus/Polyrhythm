@@ -67,7 +67,7 @@ public:
 
     // The input sample as of the most recent pumpEvents(): per player slot, the active action set,
     // per-action values, the analog/pointer surface, and the active-device signal. Cursor is in
-    // VIEWPORT pixels (the platform inverts its own letterbox/integer-scale blit so the coordinate
+    // VIEWPORT pixels (the platform maps against the rect the renderer drew so the coordinate
     // matches what is drawn); the relative quantities (rawDelta, wheel) are this FRAME's accumulated
     // motion, which the run loop sums between ticks.
     [[nodiscard]] virtual const InputSample& input() const = 0;
@@ -95,7 +95,7 @@ public:
     [[nodiscard]] virtual bool cursorVisible() const = 0;
 
     // The window's current drawable size in physical pixels. The renderer reads this
-    // each frame to letterbox the internal viewport into the window; it tracks window
+    // each frame to fill the window with the internal viewport; it tracks window
     // resizes (the swapchain is kept sized to the window by the platform). On-screen
     // output itself is the renderer's job — the platform owns the window/device/input,
     // not the drawing.
@@ -118,8 +118,8 @@ public:
 
     // Seam primitive behind Window::fullscreen — OS-native fullscreen. The production platform uses
     // the host's real fullscreen affordance (on macOS a fullscreen Space, not a fake borderless
-    // window). Fullscreen does NOT make the window freely resizable; the existing letterbox /
-    // integer-scale blit handles the new target size. The developer surface is window().fullscreen().
+    // window). Fullscreen does NOT make the window freely resizable; the fill handles the new target
+    // size. The developer surface is window().fullscreen().
     // Host-OS-agnostic — a future touch/mobile backend implements it per its OS or no-ops.
     virtual void fullscreen(bool enabled) = 0;
 

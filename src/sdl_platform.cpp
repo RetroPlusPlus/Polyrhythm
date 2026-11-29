@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL_main.h>  // SDL_SetMainReady — the engine owns the entry-point handshake (SDL_MAIN_HANDLED)
 
+#include "retropp/output_rect.h"
 #include "sdl_platform_testing.h"
 #include "source_capture.h"
 
@@ -109,8 +110,8 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
 
     // HIGH_PIXEL_DENSITY: the window's drawable is created at the display's PHYSICAL pixel
     // resolution (on a 2× Retina panel, a 640-logical-point window has a 1280-pixel drawable).
-    // drawableSize() reports SDL_GetWindowSizeInPixels (true physical pixels) and the blit fills the
-    // drawable at the largest integer scale that fits, so the art renders crisp at native resolution.
+    // drawableSize() reports SDL_GetWindowSizeInPixels (true physical pixels) and the renderer fills the
+    // drawable under its scale mode, so the art renders crisp at native resolution.
     // BORDERLESS is OR-ed in at creation (never applied after the fact) when the config asks for it, so
     // an app drawing its own chrome never sees the native title bar/border flash for even one frame.
     SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
@@ -399,6 +400,11 @@ void SdlPlatform::buildSample() {
     }
 }
 
+IntRect SdlPlatform::blitRect() const {
+    const IntRect drawn = outputRect();
+    return drawn.width > 0 && drawn.height > 0 ? drawn : integerScaleToFitRect(drawableSize(), viewport_);
+}
+
 void SdlPlatform::sampleSlot(int slot, const bool* keys,
                              const std::array<std::uint8_t, kMaxActions>& qualifiedMasks) {
     PlayerSample& out = sample_.players[static_cast<std::size_t>(slot)];
@@ -413,13 +419,12 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
         a.wheel     = frameWheel_;
         a.mouseHeld = mouseHeld_;
 
-        // Map the pointer into viewport space by inverting the renderer's blit. The blit destination
-        // is recomputed from the same pure function and inputs the renderer uses (drawableSize() =
-        // swapchain size, viewport_), so the mapped coordinate matches what is actually drawn.
-        // drawableSize() is PHYSICAL pixels (HIGH_PIXEL_DENSITY window); the mouse event position is
-        // LOGICAL points, so it is scaled by the window's pixel density before inversion.
-        const PixelSize draw = drawableSize();
-        const IntRect blit = integerScaleToFitRect(draw, viewport_);
+        // Map the pointer into viewport space by inverting the renderer's blit. The blit destination is
+        // the rect the renderer published for the frame it drew (blitRect(), read from output_rect.h),
+        // whole multiples or a fractional fit, so the mapped coordinate matches what is actually drawn.
+        // The rect is PHYSICAL pixels (HIGH_PIXEL_DENSITY window); the mouse event position is LOGICAL
+        // points, so it is scaled by the window's pixel density before inversion.
+        const IntRect blit = blitRect();
         const float density = SDL_GetWindowPixelDensity(window_);
         const Vec2i winPx{static_cast<int>(mouseWinX_ * density),
                           static_cast<int>(mouseWinY_ * density)};
@@ -652,8 +657,8 @@ PixelSize SdlPlatform::usableDisplaySize() const {
 void SdlPlatform::fullscreen(bool enabled) {
     // NULL fullscreen-mode = SDL3 borderless desktop fullscreen (a real macOS fullscreen Space;
     // a borderless desktop fill elsewhere). The window's fullscreen display mode is left unset, so
-    // SDL keeps the desktop resolution; the renderer's letterbox/integer-scale blit absorbs the
-    // new drawable size. On failure the tracked state stays as it was (the window is unchanged).
+    // SDL keeps the desktop resolution; the renderer's fill handles the new drawable size. On
+    // failure the tracked state stays as it was (the window is unchanged).
     if (SDL_SetWindowFullscreen(window_, enabled)) {
         fullscreen_ = enabled;
     }
@@ -685,11 +690,10 @@ SDL_HitTestResult SDLCALL SdlPlatform::hitTest(SDL_Window* /*window*/, const SDL
     auto* self = static_cast<SdlPlatform*>(data);
     // The hit-test point arrives in window LOGICAL points, exactly like a mouse-motion event. Map it into
     // viewport space through the same blit inversion the cursor uses: scale by the window's pixel density
-    // to physical pixels, then invert the letterbox/integer-scale blit. A press in the letterbox bars maps
-    // off-content (hit.inside == false) and never drags; a press in the content asks the registered drag
-    // predicate (WindowLoop's shape containment) through the seam's dragHit.
-    const PixelSize draw    = self->drawableSize();
-    const IntRect   blit    = integerScaleToFitRect(draw, self->viewport_);
+    // to physical pixels, then invert the rect the renderer drew (blitRect(), read from output_rect.h). A
+    // press in the bars maps off-content (hit.inside == false) and never drags; a press in the content asks
+    // the registered drag predicate (WindowLoop's shape containment) through the seam's dragHit.
+    const IntRect   blit    = self->blitRect();
     const float     density = SDL_GetWindowPixelDensity(self->window_);
     const Vec2i     winPx{static_cast<int>(static_cast<float>(area->x) * density),
                           static_cast<int>(static_cast<float>(area->y) * density)};

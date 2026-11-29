@@ -1447,6 +1447,7 @@ add_library(retroppengine STATIC
     src/sdl_platform.cpp
     src/draw_state.cpp
     src/frame_timing.cpp
+    src/output_rect.cpp
     src/interpolation.cpp
     src/engine_config.cpp
     src/renderer.cpp
@@ -1846,7 +1847,8 @@ if(RETROPP_BUILD_TESTS)
         tests/row_data_table_test.cpp
         tests/save_store_test.cpp
         tests/exit_guard_test.cpp
-        tests/exit_multitick_test.cpp)
+        tests/exit_multitick_test.cpp
+        tests/fractional_scaling_test.cpp)
     target_compile_features(retroppengine-tests PRIVATE cxx_std_20)
     # tests/ for test-only helpers (manual_clock.h); the repo root so vm_machine_test
     # can include the internal "src/vm/sameboy_machine.h" backend header (the engine's
