@@ -2298,8 +2298,7 @@ bool Renderer::ensureIdleEmissionAtlas() {
         SDL_GPUTextureCreateInfo ti{};
         ti.type                 = SDL_GPU_TEXTURETYPE_2D_ARRAY;  // matches the store's shape, at one texel
         ti.format               = kViewportColorFormat;
-        ti.usage                = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER |
-                                  SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+        ti.usage                = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
         ti.width                = 1;
         ti.height               = 1;
         ti.layer_count_or_depth = 1;
@@ -2358,10 +2357,11 @@ bool Renderer::ensureEmissionAtlas(int width, int height, int sheets, int rows) 
     emissionAtlasLow0_ = make(lowW, lowH);
     emissionAtlasLow1_ = make(lowW, lowH);
 
-    // The store: one array layer per sheet, which the sprite art fragment LOADS as a storage texture.
+    // The store: one array layer per sheet, written a layer at a time by storeEmissionSheet and SAMPLED, every
+    // sheet through one binding, by the sprite art, the below lenses and the halo composite. A sampled texture
+    // only: SDL_GPU forbids a texture whose usage carries both SAMPLER and GRAPHICS_STORAGE_READ.
     ti.type                 = SDL_GPU_TEXTURETYPE_2D_ARRAY;
     ti.layer_count_or_depth = static_cast<Uint32>(sheets);
-    ti.usage |= SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
     emissionAtlasStore_ = make(width, height);
     ti.type                 = SDL_GPU_TEXTURETYPE_2D;
     ti.layer_count_or_depth = 1;
