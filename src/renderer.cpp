@@ -2554,6 +2554,11 @@ Renderer::~Renderer() {
     if (bilinear_)      SDL_ReleaseGPUSampler(device_, bilinear_);
     if (sampler_)       SDL_ReleaseGPUSampler(device_, sampler_);
     releaseEmissionTargets();
+    // The emission atlas, its rect table and their idle stand-ins: a frame that drew any Bloom / Glow field
+    // allocated them, and they belong to this renderer like every other target.
+    releaseEmissionAtlas();
+    if (emissionRectsIdle_) SDL_ReleaseGPUTexture(device_, emissionRectsIdle_);
+    if (emissionAtlasIdle_) SDL_ReleaseGPUTexture(device_, emissionAtlasIdle_);
     if (layerScratch_)  SDL_ReleaseGPUTexture(device_, layerScratch_);
     if (post1_)         SDL_ReleaseGPUTexture(device_, post1_);
     if (post0_)         SDL_ReleaseGPUTexture(device_, post0_);
