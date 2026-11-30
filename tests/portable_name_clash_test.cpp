@@ -1,11 +1,7 @@
-// A portable directory whose name is already the application's own file, device-free. An executable named for the
-// application sits in the directory the portable directory goes in, under the same name, so the directory is
-// `<application>_data` there. Whether the two are one file is the file system's answer, so the volume's case rule
-// decides, and a path where nothing stands yet is no clash. A different file in that place is refused as before.
-//
-// Each case but the last stands a temporary directory in for the application's directory and a file in it for the
-// executable, through detail::userDataDirAt. The last resolves against the running test binary itself, through the
-// public form, and removes what it made.
+// The portable directory beside an executable named for the application, device-free. The portable directory is
+// `<application>_data`, so an executable that carries the application's own name sits beside it and is left alone,
+// and the per-user directory keeps the application's name as the platform makes it. Each case stands a temporary
+// directory in for the application's directory through detail::userDataDirAt.
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -24,11 +20,15 @@ namespace {
 namespace fs = std::filesystem;
 
 const AppIdentity kId{.organization = "RetroppTest", .application = "PortableApp"};
-const PortableInstall kPortable{.enabled = true};
 
 void removeQuietly(const fs::path& path) {
     std::error_code ec;
     fs::remove_all(path, ec);
+}
+
+// A directory path with any trailing separator dropped, so its last component is the directory's own name.
+fs::path withoutTrailingSeparator(const fs::path& path) {
+    return path.filename().empty() ? path.parent_path() : path;
 }
 
 class PortableNameClashTest : public ::testing::Test {
@@ -41,87 +41,30 @@ protected:
     }
     void TearDown() override { removeQuietly(app_); }
 
-    // A file standing in for an executable, beside which the portable directory is placed.
-    fs::path standIn(const std::string& name) const {
-        const fs::path file = app_ / name;
-        std::ofstream{file} << "an executable";
-        return file;
-    }
-
     fs::path app_;
 };
 
-TEST_F(PortableNameClashTest, AnExecutableNamedForTheApplicationTakesTheDataSuffix) {
-    const fs::path executable = standIn("PortableApp");
+TEST_F(PortableNameClashTest, AFileNamedForTheApplicationIsLeftBesideIt) {
+    // A file in the place and with the name an executable named for the application has.
+    const fs::path executable = app_ / "PortableApp";
+    std::ofstream{executable} << "an executable";
 
-    const fs::path dir = detail::userDataDirAt(app_, kId, kPortable, executable);
+    const fs::path dir = detail::userDataDirAt(app_, kId, {.enabled = true});
     EXPECT_EQ(dir, app_ / "PortableApp_data");
     EXPECT_TRUE(fs::is_directory(dir)) << dir;
-    // The executable is left as it is.
     EXPECT_TRUE(fs::is_regular_file(executable)) << executable;
 
     // The next run, with the directory already there, resolves to the same place.
-    EXPECT_EQ(detail::userDataDirAt(app_, kId, kPortable, executable), dir);
+    EXPECT_EQ(detail::userDataDirAt(app_, kId, {.enabled = true}), dir);
 }
 
-TEST_F(PortableNameClashTest, AnotherFileInThatPlaceIsStillRefused) {
-    const fs::path executable = standIn("SomeOtherProgram");
-    std::ofstream{app_ / "PortableApp"} << "not the application";
-
-    EXPECT_THROW((void)detail::userDataDirAt(app_, kId, kPortable, executable), SaveStoreError);
-    EXPECT_FALSE(fs::exists(app_ / "PortableApp_data"));
-}
-
-TEST_F(PortableNameClashTest, AFirstRunIsNoClash) {
-    // The executable is there; nothing stands where the directory goes.
-    const fs::path executable = standIn("SomeOtherProgram");
-
-    const fs::path dir = detail::userDataDirAt(app_, kId, kPortable, executable);
-    EXPECT_EQ(dir, app_ / "PortableApp");
-    EXPECT_TRUE(fs::is_directory(dir)) << dir;
-}
-
-TEST_F(PortableNameClashTest, TheVolumeDecidesTheCase) {
-    // Whether the temporary directory's volume tells names apart by case.
-    std::ofstream{app_ / "case-probe"} << "probe";
-    const bool ignoresCase = fs::exists(app_ / "CASE-PROBE");
-    fs::remove(app_ / "case-probe");
-
-    // An executable spelled with other capitals than the application's name.
-    const fs::path executable = standIn("portableapp");
-    const fs::path dir = detail::userDataDirAt(app_, kId, kPortable, executable);
-    if (ignoresCase) {
-        // `PortableApp` names the executable on this volume, so the directory takes the suffix.
-        EXPECT_EQ(dir, app_ / "PortableApp_data") << "a volume that ignores case";
-    } else {
-        // `PortableApp` and `portableapp` are two names here, and the first is free.
-        EXPECT_EQ(dir, app_ / "PortableApp") << "a volume that tells case apart";
-    }
-    EXPECT_TRUE(fs::is_directory(dir)) << dir;
-    EXPECT_TRUE(fs::is_regular_file(executable)) << executable;
-}
-
-TEST_F(PortableNameClashTest, TheRunningExecutableIsFound) {
-    const fs::path executable = detail::executablePath();
-    ASSERT_TRUE(fs::is_regular_file(executable)) << executable;
-
-    // An application named for the test binary's own file, its directory beside the binary.
-    const std::string name = executable.filename().string();
-    const AppIdentity named{.organization = "RetroppTest", .application = name};
-    const fs::path expected = executable.parent_path() / (name + "_data");
-
-    // Through the seam with the executable left to its default: the running binary.
-    const fs::path dir = detail::userDataDirAt(executable.parent_path(), named, kPortable);
-    EXPECT_EQ(dir, expected);
-    EXPECT_TRUE(fs::is_directory(dir)) << dir;
-
-    // Through the public form, where the platform reports the application's directory.
-    const fs::path resolved = userDataDir(named, kPortable);
-    EXPECT_EQ(resolved.filename(), name + "_data");
-    EXPECT_TRUE(fs::equivalent(resolved, dir)) << resolved;
-
-    EXPECT_TRUE(fs::is_regular_file(executable)) << executable;
-    removeQuietly(dir);
+TEST_F(PortableNameClashTest, ThePerUserDirectoryKeepsTheApplicationsName) {
+    // An identity of its own, so removing what it made touches no other case's directory.
+    const AppIdentity id{.organization = "RetroppTest", .application = "PortableNameClashPerUser"};
+    const fs::path perUser = withoutTrailingSeparator(detail::userDataDirAt(app_, id, {.allowFile = false}));
+    EXPECT_EQ(perUser.filename(), "PortableNameClashPerUser") << perUser;
+    EXPECT_EQ(perUser.parent_path().filename(), "RetroppTest") << perUser;
+    removeQuietly(perUser);
 }
 
 }  // namespace
