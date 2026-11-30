@@ -147,7 +147,7 @@ protected:
         SDL_SetLogOutputFunction(logToStderr, nullptr);
         SDL_SetLogPriorities(SDL_LOG_PRIORITY_VERBOSE);
         printAnchors();
-        constexpr bool kDebugMode = true;
+        constexpr bool kDebugMode = false;
 #else
         constexpr bool kDebugMode = false;
 #endif
