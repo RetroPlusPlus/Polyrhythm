@@ -62,7 +62,7 @@ inline constexpr bool kDeviceOptional = false;
 #endif
 
 #if defined(_WIN32) && defined(_M_X64)
-// Diagnostics for the D3D12 device on Windows x64: where a fault lands, what the D3D12 debug layer reports.
+// Diagnostics for the D3D12 device on Windows x64: where a fault lands, and the stack it lands on.
 
 // One stack frame as module path + offset from the module's base.
 void printFrame(int index, DWORD64 pc) {
@@ -76,8 +76,11 @@ void printFrame(int index, DWORD64 pc) {
                  static_cast<unsigned long long>(pc - reinterpret_cast<std::uintptr_t>(module)));
 }
 
+void printAnchors();
+
 // Reports an access violation, a fail-fast, an illegal instruction or a breakpoint as it is raised, before any
-// handler runs: the code, the address it touched, and the faulting thread's stack unwound from its context.
+// handler runs: the code, the address it touched, the faulting thread's stack unwound from its context, and the
+// anchors that place the stack's offsets. Nothing runs until a fault does.
 LONG CALLBACK reportFault(EXCEPTION_POINTERS* info) {
     const DWORD code = info->ExceptionRecord->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != 0xC0000409u && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
@@ -106,14 +109,9 @@ LONG CALLBACK reportFault(EXCEPTION_POINTERS* info) {
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, function, &context, &handlerData, &establisher,
                          nullptr);
     }
+    printAnchors();
     std::fflush(stderr);
     return EXCEPTION_CONTINUE_SEARCH;
-}
-
-// Every SDL log line to stderr, which the test runner captures.
-void SDLCALL logToStderr(void*, int category, SDL_LogPriority priority, const char* message) {
-    std::fprintf(stderr, "sdl[%d/%d]: %s\n", category, static_cast<int>(priority), message);
-    std::fflush(stderr);
 }
 
 // Where the engine's and SDL's code sit in the test binary, so a frame's offset can be placed.
@@ -143,13 +141,6 @@ protected:
     static void SetUpTestSuite() {
 #if defined(_WIN32) && defined(_M_X64)
         AddVectoredExceptionHandler(1, reportFault);
-        SDL_SetHint(SDL_HINT_ASSERT, "abort");
-        SDL_SetLogOutputFunction(logToStderr, nullptr);
-        SDL_SetLogPriorities(SDL_LOG_PRIORITY_VERBOSE);
-        printAnchors();
-        constexpr bool kDebugMode = false;
-#else
-        constexpr bool kDebugMode = false;
 #endif
         if (!SDL_Init(SDL_INIT_VIDEO)) {
             initError_ = std::string("SDL_Init(SDL_INIT_VIDEO) failed: ") + SDL_GetError();
@@ -157,17 +148,8 @@ protected:
         }
         device_ = SDL_CreateGPUDevice(
             SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_METALLIB,
-            /*debug_mode=*/kDebugMode, /*name=*/nullptr);
+            /*debug_mode=*/false, /*name=*/nullptr);
         if (!device_) initError_ = std::string("SDL_CreateGPUDevice failed: ") + SDL_GetError();
-#if defined(_WIN32) && defined(_M_X64)
-        if (device_) {
-            const SDL_PropertiesID props = SDL_GetGPUDeviceProperties(device_);
-            std::fprintf(stderr, "device: %s | driver %s | %s\n",
-                         SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_NAME_STRING, "?"),
-                         SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, "?"),
-                         SDL_GetStringProperty(props, SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING, "?"));
-        }
-#endif
     }
     static void TearDownTestSuite() {
         if (device_) {
