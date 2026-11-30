@@ -4,11 +4,12 @@
 //
 // These cases dial real hosts on the public internet, so they run outside the regression sweep, as their own
 // step in every CI job: a network outage then shows as that step's failure, with the status it met, instead
-// of a red sweep. Nothing here skips. A connection that times out, or a handshake still waiting at its
-// bound, is the network's answer, and the case tries again, up to kAttempts in all, printing each retry and
-// the outcome that caused it. A handshake that reaches a verdict is judged on that first verdict and never
-// retried. A connection that never opens fails with the status named, and a refusal is asserted as
-// Untrusted exactly — a dead network never passes for a refused certificate.
+// of a red sweep. Nothing here skips. A connection that times out, a handshake still waiting at its bound, or
+// a connection closed before the handshake has answered, is the network's answer, and the case tries again,
+// up to kAttempts in all, printing each retry and the outcome that caused it. A handshake that reaches a
+// verdict is judged on that first verdict and never retried. A connection that never opens fails with the
+// status named, and a refusal is asserted as Untrusted exactly — a dead network never passes for a refused
+// certificate.
 //
 // Every case runs on every platform, against whichever stack that platform's TLS is built on.
 
@@ -45,8 +46,8 @@ constexpr auto kConnect = 10000ms;
 // How long the handshake driver keeps going before calling it stuck. Far longer than a handshake over the
 // internet takes: nothing here asserts how fast one is, and the bound exists only so a stall ends the case.
 constexpr auto kLiveness = 60000ms;
-// How many times a case dials a host whose connection times out or whose handshake is still waiting at
-// kLiveness.
+// How many times a case dials a host whose connection times out, whose handshake is still waiting at
+// kLiveness, or whose connection closes before the handshake has answered.
 constexpr int kAttempts = 3;
 
 const char* name(Status s) {
@@ -103,8 +104,9 @@ struct Reached {
     TlsStream tls;
 };
 
-// Dial `host` and drive its handshake, up to kAttempts times. A connection that times out and a handshake
-// still WouldBlock at kLiveness are tried again; any other answer, and every verdict, ends it at once.
+// Dial `host` and drive its handshake, up to kAttempts times. A connection that times out, a handshake still
+// WouldBlock at kLiveness, and a connection closed before the handshake has answered are tried again; any other
+// answer, and every verdict, ends it at once.
 Reached reach(const std::string& host) {
     for (int attempt = 1;; ++attempt) {
         Dialed  d = dial(host);
@@ -115,10 +117,13 @@ Reached reach(const std::string& host) {
         }
         const bool connectTimedOut = r.connected == Status::TimedOut;
         const bool handshakeStuck  = r.connected == Status::Ok && r.verdict == Status::WouldBlock;
-        if ((!connectTimedOut && !handshakeStuck) || attempt == kAttempts) return r;
-        std::cout << host << ": attempt " << attempt << " of " << kAttempts << " — "
-                  << (connectTimedOut ? "the connection timed out" : "the handshake was still WouldBlock")
-                  << "; dialing again" << std::endl;
+        const bool handshakeCutOff = r.connected == Status::Ok && r.verdict == Status::Closed;
+        if ((!connectTimedOut && !handshakeStuck && !handshakeCutOff) || attempt == kAttempts) return r;
+        const char* cause = connectTimedOut ? "the connection timed out"
+                            : handshakeStuck ? "the handshake was still WouldBlock"
+                                             : "the connection closed before the handshake answered";
+        std::cout << host << ": attempt " << attempt << " of " << kAttempts << " — " << cause << "; dialing again"
+                  << std::endl;
     }
 }
 
