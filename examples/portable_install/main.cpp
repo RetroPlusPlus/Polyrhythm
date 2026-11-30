@@ -6,7 +6,7 @@
 //
 // Run it as it is and both land in the per-user directory (~/Library/Application Support/Retro++/PortableInstallDemo
 // on macOS, %APPDATA% on Windows, $XDG_DATA_HOME on Linux). Put an empty file named portable.txt beside the
-// executable and run it again, and both land in a PortableInstallDemo directory beside the executable instead.
+// executable and run it again, and both land in a PortableInstallDemo_data directory beside the executable instead.
 // Delete portable.txt and they go back to the per-user directory.
 //
 // Headless: no window, no GPU, no audio device. Safe to run anywhere, including over SSH.

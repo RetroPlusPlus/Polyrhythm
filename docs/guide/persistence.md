@@ -107,13 +107,13 @@ every machine. `allowFile` lets a file named `portable.txt` beside the applicati
 decides by placing the file, and a release ships without it. `allowFile` is on by default; set
 `.allowFile = false` to ignore the file. The file's contents are never read; the engine never writes it.
 
-Beside the application is a directory named for the application:
+Beside the application is one directory, the application's name followed by `_data`, so an executable named `MyGame` can sit beside it:
 
 | Platform | Directory |
 |---|---|
-| Windows, Linux | `<the executable's directory>/MyGame/` |
-| macOS, a bundle | `<the directory that holds MyGame.app>/MyGame/` |
-| macOS, a plain executable | `<the executable's directory>/MyGame/` |
+| Windows, Linux | `<the executable's directory>/MyGame_data/` |
+| macOS, a bundle | `<the directory that holds MyGame.app>/MyGame_data/` |
+| macOS, a plain executable | `<the executable's directory>/MyGame_data/` |
 
 `portable.txt` goes in the application's directory itself — beside the executable, or beside the bundle. A
 bundle is signed as a whole, which is why the files sit beside it and never inside it.
@@ -124,12 +124,10 @@ resolution never asks the platform for the per-user directory, so a run from a s
 machine it visits. The operating system keeps files of its own for any application — saved window state,
 for one — so say where the game writes its files, not that a portable run writes nothing else.
 
-Resolving the portable directory creates it. When a location cannot take it — a read-only stick, a protected
-folder, a file standing where the directory would go — the run ends: the player is shown an error box with the
-reason the operating system gave, and the process exits with a failure status.
+Resolving the portable directory creates it. When a location cannot take it — a read-only stick, a protected folder, a file standing where the directory would go — the run ends: the player is shown an error box with the reason the operating system gave, and the process exits with a failure status.
 
 ```
-MyGame cannot start: The portable installation directory (/Volumes/Stick/MyGame) cannot be created: Read-only file system
+MyGame cannot start: The portable installation directory (/Volumes/Stick/MyGame_data) cannot be created: Read-only file system
 ```
 
 The box needs no window of the game's own, so it shows however early the first store is made. A directory that

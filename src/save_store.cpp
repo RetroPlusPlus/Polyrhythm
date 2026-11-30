@@ -145,7 +145,9 @@ std::filesystem::path detail::userDataDirAt(const std::filesystem::path& applica
                                   "retropp: the platform did not supply the application's directory, so there "
                                   "is nowhere beside it for \"" + app + "\"");
         }
-        const std::filesystem::path dir = applicationDir / app;
+        // The application's name with `_data` after it, leaving the name itself to an executable named for the
+        // application beside it.
+        const std::filesystem::path dir = applicationDir / (app + "_data");
         std::error_code made;
         std::filesystem::create_directories(dir, made);
         std::error_code checked;

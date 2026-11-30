@@ -10,9 +10,10 @@ namespace retropp {
 // `enabled` puts the files beside the application on every machine. `allowFile` lets a file named portable.txt
 // beside the application do the same, so a player decides by placing the file and a release ships without it. It
 // is on by default; `.allowFile = false` ignores the file. The file's contents are never read. Beside the
-// application is `<the application's directory>/<application>/`: the executable's directory on Windows and Linux,
-// the directory that holds the bundle on macOS, with one directory named for the application inside it. The file
-// sits in the application's directory itself.
+// application is `<the application's directory>/<application>_data/`: the executable's directory on Windows and
+// Linux, the directory that holds the bundle on macOS, with one directory inside it: the application's name followed
+// by `_data`, so an executable named for the application can sit beside it. The file sits in the application's
+// directory itself.
 //
 // The decision is made at each resolution: a store reads it once, when it is constructed. A portable resolution
 // never asks the platform for the per-user directory, so a run from removable media leaves nothing behind on the

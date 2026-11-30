@@ -31,8 +31,8 @@ public:
 };
 
 // Where the player's files go for `identity` under `placement`: beside the application —
-// `<the application's directory>/<application>/` — when the placement puts them there (portable_install.h), and
-// otherwise the platform's per-user data directory — `%APPDATA%\<org>\<app>` on Windows,
+// `<the application's directory>/<application>_data/` — when the placement puts them there (portable_install.h),
+// and otherwise the platform's per-user data directory — `%APPDATA%\<org>\<app>` on Windows,
 // `~/Library/Application Support/<org>/<app>` on macOS, `$XDG_DATA_HOME/<org>/<app>` on Linux. This is the
 // directory a default-constructed SaveStore and a default-constructed UserFiles write into, named so a game can
 // place its other files beside its saves instead of resolving a second directory of its own. A placement of

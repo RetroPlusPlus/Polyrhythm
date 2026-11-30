@@ -5,10 +5,10 @@
 //   * The decision — with no portable.txt the default placement is the per-user directory; `enabled` puts the
 //     files beside the application; portable.txt does the same only when `allowFile` is set, which it is by
 //     default, and it is looked for at every resolution.
-//   * The portable directory — exactly `<application's directory>/<application>`, created by the resolution,
-//     refused with SaveStoreError when it cannot be made or there is no application directory (the public forms
-//     end the run there, with an error box naming the directory and why), and reached without asking the platform
-//     for the per-user directory.
+//   * The portable directory — exactly `<application's directory>/<application>_data`, created by the
+//     resolution, refused with SaveStoreError when it cannot be made or there is no application directory (the
+//     public forms end the run there, with an error box naming the directory and why), and reached without asking
+//     the platform for the per-user directory.
 //   * The bundle rule — on macOS the application's directory is the one that holds the .app bundle.
 //   * The fan-out — setActive() seeds PortableInstall::active, the one- and no-argument forms read it, and a
 //     default SaveStore and UserFiles follow while a store rooted at an explicit path stays where it is put.
@@ -89,7 +89,7 @@ TEST_F(PortableInstallTest, TheDefaultPlacementIsThePerUserDirectory) {
 
 TEST_F(PortableInstallTest, EnabledPutsTheFilesBesideTheApplication) {
     const fs::path dir = detail::userDataDirAt(app_, kId, {.enabled = true});
-    EXPECT_EQ(dir, app_ / "PortableApp");
+    EXPECT_EQ(dir, app_ / "PortableApp_data");
     EXPECT_TRUE(fs::is_directory(dir)) << dir;
     // One directory named for the application, with no organization level above it.
     EXPECT_FALSE(fs::exists(app_ / "RetroppTest"));
@@ -101,7 +101,7 @@ TEST_F(PortableInstallTest, TheFileTurnsTheSwitchOnOnlyWhenAllowed) {
     EXPECT_EQ(detail::userDataDirAt(app_, kId, allow), detail::userDataDirAt(app_, kId, ignore));
 
     writeMarker();
-    EXPECT_EQ(detail::userDataDirAt(app_, kId, allow), app_ / "PortableApp");
+    EXPECT_EQ(detail::userDataDirAt(app_, kId, allow), app_ / "PortableApp_data");
     // The file is present, but a placement that does not allow it resolves per-user all the same.
     EXPECT_TRUE(outside(detail::userDataDirAt(app_, kId, ignore), app_));
 }
@@ -110,19 +110,19 @@ TEST_F(PortableInstallTest, TheFileIsAllowedByDefault) {
     EXPECT_TRUE(PortableInstall{}.allowFile);
     EXPECT_FALSE(PortableInstall{}.enabled);
     writeMarker();
-    EXPECT_EQ(detail::userDataDirAt(app_, kId, {}), app_ / "PortableApp");
+    EXPECT_EQ(detail::userDataDirAt(app_, kId, {}), app_ / "PortableApp_data");
 }
 
 TEST_F(PortableInstallTest, EnabledWinsWithoutTheFile) {
     ASSERT_FALSE(fs::exists(marker()));
-    EXPECT_EQ(detail::userDataDirAt(app_, kId, {.enabled = true, .allowFile = true}), app_ / "PortableApp");
+    EXPECT_EQ(detail::userDataDirAt(app_, kId, {.enabled = true, .allowFile = true}), app_ / "PortableApp_data");
 }
 
 TEST_F(PortableInstallTest, TheFileIsReadAtEveryResolution) {
     const PortableInstall allow{.allowFile = true};
     EXPECT_TRUE(outside(detail::userDataDirAt(app_, kId, allow), app_));
     writeMarker();
-    EXPECT_EQ(detail::userDataDirAt(app_, kId, allow), app_ / "PortableApp");
+    EXPECT_EQ(detail::userDataDirAt(app_, kId, allow), app_ / "PortableApp_data");
     fs::remove(marker());
     EXPECT_TRUE(outside(detail::userDataDirAt(app_, kId, allow), app_));
 }
@@ -148,7 +148,7 @@ TEST_F(PortableInstallTest, APortableResolutionLeavesNoPerUserDirectoryBehind) {
 
 TEST_F(PortableInstallTest, AnUnmakeablePortableDirectoryIsRefused) {
     // A file standing where the directory would go.
-    std::ofstream{app_ / "PortableApp"} << "not a directory";
+    std::ofstream{app_ / "PortableApp_data"} << "not a directory";
     EXPECT_THROW((void)detail::userDataDirAt(app_, kId, {.enabled = true}), SaveStoreError);
 
     // A platform that supplied no application directory has nowhere beside it.
@@ -187,7 +187,7 @@ TEST_F(PortableInstallTest, DefaultStoresFollowTheActivePlacement) {
     PortableInstall::active    = {.enabled = true};
 
     const fs::path dir = userDataDir();
-    EXPECT_EQ(dir.filename(), "PortableStores");
+    EXPECT_EQ(dir.filename(), "PortableStores_data");
     EXPECT_EQ(SaveStore{}.basePath(), dir);
     EXPECT_EQ(UserFiles{}.root(), dir);
 
@@ -232,7 +232,7 @@ TEST_F(PortableInstallTest, SetActiveSeedsThePlacement) {
 TEST_F(PortableInstallTest, TheOneArgumentFormReadsTheActivePlacement) {
     PortableInstall::active = {.enabled = true};
     const fs::path portable = userDataDir(kId);
-    EXPECT_EQ(portable.filename(), "PortableApp");
+    EXPECT_EQ(portable.filename(), "PortableApp_data");
     EXPECT_EQ(portable, userDataDir(kId, {.enabled = true}));
 
     PortableInstall::active = {};

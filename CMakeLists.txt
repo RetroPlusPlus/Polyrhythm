@@ -1730,6 +1730,7 @@ if(RETROPP_BUILD_TESTS)
         tests/sprite_path_test.cpp
         tests/sprite_path_exactness_test.cpp
         tests/portable_install_test.cpp
+        tests/portable_name_clash_test.cpp
         tests/vm_machine_test.cpp
         tests/vm_host_test.cpp
         tests/return_landing_test.cpp
