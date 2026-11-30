@@ -191,8 +191,8 @@ target_include_directories(retropp-audiodecode SYSTEM PUBLIC
 # third_party/sameboy/.
 #
 # MSVC cl.exe cannot compile this GNU C (statement-expressions, __attribute__);
-# the two Windows CI jobs build the whole engine with the clang-cl toolset
-# (-T ClangCL) so the core compiles and links MSVC-ABI-compatibly.
+# the two Windows CI jobs build the whole engine with clang-cl, so the core
+# compiles and links MSVC-ABI-compatibly.
 set(RETROPP_SB "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sameboy")
 
 # The 15 Core files left after the GB_DISABLE_* set removes the 6 filtered ones

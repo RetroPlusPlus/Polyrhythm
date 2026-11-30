@@ -209,13 +209,58 @@ jobs:
         with:
           submodules: recursive
 
+      # Puts clang-cl, the MSVC linker and resource compiler, the Windows SDK and ninja in scope for every
+      # later step, by exporting to the job every variable the Visual Studio developer environment adds or
+      # changes. The step prints where each tool resolves, and is red when one is missing.
+      - name: Enter the Visual Studio developer environment
+        shell: powershell
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products * -property installationPath
+          if (-not $install) {
+            Write-Error 'vswhere names no Visual Studio installation'
+            exit 1
+          }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $devShell = Join-Path $install 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
+          if (Test-Path $devShell) {
+            Write-Host "entering through $devShell"
+            Import-Module $devShell
+            Enter-VsDevShell -VsInstallPath $install -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64'
+          } else {
+            # The batch form of the same environment: run it, list the environment it leaves, and take every
+            # variable into this process.
+            $devCmd = Join-Path $install 'Common7\Tools\VsDevCmd.bat'
+            Write-Host "entering through $devCmd"
+            $listing = Join-Path $env:RUNNER_TEMP 'vs-developer-environment.cmd'
+            Set-Content -Path $listing -Encoding ascii -Value ('@call "' + $devCmd + '" -arch=amd64 -host_arch=amd64 -no_logo >nul', '@set')
+            foreach ($line in (cmd /c $listing)) {
+              $at = $line.IndexOf('=')
+              if ($at -gt 0) { [Environment]::SetEnvironmentVariable($line.Substring(0, $at), $line.Substring($at + 1)) }
+            }
+          }
+          Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value } | ForEach-Object {
+            ($_.Name + '=' + $_.Value) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          foreach ($tool in 'clang-cl', 'link', 'rc', 'ninja') {
+            $found = Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) {
+              Write-Error ($tool + ' is not in scope in the developer environment')
+              exit 1
+            }
+            Write-Host ($tool + ': ' + $found.Source)
+          }
+
       # The build dir persists across runs (self-hosted) so builds are incremental — the same warm-build
       # posture as the Linux/macOS jobs. CMake re-runs configure itself when its inputs change.
-      # A persistent build tree records the absolute source path it was generated for. When the
-      # runner's work directory changes -- a different repository, a renamed runner -- that path no
-      # longer matches and CMake refuses to configure at all. Discard the tree in exactly that case:
-      # it is regenerable, and a matching path is left alone so the warm incremental build survives.
-      - name: Discard a build tree generated for a different source path
+      # A persistent build tree records the absolute source path it was generated for and the generator that
+      # generated it, and CMake refuses to configure the tree for any other. The source path differs when the
+      # runner's work directory changes -- a different repository, a renamed runner; the generator differs
+      # when the Configure step below names another, the routine case that meets it. Discard the tree in
+      # exactly those two cases: it is regenerable, and a tree that matches both is left alone so the warm
+      # incremental build survives.
+      - name: Discard a build tree generated for a different source path or generator
         shell: powershell
         run: |
           $build = 'C:\retropp-engine-ci-build'
@@ -224,10 +269,13 @@ jobs:
             $line = Get-Content $cache | Where-Object { $_ -like 'CMAKE_HOME_DIRECTORY:INTERNAL=*' } | Select-Object -First 1
             $src = ''
             if ($line) { $src = $line.Substring($line.IndexOf('=') + 1) }
+            $generatorLine = Get-Content $cache | Where-Object { $_ -like 'CMAKE_GENERATOR:INTERNAL=*' } | Select-Object -First 1
+            $generator = ''
+            if ($generatorLine) { $generator = $generatorLine.Substring($generatorLine.IndexOf('=') + 1) }
             $srcNorm = $src.Replace('\', '/')
             $ws = $env:GITHUB_WORKSPACE.Replace('\', '/')
-            if ($srcNorm -ne $ws) {
-              Write-Host "build tree was generated for '$srcNorm'; workspace is '$ws' - discarding"
+            if ($srcNorm -ne $ws -or $generator -ne 'Ninja') {
+              Write-Host "build tree was generated for '$srcNorm' by '$generator'; workspace is '$ws', generator 'Ninja' - discarding"
               # Windows PowerShell's Remove-Item aborts the whole tree when one artifact is read-only
               # or still held open. Clear the attributes, then let rd do the delete -- it skips what it
               # cannot take rather than failing outright.
@@ -248,15 +296,31 @@ jobs:
             }
           }
 
+      # Ninja records every header a compile read from the compiler's own include listing, so an object is
+      # rebuilt whenever a header it read changes. The target is named so the architecture does not depend on
+      # which clang-cl the PATH holds.
       - name: Configure
         shell: powershell
         run: |
-          cmake -S $env:GITHUB_WORKSPACE -B C:\retropp-engine-ci-build `
-            -G "Visual Studio 17 2022" -A x64 -T ClangCL
+          cmake -S $env:GITHUB_WORKSPACE -B C:\retropp-engine-ci-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER_TARGET=x86_64-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=x86_64-pc-windows-msvc
 
       - name: Build
         shell: powershell
-        run: cmake --build C:\retropp-engine-ci-build --config Release --parallel
+        run: cmake --build C:\retropp-engine-ci-build --parallel
+
+      # The record Ninja decides a rebuild from, shown for one test object; the step is red when renderer.h, a
+      # header that object includes, is not in it.
+      - name: Header dependencies are recorded
+        shell: powershell
+        run: |
+          $deps = ninja -C C:\retropp-engine-ci-build -t deps CMakeFiles/retroppengine-tests.dir/tests/sprite_halo_device_test.cpp.obj
+          $status = $LASTEXITCODE
+          $deps | ForEach-Object { Write-Host $_ }
+          if ($status -ne 0) { exit $status }
+          if (-not ($deps | Select-String -Pattern 'retropp[\\/]renderer\.h' -Quiet)) {
+            Write-Error 'renderer.h is not among the recorded dependencies of sprite_halo_device_test.cpp.obj'
+            exit 1
+          }
 
       - name: Test
         shell: powershell
@@ -268,7 +332,7 @@ jobs:
             Remove-Item -Force -ErrorAction SilentlyContinue
           if ("${{ github.event.inputs.capture_goldens }}" -eq "true") { $env:RETROPP_CAPTURE_GOLDEN = "1" }
           $results = "C:\ci-output\windows-test-results-${{ github.run_id }}-${{ github.run_attempt }}.txt"
-          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -C Release -E HoldsHardwareCadenceLive^|NetTlsTrustRoots --output-on-failure 2>&1" |
+          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -E HoldsHardwareCadenceLive^|NetTlsTrustRoots --output-on-failure 2>&1" |
             Tee-Object -FilePath $results
           # PowerShell equivalent of `set -o pipefail` — Tee-Object does not update
           # $LASTEXITCODE; the cmd /c exit code is captured after the pipeline.
@@ -281,7 +345,7 @@ jobs:
         shell: powershell
         run: |
           $results = "C:\ci-output\windows-test-results-${{ github.run_id }}-${{ github.run_attempt }}.txt"
-          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -C Release -R HoldsHardwareCadenceLive --extra-verbose 2>&1" |
+          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -R HoldsHardwareCadenceLive --extra-verbose 2>&1" |
             Tee-Object -FilePath $results -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -293,7 +357,7 @@ jobs:
         shell: powershell
         run: |
           $results = "C:\ci-output\windows-test-results-${{ github.run_id }}-${{ github.run_attempt }}.txt"
-          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -C Release -R NetTlsTrustRoots --extra-verbose 2>&1" |
+          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -R NetTlsTrustRoots --extra-verbose 2>&1" |
             Tee-Object -FilePath $results -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -407,13 +471,58 @@ jobs:
         with:
           submodules: recursive
 
+      # Puts clang-cl, the MSVC linker and resource compiler, the Windows SDK and ninja in scope for every
+      # later step, by exporting to the job every variable the Visual Studio developer environment adds or
+      # changes. The step prints where each tool resolves, and is red when one is missing.
+      - name: Enter the Visual Studio developer environment
+        shell: powershell
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products * -property installationPath
+          if (-not $install) {
+            Write-Error 'vswhere names no Visual Studio installation'
+            exit 1
+          }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $devShell = Join-Path $install 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll'
+          if (Test-Path $devShell) {
+            Write-Host "entering through $devShell"
+            Import-Module $devShell
+            Enter-VsDevShell -VsInstallPath $install -SkipAutomaticLocation -DevCmdArguments '-arch=arm64 -host_arch=arm64'
+          } else {
+            # The batch form of the same environment: run it, list the environment it leaves, and take every
+            # variable into this process.
+            $devCmd = Join-Path $install 'Common7\Tools\VsDevCmd.bat'
+            Write-Host "entering through $devCmd"
+            $listing = Join-Path $env:RUNNER_TEMP 'vs-developer-environment.cmd'
+            Set-Content -Path $listing -Encoding ascii -Value ('@call "' + $devCmd + '" -arch=arm64 -host_arch=arm64 -no_logo >nul', '@set')
+            foreach ($line in (cmd /c $listing)) {
+              $at = $line.IndexOf('=')
+              if ($at -gt 0) { [Environment]::SetEnvironmentVariable($line.Substring(0, $at), $line.Substring($at + 1)) }
+            }
+          }
+          Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value } | ForEach-Object {
+            ($_.Name + '=' + $_.Value) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          foreach ($tool in 'clang-cl', 'link', 'rc', 'ninja') {
+            $found = Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) {
+              Write-Error ($tool + ' is not in scope in the developer environment')
+              exit 1
+            }
+            Write-Host ($tool + ': ' + $found.Source)
+          }
+
       # The build dir persists across runs (self-hosted) so builds are incremental — the same warm-build
       # posture as the Linux/macOS jobs. CMake re-runs configure itself when its inputs change.
-      # A persistent build tree records the absolute source path it was generated for. When the
-      # runner's work directory changes -- a different repository, a renamed runner -- that path no
-      # longer matches and CMake refuses to configure at all. Discard the tree in exactly that case:
-      # it is regenerable, and a matching path is left alone so the warm incremental build survives.
-      - name: Discard a build tree generated for a different source path
+      # A persistent build tree records the absolute source path it was generated for and the generator that
+      # generated it, and CMake refuses to configure the tree for any other. The source path differs when the
+      # runner's work directory changes -- a different repository, a renamed runner; the generator differs
+      # when the Configure step below names another, the routine case that meets it. Discard the tree in
+      # exactly those two cases: it is regenerable, and a tree that matches both is left alone so the warm
+      # incremental build survives.
+      - name: Discard a build tree generated for a different source path or generator
         shell: powershell
         run: |
           $build = 'C:\retropp-engine-ci-build'
@@ -422,10 +531,13 @@ jobs:
             $line = Get-Content $cache | Where-Object { $_ -like 'CMAKE_HOME_DIRECTORY:INTERNAL=*' } | Select-Object -First 1
             $src = ''
             if ($line) { $src = $line.Substring($line.IndexOf('=') + 1) }
+            $generatorLine = Get-Content $cache | Where-Object { $_ -like 'CMAKE_GENERATOR:INTERNAL=*' } | Select-Object -First 1
+            $generator = ''
+            if ($generatorLine) { $generator = $generatorLine.Substring($generatorLine.IndexOf('=') + 1) }
             $srcNorm = $src.Replace('\', '/')
             $ws = $env:GITHUB_WORKSPACE.Replace('\', '/')
-            if ($srcNorm -ne $ws) {
-              Write-Host "build tree was generated for '$srcNorm'; workspace is '$ws' - discarding"
+            if ($srcNorm -ne $ws -or $generator -ne 'Ninja') {
+              Write-Host "build tree was generated for '$srcNorm' by '$generator'; workspace is '$ws', generator 'Ninja' - discarding"
               # Windows PowerShell's Remove-Item aborts the whole tree when one artifact is read-only
               # or still held open. Clear the attributes, then let rd do the delete -- it skips what it
               # cannot take rather than failing outright.
@@ -446,15 +558,31 @@ jobs:
             }
           }
 
+      # Ninja records every header a compile read from the compiler's own include listing, so an object is
+      # rebuilt whenever a header it read changes. The target is named so the architecture does not depend on
+      # which clang-cl the PATH holds.
       - name: Configure
         shell: powershell
         run: |
-          cmake -S $env:GITHUB_WORKSPACE -B C:\retropp-engine-ci-build `
-            -G "Visual Studio 17 2022" -A ARM64 -T ClangCL
+          cmake -S $env:GITHUB_WORKSPACE -B C:\retropp-engine-ci-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER_TARGET=arm64-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=arm64-pc-windows-msvc
 
       - name: Build
         shell: powershell
-        run: cmake --build C:\retropp-engine-ci-build --config Release --parallel
+        run: cmake --build C:\retropp-engine-ci-build --parallel
+
+      # The record Ninja decides a rebuild from, shown for one test object; the step is red when renderer.h, a
+      # header that object includes, is not in it.
+      - name: Header dependencies are recorded
+        shell: powershell
+        run: |
+          $deps = ninja -C C:\retropp-engine-ci-build -t deps CMakeFiles/retroppengine-tests.dir/tests/sprite_halo_device_test.cpp.obj
+          $status = $LASTEXITCODE
+          $deps | ForEach-Object { Write-Host $_ }
+          if ($status -ne 0) { exit $status }
+          if (-not ($deps | Select-String -Pattern 'retropp[\\/]renderer\.h' -Quiet)) {
+            Write-Error 'renderer.h is not among the recorded dependencies of sprite_halo_device_test.cpp.obj'
+            exit 1
+          }
 
       - name: Test
         shell: powershell
@@ -465,7 +593,7 @@ jobs:
             Remove-Item -Force -ErrorAction SilentlyContinue
           if ("${{ github.event.inputs.capture_goldens }}" -eq "true") { $env:RETROPP_CAPTURE_GOLDEN = "1" }
           $results = "C:\ci-output\windows-arm64-test-results-${{ github.run_id }}-${{ github.run_attempt }}.txt"
-          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -C Release -E HoldsHardwareCadenceLive^|NetTlsTrustRoots --output-on-failure 2>&1" |
+          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -E HoldsHardwareCadenceLive^|NetTlsTrustRoots --output-on-failure 2>&1" |
             Tee-Object -FilePath $results
           # PowerShell pipefail equivalent — see windows-x64 Test step above.
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -476,7 +604,7 @@ jobs:
         shell: powershell
         run: |
           $results = "C:\ci-output\windows-arm64-test-results-${{ github.run_id }}-${{ github.run_attempt }}.txt"
-          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -C Release -R HoldsHardwareCadenceLive --extra-verbose 2>&1" |
+          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -R HoldsHardwareCadenceLive --extra-verbose 2>&1" |
             Tee-Object -FilePath $results -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -488,7 +616,7 @@ jobs:
         shell: powershell
         run: |
           $results = "C:\ci-output\windows-arm64-test-results-${{ github.run_id }}-${{ github.run_attempt }}.txt"
-          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -C Release -R NetTlsTrustRoots --extra-verbose 2>&1" |
+          cmd /c "ctest --test-dir C:\retropp-engine-ci-build -R NetTlsTrustRoots --extra-verbose 2>&1" |
             Tee-Object -FilePath $results -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
