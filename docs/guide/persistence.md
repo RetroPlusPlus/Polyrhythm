@@ -115,6 +115,8 @@ Beside the application is a directory named for the application:
 | macOS, a bundle | `<the directory that holds MyGame.app>/MyGame/` |
 | macOS, a plain executable | `<the executable's directory>/MyGame/` |
 
+When the application's own file already has that name — a Linux or macOS executable named `MyGame` — the directory is `MyGame_data/` instead, beside it. The file system decides whether the names match, so on a volume that ignores case an executable named `mygame` takes the suffix as well.
+
 `portable.txt` goes in the application's directory itself — beside the executable, or beside the bundle. A
 bundle is signed as a whole, which is why the files sit beside it and never inside it.
 
@@ -124,9 +126,7 @@ resolution never asks the platform for the per-user directory, so a run from a s
 machine it visits. The operating system keeps files of its own for any application — saved window state,
 for one — so say where the game writes its files, not that a portable run writes nothing else.
 
-Resolving the portable directory creates it. When a location cannot take it — a read-only stick, a protected
-folder, a file standing where the directory would go — the run ends: the player is shown an error box with the
-reason the operating system gave, and the process exits with a failure status.
+Resolving the portable directory creates it. When a location cannot take it — a read-only stick, a protected folder, a file other than the application standing where the directory would go — the run ends: the player is shown an error box with the reason the operating system gave, and the process exits with a failure status.
 
 ```
 MyGame cannot start: The portable installation directory (/Volumes/Stick/MyGame) cannot be created: Read-only file system

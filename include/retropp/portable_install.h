@@ -11,8 +11,10 @@ namespace retropp {
 // beside the application do the same, so a player decides by placing the file and a release ships without it. It
 // is on by default; `.allowFile = false` ignores the file. The file's contents are never read. Beside the
 // application is `<the application's directory>/<application>/`: the executable's directory on Windows and Linux,
-// the directory that holds the bundle on macOS, with one directory named for the application inside it. The file
-// sits in the application's directory itself.
+// the directory that holds the bundle on macOS, with one directory named for the application inside it. When the
+// executable's own file has that name, as an executable named for the application on Linux or macOS does, the
+// directory is `<application>_data/` instead; the file system decides whether the names match, under its own case
+// rule. The file sits in the application's directory itself.
 //
 // The decision is made at each resolution: a store reads it once, when it is constructed. A portable resolution
 // never asks the platform for the per-user directory, so a run from removable media leaves nothing behind on the

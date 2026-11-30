@@ -1,5 +1,17 @@
 #include "retropp/save_store.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>  // GetModuleFileNameW — the running executable's path
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>  // _NSGetExecutablePath — the running executable's path
+#endif
+
 // SDL_GetPrefPath — the platform per-user data directory; SDL_GetBasePath — the application's
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_messagebox.h>  // SDL_ShowSimpleMessageBox — the player is told why a portable run ends
@@ -12,7 +24,9 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <system_error>
@@ -119,8 +133,36 @@ std::filesystem::path detail::applicationDirFrom(const std::filesystem::path& ba
     return dir;
 }
 
+std::filesystem::path detail::executablePath() {
+#if defined(_WIN32)
+    std::wstring buffer(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (length == 0) return {};
+        if (length < buffer.size()) {
+            buffer.resize(length);
+            return std::filesystem::path(buffer);
+        }
+        // A path that fills the buffer was cut short; ask again with room for it.
+        buffer.resize(buffer.size() * 2);
+    }
+#elif defined(__APPLE__)
+    // The first call answers the size the path needs, its terminator included.
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string buffer(size, '\0');
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) return {};
+    buffer.resize(std::strlen(buffer.c_str()));
+    return std::filesystem::path(buffer);
+#else
+    std::error_code ec;
+    return std::filesystem::read_symlink("/proc/self/exe", ec);
+#endif
+}
+
 std::filesystem::path detail::userDataDirAt(const std::filesystem::path& applicationDir,
-                                            const AppIdentity& identity, const PortableInstall& placement) {
+                                            const AppIdentity& identity, const PortableInstall& placement,
+                                            const std::filesystem::path& executable) {
     // No fallback name: a fallback would give every unconfigured game the same directory,
     // and their saves would collide. An unset identity is refused, loudly, on first run.
     if (identity.organization.empty() || identity.application.empty()) {
@@ -145,7 +187,13 @@ std::filesystem::path detail::userDataDirAt(const std::filesystem::path& applica
                                   "retropp: the platform did not supply the application's directory, so there "
                                   "is nowhere beside it for \"" + app + "\"");
         }
-        const std::filesystem::path dir = applicationDir / app;
+        // The directory is named for the application, and `<application>_data` when that name is already the
+        // executable's own file. The file system answers whether the two are one file, under its own case rule; a
+        // name where nothing stands yet answers false through `same`.
+        std::error_code same;
+        const std::filesystem::path dir = std::filesystem::equivalent(executable, applicationDir / app, same)
+                                              ? applicationDir / (app + "_data")
+                                              : applicationDir / app;
         std::error_code made;
         std::filesystem::create_directories(dir, made);
         std::error_code checked;

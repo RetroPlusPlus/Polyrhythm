@@ -31,23 +31,23 @@ public:
 };
 
 // Where the player's files go for `identity` under `placement`: beside the application —
-// `<the application's directory>/<application>/` — when the placement puts them there (portable_install.h), and
-// otherwise the platform's per-user data directory — `%APPDATA%\<org>\<app>` on Windows,
-// `~/Library/Application Support/<org>/<app>` on macOS, `$XDG_DATA_HOME/<org>/<app>` on Linux. This is the
-// directory a default-constructed SaveStore and a default-constructed UserFiles write into, named so a game can
-// place its other files beside its saves instead of resolving a second directory of its own. A placement of
-// `{.allowFile = false}` names the per-user directory whatever is active, and `{.enabled = true}` the portable one,
-// which is how a program that resolves before EngineConfig::setActive(), or one that needs both locations by name,
-// asks.
+// `<the application's directory>/<application>/`, or `<application>_data/` when the executable's own file has that
+// name — when the placement puts them there (portable_install.h), and otherwise the platform's per-user data
+// directory — `%APPDATA%\<org>\<app>` on Windows, `~/Library/Application Support/<org>/<app>` on macOS,
+// `$XDG_DATA_HOME/<org>/<app>` on Linux. This is the directory a default-constructed SaveStore and a
+// default-constructed UserFiles write into, named so a game can place its other files beside its saves instead of
+// resolving a second directory of its own. A placement of `{.allowFile = false}` names the per-user directory
+// whatever is active, and `{.enabled = true}` the portable one, which is how a program that resolves before
+// EngineConfig::setActive(), or one that needs both locations by name, asks.
 //
 // Throws SaveStoreError when either identity field is empty (an unconfigured identity has no correct directory,
 // and a fallback would collide every unconfigured game into one) or when the platform cannot supply the per-user
 // directory. The error type is the persistence one because this IS the persistence directory.
 //
-// When the portable directory cannot be created where the application is — a read-only location, a file standing
-// in its place — or the platform does not report where the application is, the run ends: the player is shown an
-// error box, "<application> cannot start: The portable installation directory (<directory>) cannot be created:
-// <reason>", and the process exits with a failure status.
+// When the portable directory cannot be created where the application is — a read-only location, a file other than
+// the application standing in its place — or the platform does not report where the application is, the run ends:
+// the player is shown an error box, "<application> cannot start: The portable installation directory (<directory>)
+// cannot be created: <reason>", and the process exits with a failure status.
 //
 // Resolving the directory creates it if absent — the platform call does that for the per-user one and this
 // function for the portable one — and it is what makes the path immediately writable. Nothing inside it is
