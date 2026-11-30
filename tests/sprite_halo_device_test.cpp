@@ -31,19 +31,6 @@
 #include "retropp/renderer.h"
 #include "retropp/viewport.h"
 
-// After every other header, so nothing above sees its macros; `near` and `far` are empty macros there, and a
-// case below names a local `far`.
-#if defined(_WIN32) && defined(_M_X64)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#undef near
-#undef far
-
-#include <cstdint>
-#include <cstdio>
-#endif
-
 namespace golden_scenes {
 // The sprite_halo golden scene (golden_readback_test.cpp): two Bloom sprites on a translucent Multiply layer,
 // a Glow sprite and an edge-hanging Bloom sprite on a Normal layer above, over a pale-then-dark backdrop.
@@ -61,87 +48,12 @@ inline constexpr bool kDeviceOptional = true;
 inline constexpr bool kDeviceOptional = false;
 #endif
 
-#if defined(_WIN32) && defined(_M_X64)
-// Diagnostics for the D3D12 device on Windows x64: where a fault lands, and the stack it lands on.
-
-// One stack frame as module path + offset from the module's base.
-void printFrame(int index, DWORD64 pc) {
-    HMODULE module = nullptr;
-    char    path[MAX_PATH] = "?";
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCSTR>(static_cast<std::uintptr_t>(pc)), &module)) {
-        GetModuleFileNameA(module, path, MAX_PATH);
-    }
-    std::fprintf(stderr, "fault:   #%02d %s +0x%llx\n", index, path,
-                 static_cast<unsigned long long>(pc - reinterpret_cast<std::uintptr_t>(module)));
-}
-
-void printAnchors();
-
-// Reports an access violation, a fail-fast, an illegal instruction or a breakpoint as it is raised, before any
-// handler runs: the code, the address it touched, the faulting thread's stack unwound from its context, and the
-// anchors that place the stack's offsets. Nothing runs until a fault does.
-LONG CALLBACK reportFault(EXCEPTION_POINTERS* info) {
-    const DWORD code = info->ExceptionRecord->ExceptionCode;
-    if (code != EXCEPTION_ACCESS_VIOLATION && code != 0xC0000409u && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
-        code != EXCEPTION_BREAKPOINT) {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    std::fprintf(stderr, "fault: exception 0x%08lx", static_cast<unsigned long>(code));
-    if (code == EXCEPTION_ACCESS_VIOLATION && info->ExceptionRecord->NumberParameters >= 2) {
-        const ULONG_PTR kind = info->ExceptionRecord->ExceptionInformation[0];
-        std::fprintf(stderr, ", %s of 0x%llx", kind == 0 ? "read" : (kind == 1 ? "write" : "execute"),
-                     static_cast<unsigned long long>(info->ExceptionRecord->ExceptionInformation[1]));
-    }
-    std::fprintf(stderr, "\n");
-    CONTEXT context = *info->ContextRecord;
-    for (int i = 0; i < 48 && context.Rip != 0; ++i) {
-        printFrame(i, context.Rip);
-        DWORD64           imageBase = 0;
-        PRUNTIME_FUNCTION function  = RtlLookupFunctionEntry(context.Rip, &imageBase, nullptr);
-        if (function == nullptr) {  // a leaf: the return address is at the stack pointer
-            context.Rip = *reinterpret_cast<DWORD64*>(static_cast<std::uintptr_t>(context.Rsp));
-            context.Rsp += 8;
-            continue;
-        }
-        PVOID   handlerData = nullptr;
-        DWORD64 establisher = 0;
-        RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, context.Rip, function, &context, &handlerData, &establisher,
-                         nullptr);
-    }
-    printAnchors();
-    std::fflush(stderr);
-    return EXCEPTION_CONTINUE_SEARCH;
-}
-
-// Where the engine's and SDL's code sit in the test binary, so a frame's offset can be placed.
-void printAnchors() {
-    const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleA(nullptr));
-    const auto at   = [&](const char* name, std::uintptr_t fn) {
-        std::fprintf(stderr, "anchor: %s +0x%llx\n", name, static_cast<unsigned long long>(fn - base));
-    };
-    at("SDL_CreateGPUTexture", reinterpret_cast<std::uintptr_t>(&SDL_CreateGPUTexture));
-    at("SDL_BeginGPURenderPass", reinterpret_cast<std::uintptr_t>(&SDL_BeginGPURenderPass));
-    at("SDL_BindGPUFragmentSamplers", reinterpret_cast<std::uintptr_t>(&SDL_BindGPUFragmentSamplers));
-    at("SDL_BindGPUFragmentStorageTextures", reinterpret_cast<std::uintptr_t>(&SDL_BindGPUFragmentStorageTextures));
-    at("SDL_DrawGPUPrimitives", reinterpret_cast<std::uintptr_t>(&SDL_DrawGPUPrimitives));
-    at("SDL_CopyGPUTextureToTexture", reinterpret_cast<std::uintptr_t>(&SDL_CopyGPUTextureToTexture));
-    at("SDL_SubmitGPUCommandBufferAndAcquireFence",
-       reinterpret_cast<std::uintptr_t>(&SDL_SubmitGPUCommandBufferAndAcquireFence));
-    at("SDL_ReleaseGPUTexture", reinterpret_cast<std::uintptr_t>(&SDL_ReleaseGPUTexture));
-    at("retropp::hashFrameStructure", reinterpret_cast<std::uintptr_t>(&retropp::hashFrameStructure));
-}
-#endif
-
 class SpriteHaloDevice : public ::testing::Test {
 protected:
     static inline SDL_GPUDevice* device_ = nullptr;
     static inline std::string    initError_;
 
     static void SetUpTestSuite() {
-#if defined(_WIN32) && defined(_M_X64)
-        AddVectoredExceptionHandler(1, reportFault);
-#endif
         if (!SDL_Init(SDL_INIT_VIDEO)) {
             initError_ = std::string("SDL_Init(SDL_INIT_VIDEO) failed: ") + SDL_GetError();
             return;
