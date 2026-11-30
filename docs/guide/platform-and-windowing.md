@@ -44,7 +44,7 @@ public:
     void    window(const WindowState&);   // aggregate declaration: engaged fields applied, omitted untouched
 
     // Window / display seam primitives — Window fronts position/size/fullscreen.
-    virtual PixelSize drawableSize()      const = 0; // window's physical pixel size, for letterboxing
+    virtual PixelSize drawableSize()      const = 0; // window's physical pixel size, the size the fill covers
     virtual PixelSize windowSize()        const = 0; // the window's size (LOGICAL points)
     virtual void      windowSize(PixelSize)     = 0;
     virtual PixelSize usableDisplaySize() const = 0; // display work area (logical), for scale clamping
@@ -169,12 +169,9 @@ window bigger than the screen — it steps down to the nearest ratio that fits (
 `window().size(viewport × N)` resizes to a new scale; a settings menu computes the clamped `N` the
 same way and calls it.
 
-**Native fullscreen.** `fullscreen(true)` puts the window into the host's *real* fullscreen
-affordance — on macOS a fullscreen Space, elsewhere a borderless desktop fill — via
-`SDL_SetWindowFullscreen` (the platform-native idiom, not a fake borderless window). It does **not**
-make the window freely resizable; the renderer's fill blit absorbs the new target size with no
-renderer change. `EngineConfig::enhancements.fullscreen` is applied once at construction (default
-windowed), and the toggle is runtime-dynamic thereafter. `fullscreen()` reports the current state.
+Under `ScaleMode::Fractional` (`enhancements.scale`, or `Renderer::scaleMode` at runtime) the window may be any size: the renderer fills it at the largest scale that fits, whole or not, with the pixel aspect applied (`enhancements.pixelAspect`) — see [rendering.md](rendering.md#filling-the-window-scalemode).
+
+**Native fullscreen.** `fullscreen(true)` puts the window into the host's *real* fullscreen affordance — on macOS a fullscreen Space, elsewhere a borderless desktop fill — via `SDL_SetWindowFullscreen` (the platform-native idiom, not a fake borderless window). It does **not** make the window freely resizable; the renderer's fill absorbs the new target size with no renderer change. `EngineConfig::enhancements.fullscreen` is applied once at construction (default windowed), and the toggle is runtime-dynamic thereafter. `fullscreen()` reports the current state.
 
 **Native window chrome.** By default the OS draws its native chrome around the window — the title bar,
 border, and decorations. An app that draws its *own* chrome (a custom draggable title bar) wants the OS
@@ -278,10 +275,7 @@ See `examples/window_drag` (native drag + automatic movement, and a toggle betwe
 drag and the same drag hand-written over `position`) and `examples/Numberator` (the painted
 classic-Mac title bar declared draggable).
 
-**High-DPI.** The window is created with `SDL_WINDOW_HIGH_PIXEL_DENSITY`, so on a Retina/HiDPI display
-its drawable is the true physical pixel resolution. `drawableSize()` reports physical pixels and the
-renderer fills in physical pixels, so the art renders crisp at native resolution automatically (the
-fill just picks a larger integer scale). See [rendering.md](rendering.md).
+**High-DPI.** The window is created with `SDL_WINDOW_HIGH_PIXEL_DENSITY`, so on a Retina/HiDPI display its drawable is the true physical pixel resolution. `drawableSize()` reports physical pixels and the renderer fills in physical pixels, so the art renders crisp at native resolution automatically (the fill reads the larger drawable). See [rendering.md](rendering.md).
 
 ## The hosted-mode driver: `WindowedHost`
 
@@ -361,6 +355,8 @@ struct EnhancementToggles {        // faithful defaults at a sensible window siz
                                                        // clamped down to fit the display
     bool         fullscreen  = false;                  // native OS fullscreen toggle
     SamplingMode sampling    = SamplingMode::Nearest;  // blit sampler: Nearest (faithful) / Bilinear
+    ScaleMode    scale       = ScaleMode::Integer;     // the fill: whole multiples / the largest scale that fits
+    PixelAspect  pixelAspect = PixelAspect::Square;    // a viewport pixel's shape on the display, under Fractional
 };
 
 struct EngineConfig {
@@ -419,9 +415,7 @@ Concretely, `setActive` seeds these process-wide defaults from the config (what 
 - **`config.timing`** → `RunLoop::defaultTiming`, `AnimationPlayer::defaultTiming`, every interpolable
   `TweenPlayer<T>::defaultTiming` (`float`/`Vec2`/`Vec3`/`Vec4`), `PathWalker::defaultTiming`,
   `SpritePath::defaultTiming`.
-- **renderer fields** → `Renderer::defaultViewport` (`config.viewport`), `defaultSamplingMode`
-  (`config.enhancements.sampling`), `defaultInterpolation` (`config.interpolation`), `defaultEvaluationGrid`
-  (`config.evaluationGrid`).
+- **renderer fields** → `Renderer::defaultViewport` (`config.viewport`), `defaultSamplingMode` (`config.enhancements.sampling`), `defaultScaleMode` (`config.enhancements.scale`), `defaultPixelAspect` (`config.enhancements.pixelAspect`), `defaultInterpolation` (`config.interpolation`), `defaultEvaluationGrid` (`config.evaluationGrid`).
 - **`config.identity`** → `SaveStore::defaultIdentity` ([persistence.md](persistence.md)).
 - **`config.assetRoot`** → the asset root, resolved to an absolute path once (a relative/empty root joins
   onto the executable directory, an absolute one is used as-is) so every LoadFromPath asset resolves the
@@ -441,12 +435,15 @@ construct them directly.
 **Dynamic vs startup.** `viewport`, `timing` and `workers` are consumed once at construction
 (startup-only). `portable` is read each time a store or `userDataDir()` resolves its directory, so every store
 constructed after `setActive()` follows the placement it published.
-The action map is runtime-dynamic (`SdlPlatform::actions`). The `enhancements`
-toggles are read at startup (`windowScale` sizes the initial window in the platform ctor; `sampling`
-seeds `Renderer::defaultSamplingMode`, a per-type default the renderer reads at construction — not a
-setter call) and then driven live at runtime — `window().size()` / `window().fullscreen()` on the
-platform, `samplingMode` on the renderer. `interpolation` and `evaluationGrid` are seeded the same way
-(`Renderer::defaultInterpolation` / `defaultEvaluationGrid`).
+The action map is runtime-dynamic (`SdlPlatform::actions`). The `enhancements` toggles are read at startup (`windowScale` sizes the initial window in the platform ctor; `sampling`, `scale` and `pixelAspect` seed `Renderer::defaultSamplingMode` / `defaultScaleMode` / `defaultPixelAspect`, per-type defaults the renderer reads at construction — not setter calls) and then driven live at runtime — `window().size()` / `window().fullscreen()` on the platform, `samplingMode` / `scaleMode` / `pixelAspect` on the renderer. `interpolation` and `evaluationGrid` are seeded the same way (`Renderer::defaultInterpolation` / `defaultEvaluationGrid`).
+
+```cpp
+EngineConfig config{
+    .identity     = {.organization = "MyStudio", .application = "My Game"},
+    .viewport     = ViewportResolution::Snes,
+    .enhancements = {.scale = ScaleMode::Fractional, .pixelAspect = PixelAspect::Snes}};
+EngineConfig::setActive(config);   // a renderer made after this fills at the largest scale that fits, 8:7 pixels
+```
 
 ## Where to change things
 
@@ -460,10 +457,7 @@ platform, `samplingMode` on the renderer. `interpolation` and `evaluationGrid` a
   (`EngineConfig::viewport`) to change what the game renders into.
 - **Input bindings:** no config field — hand the game's `ActionMap` to the platform
   (`SdlPlatform::actions`; see [input.md](input.md)).
-- **Presentation scale / fullscreen / sampling:** start from `EngineConfig::enhancements`
-  (`windowScale` / `fullscreen` / `sampling`); toggle live via `window().size()` (size to
-  `viewport × N`, clamp with `fitWindowScale` + `usableDisplaySize()`), `window().fullscreen()`, and
-  the renderer's `samplingMode` (details in [rendering.md](rendering.md)).
+- **Presentation scale / fullscreen / sampling / the fill / the pixel aspect:** start from `EngineConfig::enhancements` (`windowScale` / `fullscreen` / `sampling` / `scale` / `pixelAspect`); toggle live via `window().size()` (size to `viewport × N`, clamp with `fitWindowScale` + `usableDisplaySize()`), `window().fullscreen()`, and the renderer's `samplingMode` / `scaleMode` / `pixelAspect` (details in [rendering.md](rendering.md)).
 - **Native window chrome:** `EngineConfig::window.suppressNativeWindowChrome = true` opens the window
   borderless from the first frame; toggle live via `SdlPlatform::suppressNativeWindowChrome(bool)` (read
   back with the argument-free `suppressNativeWindowChrome()`).

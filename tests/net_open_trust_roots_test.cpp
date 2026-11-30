@@ -3,10 +3,11 @@
 //
 // Both cases reach real hosts on the public internet, so they run outside the regression sweep, in the
 // TLS step every CI job carries: an outage then shows as that step's failure, with the status it met.
-// Nothing here skips. An open that answers TimedOut — its connection or its handshake ran past kOpen — is
-// the network's answer, and the case opens again, up to kAttempts in all, printing each retry. Every other
-// answer, a verdict included, is judged as it first comes back. A refusal is asserted as Untrusted
-// exactly, so a dead network never passes for a refused certificate.
+// Nothing here skips. An open that answers TimedOut — its connection or its handshake ran past kOpen — or
+// Closed — the connection closed before the handshake answered — is the network's answer, and the case opens
+// again, up to kAttempts in all, printing each retry and the answer that caused it. Every other answer, a
+// verdict included, is judged as it first comes back. A refusal is asserted as Untrusted exactly, so a dead
+// network never passes for a refused certificate.
 //
 // Every case runs on every platform, against whichever stack that platform's TLS is built on.
 
@@ -29,7 +30,7 @@ namespace net = retropp::net;
 
 constexpr auto kOpen     = 10000ms;
 constexpr auto kLiveness = 60000ms;
-constexpr int  kAttempts = 3;  // how many times a case opens a host whose open answers TimedOut
+constexpr int  kAttempts = 3;  // how many times a case opens a host whose open answers TimedOut or Closed
 
 const char* name(net::Status s) {
     switch (s) {
@@ -47,14 +48,16 @@ const char* name(net::Status s) {
 }
 
 // Opens `host` on 443 over TLS with nothing pinned and no name in the config, up to kAttempts times while
-// the open answers TimedOut. Any other answer ends it at once.
+// the open answers TimedOut or Closed. Any other answer ends it at once.
 net::Opened openTrusting(const char* host) {
     for (int attempt = 1;; ++attempt) {
         net::Opened opened =
             net::open(net::Tcp{.host = host, .port = 443, .timeout = kOpen}, net::TlsClientConfig{});
-        if (opened.status != net::Status::TimedOut || attempt == kAttempts) return opened;
-        std::cout << host << ": attempt " << attempt << " of " << kAttempts
-                  << " — open answered TimedOut; opening again" << std::endl;
+        const bool networkAnswer =
+            opened.status == net::Status::TimedOut || opened.status == net::Status::Closed;
+        if (!networkAnswer || attempt == kAttempts) return opened;
+        std::cout << host << ": attempt " << attempt << " of " << kAttempts << " — open answered "
+                  << name(opened.status) << "; opening again" << std::endl;
     }
 }
 

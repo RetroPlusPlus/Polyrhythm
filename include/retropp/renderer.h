@@ -46,7 +46,8 @@ namespace retropp {
 // renderFrame() composites the submitted FrameDrawState into the offscreen viewport (z-sorted,
 // alpha-blended; indexed TILES layers and SPRITES layers — instanced per-sprite quads with
 // color-index-0 transparency — interleave by z; frame-level color modifiers fold into the
-// final blit) and then blits it integer-scaled + letterboxed onto the swapchain. Atlas index
+// final blit) and then blits it onto the swapchain, scaled to the window under the scale mode with
+// the leftover as bars. Atlas index
 // data and palette color data are each uploaded once (amortized); the draw state references
 // them by handle and is rebuilt fresh each frame.
 //
@@ -67,6 +68,16 @@ public:
     // to apply it. Initializes to Nearest (the faithful crisp-pixel default until setActive() changes it).
     // samplingMode() remains the per-renderer runtime override.
     static inline SamplingMode defaultSamplingMode = SamplingMode::Nearest;
+
+    // The settable default fill — seeded by EngineConfig::setActive() from config.enhancements.scale so a bare
+    // `Renderer{device, window}` inherits the host's configured fill. Initializes to Integer (whole multiples
+    // until setActive() changes it). scaleMode() remains the per-renderer runtime override.
+    static inline ScaleMode defaultScaleMode = ScaleMode::Integer;
+
+    // The settable default pixel aspect — seeded by EngineConfig::setActive() from
+    // config.enhancements.pixelAspect, honored under ScaleMode::Fractional. Initializes to Square (until
+    // setActive() changes it). pixelAspect() remains the per-renderer runtime override.
+    static inline PixelAspect defaultPixelAspect = PixelAspect::Square;
 
     // The settable default for automatic interpolation — seeded by EngineConfig::setActive() from
     // EngineConfig::interpolation so a bare `Renderer{device, window}` inherits the host's choice.
@@ -328,8 +339,10 @@ public:
     // One frame: composite the submitted INDEXED TILES + SPRITES layers into the offscreen
     // viewport (z-sorted, alpha-blended; per-tile palette-select + flip applied in-shader from
     // the layer's palette set), run the frame-level post-process chain (frame.postEffects; an
-    // empty chain is a no-op), then blit the result integer-scaled + letterboxed to the swapchain
-    // with the frame-level color transform. Throws std::invalid_argument on a layer-key collision
+    // empty chain is a no-op), then blit the result to the swapchain, scaled to the window under the
+    // scale mode with the leftover as bars, with the frame-level color transform. A frame it presents
+    // publishes the rect it drew the viewport into (output_rect.h), which the platform maps the pointer
+    // against. Throws std::invalid_argument on a layer-key collision
     // when the collision policy is Throw (the default in debug builds; see setLayerCollisionPolicy).
     //
     // When interpolation is on (the default), the renderer reads the
@@ -375,6 +388,14 @@ public:
     // The parity seam for the crisp harness — not part of the runtime render loop; works on any renderer.
     [[nodiscard]] std::vector<Rgba8> captureViewport(const FrameDrawState& frame, int composeScale);
 
+    // What a window of `output` pixels would show: the frame composed as captureViewport composes it — the
+    // submission as given, no interpolation — at the compose scale the window path would use for a drawable of
+    // this size, then drawn into an offscreen target of this size under the current scale mode, pixel aspect
+    // and sampling, the bars opaque black, and downloaded as packed Rgba8: output.width × output.height pixels,
+    // row-major, top row first. Works on any renderer, a windowless one included. Blocks until the download
+    // lands; a capture, not part of the per-frame loop. A non-positive size returns no pixels.
+    [[nodiscard]] std::vector<Rgba8> captureOutput(const FrameDrawState& frame, PixelSize output);
+
     // The platform renderer. A program constructs exactly one, and Sprite::mask / freezeMask / maskShape
     // resolve a sprite's AtlasId against its already-uploaded atlas pixels through this handle. Throws
     // std::logic_error if called before the renderer is constructed.
@@ -405,12 +426,22 @@ public:
     // Blit sampling, runtime-dynamic. A renderer starts at defaultSamplingMode (seeded from
     // config.enhancements.sampling by EngineConfig::setActive(), so the call site doesn't apply it); this
     // is the runtime override — call it to switch sampling on the fly (e.g. a settings toggle).
-    // Nearest = crisp integer pixels (the faithful default); Bilinear = smoothed upscale. Both samplers are
-    // created at construction; the blit binds the one this selects. The viewport always fills the window at
-    // the largest integer scale that fits (integerScaleToFitRect) — output SIZE is the window's size, owned
-    // by the platform (window().size()), not a renderer mode.
+    // Nearest = crisp pixels (the faithful default); Bilinear = a softer picture — output.h says what each is
+    // under each scale mode. Both samplers are created at construction; the blit binds the one this selects.
+    // How the viewport fills the window is scaleMode below.
     void samplingMode(SamplingMode mode) noexcept { sampling_ = mode; }
     [[nodiscard]] SamplingMode samplingMode() const noexcept { return sampling_; }
+
+    // The fill, runtime-dynamic. A renderer starts at defaultScaleMode / defaultPixelAspect (seeded from
+    // config.enhancements by EngineConfig::setActive()); these are the runtime overrides — a settings toggle.
+    // Integer draws the viewport at the largest whole multiple that fits; Fractional at the largest scale that
+    // fits with the pixel aspect applied, each viewport pixel a solid block whose edges one output pixel carries
+    // in proportion (output.h). The pixel aspect is honored under Fractional. Output SIZE is the window's,
+    // owned by the platform (window().size()), under either mode.
+    void scaleMode(ScaleMode mode) noexcept { scaleMode_ = mode; }
+    [[nodiscard]] ScaleMode scaleMode() const noexcept { return scaleMode_; }
+    void pixelAspect(PixelAspect aspect) noexcept { pixelAspect_ = aspect; }
+    [[nodiscard]] PixelAspect pixelAspect() const noexcept { return pixelAspect_; }
 
     // The renderer's diagnostic surface: cumulative work counters since construction, plus what the most
     // recent frame spent phase by phase.
@@ -642,17 +673,40 @@ private:
                                     FrameScratch& scratch,
                                     const FrameTiming& timing, bool interpolate);
 
-    // The compose scale for this frame: the window drawable's integer-scale-to-fit factor (clamped to
-    // [1, kMaxComposeScale]) when interpolation is on and a window exists; 1 otherwise. 1 is the
-    // faithful path (compose at viewport res, blit upscales) — the byte-identical guarantee attaches to
-    // it. captureViewport does not call this (it pins 1 directly).
-    [[nodiscard]] int resolveComposeScale() const;
+    // The compose scale for a drawable of `drawable` pixels, clamped to [1, kMaxComposeScale], when
+    // interpolation is on: under ScaleMode::Integer the drawable's integer-scale-to-fit factor
+    // (composeScaleToFit), under ScaleMode::Fractional the smaller axis's whole scale of the fractional fit
+    // (composeScaleForRect). 1 when interpolation is off or the drawable is degenerate — the faithful path
+    // (compose at viewport res, blit upscales), which the byte-identical guarantee attaches to. renderFrame
+    // passes the window's pixel size ({} with no window) and captureOutput its output size; captureViewport
+    // does not call this (it composes at the scale it is given).
+    [[nodiscard]] int resolveComposeScale(PixelSize drawable) const;
 
     // Point composeScale_/composeW_/composeH_ at `scale` and (re)create the four offscreen targets
     // (target_/post0_/post1_/layerScratch_) at the new compose grid. A no-op when `scale` already
     // matches and the targets exist — guarded so a steady window never reallocates. Called from the
-    // ctor (scale 1), from renderFrame after resolveComposeScale, and from captureViewport (pinning 1).
+    // ctor (scale 1), from renderFrame and captureOutput after resolveComposeScale, and from
+    // captureViewport (at the scale it is given).
     void resizeComposeTargets(int scale);
+
+    // The pipelines one blit target format takes: the passthrough blit (blit.frag) and the fractional fill's
+    // crisp filter (blit_fractional.frag). The swapchain has one pair, captureOutput's offscreen target another.
+    struct BlitPipelines {
+        SDL_GPUGraphicsPipeline* passthrough = nullptr;
+        SDL_GPUGraphicsPipeline* fractional  = nullptr;
+    };
+
+    // Where the blit draws the composed viewport on a target of `target` pixels: integerScaleToFitRect of the
+    // compose grid under ScaleMode::Integer, fractionalScaleToFitRect of the viewport under the pixel aspect
+    // under ScaleMode::Fractional. detail::blitToOutput (output_blit.h) computes the same rect.
+    [[nodiscard]] IntRect blitDestination(PixelSize target) const noexcept;
+
+    // Draw `source` (the composed viewport, composeW_ × composeH_) into the open render pass's color target of
+    // `target` pixels, at `dest`: the GPU viewport and scissor set to `dest`, then the pipeline and sampler the
+    // scale mode and sampling select from `pipelines`, the fractional filter's uniforms pushed when it is the
+    // one bound, and one fullscreen triangle. renderFrame and captureOutput both blit through it.
+    void drawBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* source,
+                  BlitPipelines pipelines, IntRect dest, PixelSize target);
 
     // (Re)create the Bloom / Glow emission scratch at the current compose grid, on first use and after a
     // resize. Returns false if any allocation fails, in which case the caller falls back to the identity
@@ -740,18 +794,21 @@ private:
     // viewport's normalization role — effects and regions measure against the viewport (invViewportW/H,
     // region radii), while offscreen-target sizing and content placement use the compose grid. At
     // composeScale_ == 1 the two coincide. Resolved per frame from the window drawable size when
-    // interpolation is on (so sub-pixel motion has a finer grid to land on), pinned to 1 otherwise
-    // (interpolation off, no window / headless, or captureViewport — the faithful, byte-identical path).
-    // resolveComposeScale() computes it; resizeComposeTargets() reallocates the offscreen targets when
-    // it changes. composeW_/composeH_ are viewport × composeScale_.
+    // interpolation is on (so sub-pixel motion has a finer grid to land on) — the integer fit's scale under
+    // ScaleMode::Integer, the smaller axis's whole scale of the fractional fit under ScaleMode::Fractional —
+    // pinned to 1 otherwise (interpolation off, no window / headless, or captureViewport — the faithful,
+    // byte-identical path). resolveComposeScale() computes it; resizeComposeTargets() reallocates the
+    // offscreen targets when it changes. composeW_/composeH_ are viewport × composeScale_.
     int                      composeScale_ = 1;
     int                      composeW_     = 0;   // viewport_.width  * composeScale_
     int                      composeH_     = 0;   // viewport_.height * composeScale_
     // The compose grid's ceiling. Sub-pixel placement is already visually continuous well below this;
     // the cap bounds the four float16 offscreen targets' memory (viewport×N)² · 8 B · 4 — at 16× and a
-    // 160×144 viewport that is 2560×2304 ≈ 189 MB, reached only by a >4K drawable. Below the cap the
-    // compose scale equals the window's integer-scale-to-fit factor, so the blit is a 1:1 centering copy
-    // (fill parity with the faithful path); above it the blit integer-upscales the remainder as usual.
+    // 160×144 viewport that is 2560×2304 ≈ 189 MB, reached only by a >4K drawable. Under ScaleMode::Integer,
+    // below the cap the compose scale equals the window's integer-scale-to-fit factor, so the blit is a 1:1
+    // centering copy (fill parity with the faithful path); above it the blit integer-upscales the remainder
+    // as usual. Under ScaleMode::Fractional the blit upscales the compose grid by the fraction each axis
+    // leaves over.
     static constexpr int     kMaxComposeScale = 16;
     // macOS/Metal ONLY: SDL's Metal GPU backend implements the BLOCKING swapchain wait as a CPU
     // busy-wait spin (SDL_gpu_metal.m METAL_WaitForFences: `while(!complete) // Spin!`), so the
@@ -842,8 +899,12 @@ private:
     SDL_GPUGraphicsPipeline* regionStencilCurveMaskBlend_ = nullptr; // curve-mask region see-through + premultiplied-over composite
     SDL_GPUGraphicsPipeline* blend_        = nullptr;  // programmable blend composite: applyBlendMode(dst, src, mode), replace
     SDL_GPUGraphicsPipeline* blit_         = nullptr;  // viewport → swapchain blit pipeline
+    SDL_GPUGraphicsPipeline* blitFractional_ = nullptr;  // viewport → swapchain, the fractional fill's crisp filter
+    SDL_GPUGraphicsPipeline* blitOutput_   = nullptr;  // viewport → captureOutput's target (made on its first call)
+    SDL_GPUGraphicsPipeline* blitFractionalOutput_ = nullptr;  // the fractional filter → captureOutput's target
     SDL_GPUSampler*          sampler_      = nullptr;  // nearest, clamped (tile atlas + faithful blit)
-    SDL_GPUSampler*          bilinear_     = nullptr;  // linear, clamped (blit only; SamplingMode::Bilinear)
+    SDL_GPUSampler*          bilinear_     = nullptr;  // linear, clamped (the Bilinear blit, the fractional
+                                                       // filter's fetch, the emission and mask passes' reads)
     SDL_GPUTexture*          paletteStore_ = nullptr;  // R16G16B16A16_UNORM store; PaletteId = flat color offset
     int                      paletteStoreRows_ = 0;    // rows the store texture holds; the entries fill as many
                                                        // as they need and an upload appends into the rest
@@ -1000,6 +1061,8 @@ private:
                                                                  // records + gather blobs share the pool)
     LayerKeyCollisionPolicy  collisionPolicy_ = kDefaultCollisionPolicy;
     SamplingMode             sampling_     = defaultSamplingMode;  // blit sampler; seeded by setActive()
+    ScaleMode                scaleMode_    = defaultScaleMode;     // the fill; seeded by setActive()
+    PixelAspect              pixelAspect_  = defaultPixelAspect;   // a pixel's shape (Fractional); seeded too
     bool                     interpolation_ = defaultInterpolation;  // automatic interpolation; seeded by setActive()
     EvaluationGrid           evaluationGrid_ = defaultEvaluationGrid; // analytic-path evaluation grid; seeded by setActive()
     Interpolator             interp_;        // the per-id retained mirror (prev/cur tick state, by id)

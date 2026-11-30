@@ -65,7 +65,8 @@ struct GamepadInfo {
 //
 // It owns the window, device, and input — not the drawing. Drawing is the Renderer's
 // job: it takes device()/sdlWindow() and submits frames. The swapchain stays sized to the
-// window, so drawableSize() reports the current physical size each frame for letterboxing.
+// window, so drawableSize() reports the current physical size each frame, which the renderer fills
+// with the internal viewport.
 //
 // Input: the platform samples the game's ActionMap (actions) against every connected device
 // each pump, producing the per-slot InputSample the host pushes into the run loop. Every device
@@ -104,7 +105,7 @@ public:
     // Native fullscreen via SDL_SetWindowFullscreen with a NULL fullscreen-mode — SDL3's
     // borderless desktop fullscreen, which on macOS is a real fullscreen Space (the
     // platform-native idiom, not a fake borderless window). Does not make the window freely
-    // resizable; the renderer's letterbox/integer-scale blit absorbs the new target size.
+    // resizable; the renderer's fill handles the new target size.
     void fullscreen(bool enabled) override;
     [[nodiscard]] bool fullscreen() const override { return fullscreen_; }
 
@@ -212,10 +213,14 @@ private:
     static SDL_HitTestResult SDLCALL hitTest(SDL_Window* window, const SDL_Point* area, void* data);
     void sampleSlot(int slot, const bool* keys,
                     const std::array<std::uint8_t, kMaxActions>& qualifiedMasks);
+    // The rect the renderer drew the viewport into this frame (output_rect.h), or — before a first frame is
+    // presented, and on a platform with no renderer — the whole-multiple fit of the window's drawable, which
+    // is what an Integer-mode renderer draws.
+    [[nodiscard]] IntRect blitRect() const;
 
     SDL_Window*    window_  = nullptr;
     SDL_GPUDevice* gpu_     = nullptr;
-    PixelSize      viewport_;           // internal render size — inverts the blit for the cursor map
+    PixelSize      viewport_;           // internal render size — the cursor map inverts the drawn rect into it
 
     ActionMap            actions_;      // the last-submitted map (a replaceable copy; game owns its value)
     AnalogResponse       analogResponse_;  // the last-submitted analog processing (dead-zone + gate)

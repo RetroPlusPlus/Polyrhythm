@@ -8,10 +8,11 @@
 # Installs, all via winget (ships with Windows 10 21H2+/11 as "App Installer"):
 #   - Git                         (actions/checkout + the SameBoy submodule)
 #   - CMake 3.28+                 (the build system)
-#   - Ninja                       (generator; VS generator is used by the jobs, Ninja is a convenience)
+#   - Ninja                       (the generator the CI jobs build with)
 #   - Visual Studio 2022 Build Tools with:
 #       * the C++ build tools workload (MSVC v143)
-#       * the ClangCL toolset        (the jobs configure with -G "Visual Studio 17 2022" -T ClangCL)
+#       * the ClangCL toolset        (clang-cl, the compiler the jobs build with; the toolset also serves
+#                                     amd-d3d12.yml's Visual Studio generator)
 #       * the Windows 11 SDK         (provides dxc.exe for the DXIL shader compile in gen_shader.cmake)
 #
 # SDL3 and GoogleTest are fetched from source by CMake FetchContent at configure time — no separate

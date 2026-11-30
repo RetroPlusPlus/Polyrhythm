@@ -405,10 +405,7 @@ enum class Stick       : std::uint8_t { Left, Right };   // which gamepad stick
 enum class Trigger     : std::uint8_t { Left, Right };   // which gamepad trigger
 ```
 
-**The cursor is in VIEWPORT pixels.** The OS reports the mouse in window pixels; the platform renders
-the internal viewport integer-scaled + letterboxed into the window, so the platform inverts that
-blit (`windowToViewport` in `geometry.h`) to hand you a coordinate in the same space your sprites
-and tiles live in. Gate a reticle on `cursorOnScreen()`.
+**The cursor is in VIEWPORT pixels.** The OS reports the mouse in window pixels; the renderer draws the internal viewport into a rect of the window — at whole multiples or at a fractional fit, under its scale mode — and publishes that rect after each frame it presents (`outputRect()` in `output_rect.h`), so the platform maps the pointer against the rect the renderer drew (`windowToViewport` in `geometry.h`) to hand you a coordinate in the same space your sprites and tiles live in. Before a first frame is presented, it maps against the whole-multiple fit of its own window. Gate a reticle on `cursorOnScreen()`.
 
 **Absolute vs relative.** `cursor()` / `cursorDelta()` is the absolute pointer — menus, RTS
 selection, a light-gun. `rawDeltaX()/rawDeltaY()` is raw device motion, the thing a rotary spinner

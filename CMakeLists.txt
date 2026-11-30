@@ -191,8 +191,8 @@ target_include_directories(retropp-audiodecode SYSTEM PUBLIC
 # third_party/sameboy/.
 #
 # MSVC cl.exe cannot compile this GNU C (statement-expressions, __attribute__);
-# the two Windows CI jobs build the whole engine with the clang-cl toolset
-# (-T ClangCL) so the core compiles and links MSVC-ABI-compatibly.
+# the two Windows CI jobs build the whole engine with clang-cl, so the core
+# compiles and links MSVC-ABI-compatibly.
 set(RETROPP_SB "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sameboy")
 
 # The 15 Core files left after the GB_DISABLE_* set removes the 6 filtered ones
@@ -1341,7 +1341,8 @@ function(retropp_finalize_assets)
 endfunction()
 cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL retropp_finalize_assets)
 
-set(RETROPP_SHADER_STEMS blit.vert blit.frag tile.vert tile.frag sprite.vert sprite.frag sprite_below.frag
+set(RETROPP_SHADER_STEMS blit.vert blit.frag blit_fractional.frag tile.vert tile.frag sprite.vert sprite.frag
+                       sprite_below.frag
                        sprite_emission.frag raster.frag
                        postprocess.vert region_batch.vert displace.frag ripple.frag colorfill.frag
                        colorfill_gather.frag gleam.frag saturation.frag swirl.frag
@@ -1447,6 +1448,7 @@ add_library(retroppengine STATIC
     src/sdl_platform.cpp
     src/draw_state.cpp
     src/frame_timing.cpp
+    src/output_rect.cpp
     src/interpolation.cpp
     src/engine_config.cpp
     src/renderer.cpp
@@ -1846,7 +1848,9 @@ if(RETROPP_BUILD_TESTS)
         tests/row_data_table_test.cpp
         tests/save_store_test.cpp
         tests/exit_guard_test.cpp
-        tests/exit_multitick_test.cpp)
+        tests/exit_multitick_test.cpp
+        tests/fractional_scaling_test.cpp
+        tests/fractional_scaling_device_test.cpp)
     target_compile_features(retroppengine-tests PRIVATE cxx_std_20)
     # tests/ for test-only helpers (manual_clock.h); the repo root so vm_machine_test
     # can include the internal "src/vm/sameboy_machine.h" backend header (the engine's
@@ -2757,6 +2761,14 @@ if(RETROPP_BUILD_EXAMPLES)
     add_test(NAME AtlasReleaseExample.Verify
              COMMAND retropp-atlas_release-demo --verify)
     set_tests_properties(AtlasReleaseExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+
+    # ── Fractional-scaling demo — a Super NES-sized picture in a window of no whole multiple, filled at the
+    # largest scale that fits with the console's pixel aspect: a gridded checker that scrolls under the arrow
+    # keys and a row of sprites walking at half a pixel a tick, whose edges move without shimmer. 1 and 2 switch
+    # between whole multiples and the fractional fill, A steps the pixel aspect, S the sampling, F fullscreen;
+    # each change prints the rect the renderer drew into. Dev-run only; the device cases in
+    # fractional_scaling_device_test.cpp prove the blit.
+    retropp_add_example(fractional_scaling)
 
     # ── Cracked-wall demo — a brick wall over a drifting background, colored through three 16-bit RGBA
     # palette images (loadPaletteImage). The holes are the palette entries' own alpha: an alpha-0 entry

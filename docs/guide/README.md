@@ -132,7 +132,7 @@ planned, never implied to work.
 | Path walking (`PathWalker` cursor + pure `sampleWalk` resolver + `PathPacing` — constant speed / eased / `Tween<float>` distance profile; position + facing along a curve over time) | available | path-walker.md |
 | Sprite paths (`SpritePath` cursor composing movement + rotation / scale tween tracks + an animation + a facing policy off one clock; chained-origin node **sequences** + sequence playback modes + the **interrupt stack** with `ResumePolicy` drift-on-resume (default) or snap-back; `applyTo(Sprite&)` write plus the raw sample) | available | sprite-path.md |
 | Truecolor image sources (`loadImage` → `ImageId`, shown by a raster layer that names it) | available | images-and-transparency.md / draw-state.md |
-| Window scaling (N× viewport, clamped to display) + nearest/bilinear sampling + native fullscreen + high-DPI | available | rendering.md / platform-and-windowing.md |
+| Window scaling (N× viewport, clamped to display) + integer or fractional fill with per-console pixel aspect + nearest/bilinear sampling + native fullscreen + high-DPI | available | rendering.md / platform-and-windowing.md |
 | Frame-level screen-space effects (row displacement, post-process chain) | available | rendering.md / draw-state.md |
 | Per-layer screen-space effects (`Layer` isolated / `Below` adjustment-layer scope) | available | draw-state.md |
 | Region-confined screen-space effects (a `Region` owns a shape — polygon, curve, or SDF — the effects applied inside it, and an `alpha` for their opacity; layers and the frame own a list of them) | available | draw-state.md |

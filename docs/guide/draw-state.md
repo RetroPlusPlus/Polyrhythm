@@ -250,14 +250,7 @@ renderer holds — and everything here holds for all three:
   nothing, so a small raster on a viewport-sized layer leaves the layers beneath it showing everywhere
   else. A raster whose `pixels` holds fewer than `width × height × bytesPerPixel(format)` bytes is not
   drawn.
-- **`fit` is the size it is shown at.** Unset, a raster is shown at its own size. Set, it fills exactly
-  `fit`, each viewport pixel taking the texel under it — a raster smaller than its fit repeats texels and
-  one larger drops them, with no filtering between — and an axis left at 0 keeps the raster's own size on
-  that axis. The fit is placed by `scroll` and transformed by `transform` as the raster is, and a changed
-  fit recomposes the frame. A raster larger than its fit is sampled on the grid the frame composes on:
-  at viewport resolution the texels beyond the slot's pixel count are dropped; on the interpolation path
-  the compose grid is the window's integer scale, so a finer window keeps them. One slot shows whatever
-  size a source draws — a machine whose picture is 256 or 512 wide lands in the same place either way:
+- **`fit` is the size it is shown at.** Unset, a raster is shown at its own size. Set, it fills exactly `fit`, each viewport pixel taking the texel under it — a raster smaller than its fit repeats texels and one larger drops them, with no filtering between — and an axis left at 0 keeps the raster's own size on that axis. The fit is placed by `scroll` and transformed by `transform` as the raster is, and a changed fit recomposes the frame. A raster larger than its fit is sampled on the grid the frame composes on: at viewport resolution the texels beyond the slot's pixel count are dropped; on the interpolation path the compose grid is the window's whole scale (the floor of the fractional fit under `ScaleMode::Fractional`), so a finer window keeps them. One slot shows whatever size a source draws — a machine whose picture is 256 or 512 wide lands in the same place either way:
 
   ```cpp
   RasterContent picture = machine.video();

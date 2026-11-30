@@ -7,7 +7,7 @@
 
 #include "retropp/app_identity.h"  // AppIdentity — the program's identity to the host platform
 #include "retropp/portable_install.h"  // PortableInstall — where the player's files go
-#include "retropp/output.h"     // SamplingMode
+#include "retropp/output.h"     // SamplingMode, ScaleMode, PixelAspect
 #include "retropp/timing.h"     // TimingProfile
 #include "retropp/viewport.h"   // ViewportResolution
 
@@ -15,7 +15,7 @@ namespace retropp {
 
 // Window creation parameters — the host-OS window the platform opens. The window SIZE is not set
 // here: it is derived from the viewport and the presentation scale (EnhancementToggles::windowScale)
-// so the window is always an integer multiple of the game's native resolution, clamped to the
+// so the window opens at an integer multiple of the game's native resolution, clamped to the
 // display — see EnhancementToggles below.
 struct WindowConfig {
     std::string title = "Polyrhythm";
@@ -31,14 +31,16 @@ struct WindowConfig {
 
 // Presentation-enhancement settings — every user-opt-in enhancement, defaulted so a default config
 // plays exactly like the original (faithful color/sampling, windowed) at a sensible default size.
-// `fullscreen` + `sampling` default OFF/identity (faithful); `windowScale` is the one sizing field.
-// A world zoom factor, an audio-pack selection, and post-process filter selection are appended
-// later (additive — never a reshape).
+// `fullscreen`, `sampling`, `scale` and `pixelAspect` default off / identity; `windowScale` is the one
+// sizing field. A world zoom factor, an audio-pack selection, and post-process filter selection are
+// appended later (additive — never a reshape).
 struct EnhancementToggles {
     int          windowScale = 4;                       // window = viewport × this (LOGICAL points),
                                                         // clamped down to fit the display (fitWindowScale)
     bool         fullscreen  = false;                   // native OS fullscreen toggle
     SamplingMode sampling    = SamplingMode::Nearest;   // blit sampler: Nearest (faithful) / Bilinear
+    ScaleMode    scale       = ScaleMode::Integer;      // the fill: whole multiples / the largest scale that fits
+    PixelAspect  pixelAspect = PixelAspect::Square;     // a viewport pixel's shape on the display, under Fractional
     // world zoom factor, audio-pack id, post-process filter selection: appended when they land
 };
 
@@ -59,7 +61,8 @@ struct EnhancementToggles {
 //   * RUNTIME-DYNAMIC: the action map (actions on the platform); enhancements — windowScale
 //     seeds the initial window size and is then re-applied live via window().size(),
 //     fullscreen via window().fullscreen(), sampling seeded from config by setActive() (so the call
-//     site need not apply it) and overridable at runtime via Renderer::samplingMode.
+//     site need not apply it) and overridable at runtime via Renderer::samplingMode, and scale and
+//     pixelAspect seeded the same way and overridable via Renderer::scaleMode / Renderer::pixelAspect.
 struct EngineConfig {
     // The application's identity (app_identity.h) — REQUIRED, and the FIRST member: identity is a
     // typed, first-class field and leads the aggregate, the same law as ObjectKey on every drawable.
@@ -130,7 +133,8 @@ struct EngineConfig {
     // assigns `active = config` AND fans the config out into the per-type SDL-free static defaults so
     // bare ctors inherit them: config.timing → RunLoop / AnimationPlayer / every interpolable
     // TweenPlayer<T> / PathWalker / SpritePath / VibrationPlayer ::defaultTiming; the renderer fields →
-    // Renderer::defaultViewport / defaultSamplingMode / defaultInterpolation / defaultEvaluationGrid;
+    // Renderer::defaultViewport / defaultSamplingMode / defaultScaleMode / defaultPixelAspect /
+    // defaultInterpolation / defaultEvaluationGrid;
     // config.identity → SaveStore::defaultIdentity; config.portable → PortableInstall::active;
     // config.assetRoot → the asset root (resolved absolute once); config.workers →
     // WorkerPool::defaultWorkers. One call at startup. Defined in src/engine_config.cpp — keeping the

@@ -1,27 +1,25 @@
 # Rondo — the renderer
 
-**Rondo** is the platform's renderer. The `Renderer` object: the internal viewport it draws into, how that viewport is scaled and
-letterboxed onto the window, the once-per-frame submission entry point, the amortized atlas/palette
-uploads, and how shaders reach the GPU. The *content* model a frame carries (layers, tiles, sprites,
-color) is [draw-state.md](draw-state.md) + [tiles-and-color.md](tiles-and-color.md); this page is
-the object and the output path.
+**Rondo** is the platform's renderer. The `Renderer` object: the internal viewport it draws into, how that viewport is scaled onto the window — at whole multiples or at the largest scale that fits, with the console's pixel aspect — the once-per-frame submission entry point, the amortized atlas/palette uploads, and how shaders reach the GPU. The *content* model a frame carries (layers, tiles, sprites, color) is [draw-state.md](draw-state.md) + [tiles-and-color.md](tiles-and-color.md); this page is the object and the output path.
 
 ```cpp
 #include "retropp/renderer.h"       // Renderer
 #include "retropp/viewport.h"       // ViewportResolution
-#include "retropp/geometry.h"       // PixelSize, IntRect, integerScaleToFitRect, fitWindowScale
-#include "retropp/output.h"         // SamplingMode
+#include "retropp/geometry.h"       // PixelSize, IntRect, integerScaleToFitRect, fractionalScaleToFitRect, fitWindowScale
+#include "retropp/output.h"         // SamplingMode, ScaleMode, PixelAspect
+#include "retropp/output_rect.h"    // outputRect — the rect the renderer drew the viewport into
 ```
 
 ## Contents
 
 - [The model](#the-model)
 - [The internal viewport: `ViewportResolution`](#the-internal-viewport-viewportresolution)
-- [Filling the window: `integerScaleToFitRect`](#filling-the-window-integerscaletofitrect)
+- [Filling the window: `ScaleMode`](#filling-the-window-scalemode)
+- [Pixel aspect: `PixelAspect`](#pixel-aspect-pixelaspect)
 - [Sampling: `SamplingMode`](#sampling-samplingmode)
 - [Evaluation grid: `EvaluationGrid`](#evaluation-grid-evaluationgrid)
 - [Per-frame submission: `renderFrame`](#per-frame-submission-renderframe)
-- [Offscreen capture: `captureViewport`](#offscreen-capture-captureviewport)
+- [Offscreen capture: `captureViewport` / `captureOutput`](#offscreen-capture-captureviewport--captureoutput)
 - [Post-process effects: `postEffects`](#post-process-effects-posteffects)
   - [Built-in effect library](#built-in-effect-library)
 - [Custom shader stages: register a shader by path](#custom-shader-stages-register-a-shader-by-path)
@@ -34,16 +32,7 @@ the object and the output path.
 
 ## The model
 
-The renderer draws every frame into an **offscreen internal viewport** at a fixed retro resolution
-(160×144 by default), then **blits that viewport onto the window** at the largest integer scale that
-fits, centered, with letterbox/pillarbox bars filling any leftover. Game content is authored once at
-the small native resolution; the renderer always fills whatever window it's given, crisply. This
-two-stage path (render small → fill window) is what keeps pixels square at any window size. The
-presentation *size* — how big that window is — is the window-scale concern owned by the platform
-(`EngineConfig::enhancements.windowScale` + `window().size()`, see
-[platform-and-windowing.md](platform-and-windowing.md)); the renderer's only output knob is
-**sampling** (nearest/bilinear, below). Post-process display filters (CRT and friends) are a later
-stage (planned — see the Coverage table in the [guide index](README.md)).
+The renderer draws every frame into an **offscreen internal viewport** at a fixed retro resolution (160×144 by default), then **blits that viewport onto the window**, centered, with bars filling any leftover — at the largest whole multiple that fits by default (`ScaleMode::Integer`), or at the largest scale that fits, whole or not, with the console's pixel aspect (`ScaleMode::Fractional`). Game content is authored once at the small native resolution; the renderer fills whatever window it's given. This two-stage path (render small → fill window) is what keeps every viewport pixel a solid block at any window size. The presentation *size* — how big that window is — is the window-scale concern owned by the platform (`EngineConfig::enhancements.windowScale` + `window().size()`, see [platform-and-windowing.md](platform-and-windowing.md)); the renderer's output knobs are the **fill**, the **pixel aspect** and the **sampling** (nearest/bilinear), below. Post-process display filters (CRT and friends) are a later stage (planned — see the Coverage table in the [guide index](README.md)).
 
 The renderer is constructed from a live device + window (handed out by `SdlPlatform`) — drawing is
 the renderer's job, the platform owns the window/device/input.
@@ -55,6 +44,8 @@ public:
     // Renderer{device, window} inherits them (see platform-and-windowing.md).
     static inline ViewportResolution defaultViewport      = ViewportResolution::GameBoyColor;  // 160×144
     static inline SamplingMode       defaultSamplingMode  = SamplingMode::Nearest;             // crisp
+    static inline ScaleMode          defaultScaleMode     = ScaleMode::Integer;                // whole multiples
+    static inline PixelAspect        defaultPixelAspect   = PixelAspect::Square;               // square pixels
     static inline bool               defaultInterpolation = true;                              // smooth motion
     static inline EvaluationGrid     defaultEvaluationGrid = EvaluationGrid::Viewport;          // crisp analytic paths
 
@@ -87,6 +78,7 @@ public:
 
     std::vector<Rgba8> captureViewport(const FrameDrawState& frame);                   // compose offscreen, download pixels (scale 1)
     std::vector<Rgba8> captureViewport(const FrameDrawState& frame, int composeScale); // same, at an explicit compose scale
+    std::vector<Rgba8> captureOutput(const FrameDrawState& frame, PixelSize output);   // what a window this size shows
 
     void setLayerCollisionPolicy(LayerKeyCollisionPolicy) noexcept;
     LayerKeyCollisionPolicy layerCollisionPolicy() const noexcept;
@@ -99,6 +91,11 @@ public:
 
     void         samplingMode(SamplingMode) noexcept;   // blit sampler: Nearest / Bilinear
     SamplingMode samplingMode() const noexcept;
+
+    void        scaleMode(ScaleMode) noexcept;          // the fill: Integer / Fractional
+    ScaleMode   scaleMode() const noexcept;
+    void        pixelAspect(PixelAspect) noexcept;      // a viewport pixel's shape, under Fractional
+    PixelAspect pixelAspect() const noexcept;
 };
 ```
 
@@ -142,19 +139,62 @@ the picture drawn in half-pixels — `SnesInterlaced` 256×448 — two fields wo
 512×448. A viewport that holds the largest shows every size such a cartridge draws exactly, through a
 raster layer's `fit` ([draw-state.md](draw-state.md#rastercontent--a-raster-of-pixels)).
 
-## Filling the window: `integerScaleToFitRect`
+## Filling the window: `ScaleMode`
 
 ```cpp
-IntRect integerScaleToFitRect(PixelSize drawable, PixelSize viewport) noexcept;  // geometry.h
+enum class ScaleMode { Integer, Fractional };                                                          // output.h
+IntRect integerScaleToFitRect(PixelSize drawable, PixelSize viewport) noexcept;                        // geometry.h
+IntRect fractionalScaleToFitRect(PixelSize drawable, PixelSize viewport, PixelAspect aspect) noexcept; // geometry.h
+void      Renderer::scaleMode(ScaleMode) noexcept;   // runtime-dynamic
+ScaleMode Renderer::scaleMode() const noexcept;
+IntRect   outputRect() noexcept;                     // output_rect.h — the rect the last presented frame drew into
 ```
 
-Each frame the renderer reads the window's `drawableSize()` and fills it at the **largest integer
-multiple of the viewport that fits**, centered, with the leftover split into letterbox/pillarbox bars
-(a pure, GPU-independent, unit-tested helper). It tracks resizes, so the content follows the window
-live. This is *fill*, not *size* — the renderer crisply fills whatever window it's handed. Choosing
-how big that window is (the presentation scale) is `windowScale` on the platform side; see
-[platform-and-windowing.md](platform-and-windowing.md). The two compose: the window is sized to an
-integer multiple of the viewport, and the renderer then fills it exactly with no bars.
+Each frame the renderer reads the window's `drawableSize()` and fills it with the viewport, centered, the leftover split into bars. It tracks resizes, so the content follows the window live. There are two fills:
+
+- **`ScaleMode::Integer`** (the default) — the **largest whole multiple of the viewport that fits** (`integerScaleToFitRect`). Every viewport pixel is a square block of whole output pixels.
+- **`ScaleMode::Fractional`** — the **largest scale that fits, whole or not**, with the [pixel aspect](#pixel-aspect-pixelaspect) applied (`fractionalScaleToFitRect`). The axis the window binds is filled exactly; the other is the picture's shape rounded to whole output pixels, so the picture's edge never blends with the bars. Each viewport pixel is a solid block, and the one output pixel on each block edge carries the two pixels it covers in proportion to its coverage — so a scrolling edge or a walking sprite moves without the shimmer of blocks alternating between two widths. A window smaller than the viewport shows the picture shrunk to fit it.
+
+```cpp
+config.enhancements.scale = ScaleMode::Fractional;   // the startup fill; setActive() seeds Renderer::defaultScaleMode
+renderer.scaleMode(ScaleMode::Fractional);           // or switch it live, from a settings menu
+```
+
+For a 160×144 viewport in a 1920×1080 drawable, `Integer` draws 1120×1008 (7×) with bars of 400 pixels left and right and 36 above and below; `Fractional` draws 1200×1080 (7.5×) with bars of 360 pixels left and right and none above or below.
+
+Both helpers are pure and GPU-independent, so a program can compute where the picture lands without a window. After each frame it presents, the renderer publishes the rect it drew into on the rendering thread, and `outputRect()` returns it — the rect the platform maps the pointer against ([input.md](input.md)); before a first frame is presented it is empty.
+
+This is *fill*, not *size* — the renderer fills whatever window it's handed. Choosing how big that window is (the presentation scale) is `windowScale` on the platform side; see [platform-and-windowing.md](platform-and-windowing.md). The two compose: the window opens at an integer multiple of the viewport, which `Integer` — and `Fractional` at a square pixel aspect — fills exactly with no bars, and under `Fractional` a window resized to any size is still filled at the largest scale that fits.
+
+## Pixel aspect: `PixelAspect`
+
+```cpp
+struct PixelAspect {                                      // output.h
+    int width = 1, height = 1;                            // one viewport pixel's width : height on the display
+    static const PixelAspect Square, GameBoy, GameBoyColor, GameBoyAdvance,
+                             Nes, NesPal, Snes, SnesPal, MasterSystem, MasterSystemPal,
+                             Genesis, GenesisPal;
+};
+void        Renderer::pixelAspect(PixelAspect) noexcept;   // runtime-dynamic
+PixelAspect Renderer::pixelAspect() const noexcept;
+```
+
+A console that drew to a television set its pixels wider or narrower than square: a 256-pixel NTSC line fills the width of about 293 square pixels. `PixelAspect` is that shape as a width : height ratio, honored under `ScaleMode::Fractional`, where the horizontal and vertical scales are free to differ; under `Integer` both scales are the one whole number and the pixels stay square. A ratio is a `{width, height}` pair, so a preset and a raw pair are interchangeable:
+
+```cpp
+config.enhancements.pixelAspect = PixelAspect::Snes;   // the startup aspect; setActive() seeds Renderer::defaultPixelAspect
+renderer.pixelAspect(PixelAspect{8, 7});               // the same ratio, written raw
+```
+
+| Preset | Ratio |
+|---|---|
+| `Square`, `GameBoy`, `GameBoyColor`, `GameBoyAdvance` | 1 : 1 — LCD panels with square pixels |
+| `Nes`, `Snes`, `MasterSystem` | 8 : 7 — the 256-pixel NTSC line, one dot clock shared by the three |
+| `Genesis` | 32 : 35 — the 320-pixel NTSC line |
+| `NesPal`, `SnesPal`, `MasterSystemPal` | 2950000 : 2128137 (about 1.386) |
+| `GenesisPal` | 2360000 : 2128137 (about 1.109) |
+
+Each preset is the display standard's square-pixel sampling rate (ITU-R BT.601: 12 + 3/11 MHz for 525-line video, 14.75 MHz for 625-line) over twice the console's dot clock — twice because a console draws one line where the standard counts two — reduced to whole numbers. A picture mode no preset names takes a raw pair by the same derivation: a 256-wide Genesis picture is `{8, 7}`. In a 1920×1080 drawable, a 256×224 viewport at `PixelAspect::Snes` draws 1411×1080 where `Square` draws 1234×1080.
 
 ## Sampling: `SamplingMode`
 
@@ -164,18 +204,11 @@ void         Renderer::samplingMode(SamplingMode) noexcept;     // runtime-dynam
 SamplingMode Renderer::samplingMode() const noexcept;
 ```
 
-`Nearest` (the default) is point sampling — crisp, square pixels, the faithful look. `Bilinear`
-smooths the upscale. This is a blit **sampler** swap, not a shader change: the renderer builds both
-samplers up front and binds the one the current mode selects. The tile/atlas path always samples
-nearest; only the final viewport→window blit honors the mode. The default (`Nearest`) reproduces the
-faithful crisp-pixel output value-for-value; a consumer reads `EngineConfig::enhancements.sampling` and calls
-the setter, then toggles it live from a settings menu.
+`Nearest` (the default) is point sampling — crisp, square pixels, the faithful look. `Bilinear` smooths the upscale. Under `ScaleMode::Integer` this is a blit **sampler** swap, not a shader change: the renderer builds both samplers up front and binds the one the current mode selects. The tile/atlas path always samples nearest; only the final viewport→window blit honors the mode. The default (`Nearest`) reproduces the faithful crisp-pixel output value-for-value; a consumer reads `EngineConfig::enhancements.sampling` and calls the setter, then toggles it live from a settings menu.
 
-**Native fullscreen** is a `Platform`-seam concern, not a renderer one — see
-[platform-and-windowing.md](platform-and-windowing.md). The fill blit absorbs the fullscreen target
-size with no renderer change. **High-DPI** is automatic: the window opts into
-`SDL_WINDOW_HIGH_PIXEL_DENSITY`, `drawableSize()` reports physical pixels, and the fill picks the
-larger integer scale so the art renders crisp at native resolution.
+Under `ScaleMode::Fractional`, `Nearest` is the area-exact blit described under [Filling the window](#filling-the-window-scalemode) — its own fragment shader, fetching through the linear sampler at the coordinate it computes — and `Bilinear` is the plain bilinear blit of the composed image.
+
+**Native fullscreen** is a `Platform`-seam concern, not a renderer one — see [platform-and-windowing.md](platform-and-windowing.md). The fill absorbs the fullscreen target size with no renderer change. **High-DPI** is automatic: the window opts into `SDL_WINDOW_HIGH_PIXEL_DENSITY`, `drawableSize()` reports physical pixels, and the fill reads the larger drawable, so the art renders at the display's native resolution.
 
 ## Evaluation grid: `EvaluationGrid`
 
@@ -215,14 +248,7 @@ fans into `Renderer::defaultEvaluationGrid`), then flip it live from a settings 
 void renderFrame(const FrameDrawState& frame);
 ```
 
-Call this once per render callback. The game hands a whole `FrameDrawState` (the Z-sorted layer
-stack — see [draw-state.md](draw-state.md)); the renderer composites the layers back-to-front into
-the offscreen viewport — applying any **per-layer screen-space effects** (`DrawLayer::effects`,
-`Layer` / `Below` scope) as it goes — then runs the **frame-level post-process chain** (`postEffects`,
-below) and the frame's shape-confined `regions`, and blits the viewport integer-scaled + letterboxed
-onto the swapchain and presents. There is **no mid-frame state-change API** — a frame is computed whole
-and submitted whole, every frame. A frame with no per-layer effects composites in a single pass — the
-per-layer path is paid for only where used.
+Call this once per render callback. The game hands a whole `FrameDrawState` (the Z-sorted layer stack — see [draw-state.md](draw-state.md)); the renderer composites the layers back-to-front into the offscreen viewport — applying any **per-layer screen-space effects** (`DrawLayer::effects`, `Layer` / `Below` scope) as it goes — then runs the **frame-level post-process chain** (`postEffects`, below) and the frame's shape-confined `regions`, and blits the viewport onto the swapchain under the [scale mode](#filling-the-window-scalemode), the leftover as bars, and presents. There is **no mid-frame state-change API** — a frame is computed whole and submitted whole, every frame. A frame with no per-layer effects composites in a single pass — the per-layer path is paid for only where used.
 
 **Ordering.** Layers stack by `DrawLayer::z` (unique within the frame, ascending, back-to-front).
 *Within* one sprite layer, sprites stack by `Sprite::z` — non-unique, ascending, equal values keeping
@@ -240,10 +266,11 @@ simulation ticks. The game submits its latest state each frame and the platform 
 composites verbatim — the game then owns any blending itself. The full model, including the
 developer-owned path, is in [run-loop-and-timing.md](run-loop-and-timing.md#interpolation).
 
-## Offscreen capture: `captureViewport`
+## Offscreen capture: `captureViewport` / `captureOutput`
 
 ```cpp
 std::vector<Rgba8> captureViewport(const FrameDrawState& frame);
+std::vector<Rgba8> captureOutput(const FrameDrawState& frame, PixelSize output);
 ```
 
 `captureViewport` composites `frame` exactly as `renderFrame` does — the copy pass, the layer
@@ -264,6 +291,13 @@ std::vector<Rgba8> pixels = offscreen.captureViewport(frame);   // composes on t
 A compose-only renderer needs a GPU **device** but no display, so it runs on a headless machine. The
 call **blocks** until the download lands (a fence wait); it is a capture, not part of the per-frame
 loop, so keep it off the hot path.
+
+`captureOutput` returns what a window of `output` pixels would show: the frame composed as `captureViewport` composes it — the submission as given, not eased — at the compose scale a window of that size would use, then drawn into an offscreen target of that size under the current scale mode, pixel aspect and sampling, the bars opaque black. The result is `output.width × output.height` pixels, row-major, top row first; a non-positive size returns none. Reach for it for a screenshot at the window's size, or to see what a fill makes of a size no window is open at. It works on a windowless renderer and blocks the same way.
+
+```cpp
+renderer.scaleMode(ScaleMode::Fractional);
+std::vector<Rgba8> shot = renderer.captureOutput(frame, PixelSize{1920, 1080});   // what a 1920×1080 window shows
+```
 
 ## Post-process effects: `postEffects`
 
@@ -749,6 +783,8 @@ shader-declared state, are in [`shaders/README.md`](../../shaders/README.md).
   affected per-platform header automatically (`shaders/README.md`).
 - **Sampling (crisp vs smoothed):** `Renderer::samplingMode` (`Nearest` / `Bilinear`), or seed it
   from `EngineConfig::enhancements.sampling`.
+- **The fill (whole multiples vs the largest scale that fits):** `Renderer::scaleMode` (`Integer` / `Fractional`), or seed it from `EngineConfig::enhancements.scale` — see "Filling the window" above.
+- **The pixel aspect (a console's pixel shape on a television):** `Renderer::pixelAspect` (a `PixelAspect` preset or a raw `{width, height}`), or seed it from `EngineConfig::enhancements.pixelAspect`; honored under `ScaleMode::Fractional` — see "Pixel aspect" above.
 - **Analytic-path evaluation (crisp vs smooth edges/displacement):** `Renderer::evaluationGrid`
   (`Viewport` / `Output`), or seed it from `EngineConfig::evaluationGrid` — see "Evaluation grid" above.
 - **Window size / presentation scale:** that's `windowScale` + `window().size()` /
@@ -764,6 +800,7 @@ shader-declared state, are in [`shaders/README.md`](../../shaders/README.md).
 - **Capture a frame offscreen (thumbnail, screenshot, headless render):** `Renderer::captureViewport`
   on a windowless (`nullptr`-window) renderer — composes on the GPU and downloads pixels, no display
   needed; see "Offscreen capture" above.
+- **A screenshot of what the window shows, at any size:** `Renderer::captureOutput` — the frame drawn under the current fill, pixel aspect and sampling into a target of the size you name; see "Offscreen capture" above.
 - **Your own shader effect (the built-ins don't cover it):** `registerPostProcessStage` + a
   `Custom`-kind effect — see "Custom shader stages" above.
 - **Post-process display filters (CRT, scanlines):** author them as a `Custom` stage today (a
