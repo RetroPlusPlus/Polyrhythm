@@ -576,14 +576,7 @@ resolver; the player is a thin cache over it.
 and is skipped over (never the resting frame, never a stall), so it silently does nothing. Give every
 frame a duration.
 
-**How the platform reaches the device.** You declare the full state every tick; the platform holds the
-last value flushed per slot and issues an SDL rumble call **only on a change**. A constant rumble
-declared every tick costs one call on the tick it changed, then zero device traffic until it changes
-again — the same idea as the renderer's "only draw what changed". Declaring `{}` (or making no
-call) is a change to silence, so pause / focus-loss need nothing special. The flush runs once per host
-frame that committed at least one tick, so a display outrunning the tick rate never resets a held
-rumble; the game does nothing beyond calling `vibration()`. On shutdown the platform zeroes the
-motors, so a held rumble never outlives the loop.
+**How the platform reaches the device.** You declare the full state every tick; the platform holds the last value flushed per slot and issues an SDL rumble call **only on a change**. A constant rumble declared every tick costs one call on the tick it changed, then zero device traffic until it changes again — the same idea as the renderer's "only draw what changed". Declaring `{}` (or making no call) is a change to silence, so pause / focus-loss need nothing special. The flush runs once per host frame that committed at least one tick, so a display outrunning the tick rate never resets a held rumble; the game does nothing beyond calling `vibration()`. On shutdown the platform zeroes the motors, so a held rumble never outlives the loop. A pad driver may hold a stop back to keep to its write rate (SDL's Switch Pro Controller driver writes at most once every 30 ms), so once any rumble has reached a pad the platform keeps the pads updating for 40 ms after the stop before it closes them; a program that rumbled takes that much longer to shut down, and one that never did closes at once.
 
 **No master switch and no strength knob.** A game that wants no vibration simply never calls
 `vibration()`; a user-facing rumble toggle is your own settings gating your own calls. Scale intensity

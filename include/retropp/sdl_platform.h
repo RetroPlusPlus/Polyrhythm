@@ -225,6 +225,7 @@ private:
     ActionMap            actions_;      // the last-submitted map (a replaceable copy; game owns its value)
     AnalogResponse       analogResponse_;  // the last-submitted analog processing (dead-zone + gate)
     std::vector<OpenPad> pads_;         // every connected pad, each routed to a slot
+    bool                 rumbleSent_ = false;  // a rumble call has reached a pad; the destructor then waits for its stop
     int                  keyboardSlot_ = 0;  // the slot the keyboard+mouse unit feeds
     InputSample          sample_;       // rebuilt by pumpEvents; served by input()
     std::unique_ptr<detail::SourceCapture> capture_;  // captureRequest / capturedSource
