@@ -29,12 +29,13 @@ void WindowedHost::run() {
             platform_.clearQuitRequest();
         }
 
-        // Flush gamepad vibration once per host frame that committed ≥ 1 tick: the game declared its
-        // motor state inside advance()'s tick callback(s), so reconcile it against the device now (diff
-        // → emit only changes). A zero-tick host frame does NOT flush — the game had no tick to declare
-        // in, so a held rumble must not be reset to silence (see Platform::flushVibration).
+        // Flush the per-tick declarations — vibration and text input — once per host frame that
+        // committed ≥ 1 tick: the game declared them inside advance()'s tick callback(s), so reconcile
+        // them against the devices now (diff → emit only changes). A zero-tick host frame does NOT flush —
+        // the game had no tick to declare in, so a held rumble or text input must not be reset to off
+        // (see Platform::flushDeclarations).
         if (loop_.tickCount() != ticksBefore) {
-            platform_.flushVibration();
+            platform_.flushDeclarations();
         }
 
         // Drive the platform's window once per frame, unconditionally: the pointer's raw delta is a

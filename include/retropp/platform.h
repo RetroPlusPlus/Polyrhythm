@@ -235,7 +235,7 @@ public:
         return GamepadOutput{this, i};
     }
 
-    // Platform-internal (the windowed host calls it after each advance() that ran ≥ 1 tick): reconcile
+    // Platform-internal (flushDeclarations runs it, after each advance() that ran ≥ 1 tick): reconcile
     // each slot's declared motor state against the last value flushed to its device and emit ONLY the
     // changes, then clear the per-frame declaration so a later frame with no vibration() call reads as
     // silence. A constant rumble declared every tick therefore costs one emit on the tick it changed,
@@ -249,6 +249,39 @@ public:
                 lastFlushedVibration_[s] = declaredVibration_[s];
             }
             declaredVibration_[s] = MotorLevels{};  // next frame starts silent; re-declared each tick that rumbles
+        }
+    }
+
+    // ── Typed text ──────────────────────────────────────────────────────────────
+    // A tick that reads what the player types says so: textInput(player) declares that this tick reads
+    // typed text on that slot, and a tick without the call has it off. The declaration is stored per
+    // slot and reconciled by flushDeclarations(), so the operating system's text input starts on the
+    // first tick that declares it and stops on the first tick without the call — one call to the
+    // backend each way. What was typed is read from InputState::textEntered().
+
+    // This tick reads typed text on `player` (slot 0 by default; the index clamps into [0, kMaxPlayers)).
+    // In a host frame that runs several ticks, a call in any of them keeps text input on. Text belongs to
+    // the slot the keyboard feeds, so a declaration for another slot changes nothing until the keyboard
+    // is assigned to it.
+    void textInput(int player = 0) noexcept {
+        const int i = player < 0 ? 0 : (player >= kMaxPlayers ? kMaxPlayers - 1 : player);
+        declaredText_[static_cast<std::size_t>(i)] = true;
+    }
+
+    // Platform-internal (the windowed host calls it after each advance() that ran ≥ 1 tick): reconcile
+    // every per-tick declaration. Runs flushVibration(), then compares each slot's text declaration
+    // with the value last flushed, calls emitTextInput only on a change, and clears the declaration so
+    // a later tick with no textInput() call reads as off. A zero-tick host frame does not call it, so a
+    // held declaration survives a frame in which the game had no tick to declare in.
+    void flushDeclarations() noexcept {
+        flushVibration();
+        for (int i = 0; i < kMaxPlayers; ++i) {
+            const auto s = static_cast<std::size_t>(i);
+            if (declaredText_[s] != lastFlushedText_[s]) {
+                emitTextInput(i, declaredText_[s]);
+                lastFlushedText_[s] = declaredText_[s];
+            }
+            declaredText_[s] = false;
         }
     }
 
@@ -269,6 +302,15 @@ protected:
         (void)levels;
     }
 
+    // Turn text input on or off for a slot — called by flushDeclarations only when the slot's
+    // declaration changed, so an implementation need not diff. Default no-op; SdlPlatform starts or
+    // stops SDL's text input on its window when the slot is the keyboard's; a test platform records
+    // the call.
+    virtual void emitTextInput(int player, bool on) noexcept {
+        (void)player;
+        (void)on;
+    }
+
 private:
     friend class GamepadOutput;
     std::array<MotorLevels, kMaxPlayers> declaredVibration_{};     // this frame's per-slot declaration (reset at flush)
@@ -276,6 +318,8 @@ private:
     DragTest dragTest_     = nullptr;  // the registered drag predicate (Window's shape containment)
     void*    dragTestUser_ = nullptr;  // its context pointer, handed back on every query
     Window   window_{*this};  // the one window; declared after the drag seam it registers into
+    std::array<bool, kMaxPlayers> declaredText_{};     // this frame's per-slot text declaration (reset at flush)
+    std::array<bool, kMaxPlayers> lastFlushedText_{};  // last value emitted per slot (the diff base)
 };
 
 // Defined here — GamepadOutput must be complete for gamepad() above, and Platform must be complete for

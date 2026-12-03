@@ -39,6 +39,9 @@ public:
     virtual void cursorVisible(bool)   = 0;       // show/hide the OS cursor (independent of capture)
     virtual bool cursorVisible() const    = 0;
 
+    // Typed text, declared per tick (see input.md "Typed text").
+    void textInput(int player = 0) noexcept;      // this tick reads typed text on that slot
+
     // The window (full surface in "The window: Window" below).
     Window& window();                     // the window object
     void    window(const WindowState&);   // aggregate declaration: engaged fields applied, omitted untouched
@@ -83,15 +86,7 @@ per player slot, the active action set, per-action values, the analog/pointer su
 active-device signal; a frame is presented whole. There are no per-line, per-register, or mid-frame
 hooks.
 
-**Input.** `input()` is the whole sample: the platform translates the game's `ActionMap` (handed
-over via `SdlPlatform::actions`) against every connected device each pump, per player slot —
-digital action levels, per-action vector/axis values, the raw pointer/analog surface (cursor mapped
-into **viewport pixels**, relative motion, wheel, mouse buttons, sticks / triggers), and which
-device last produced input. `pointerCaptured(true)` switches the pointer to relative
-(spinner / mouse-look) mode — the OS cursor is hidden and confined and motion arrives as unbounded
-deltas; there is no meaningful absolute cursor while captured. `cursorVisible(false)` hides the OS
-cursor **without** capturing (for a game that draws its own reticle while keeping absolute tracking
-live) — an orthogonal knob. Full analog surface in [input.md](input.md).
+**Input.** `input()` is the whole sample: the platform translates the game's `ActionMap` (handed over via `SdlPlatform::actions`) against every connected device each pump, per player slot — digital action levels, per-action vector/axis values, the raw pointer/analog surface (cursor mapped into **viewport pixels**, relative motion, wheel, mouse buttons, sticks / triggers), which device last produced input, and the text typed during the pump. `pointerCaptured(true)` switches the pointer to relative (spinner / mouse-look) mode — the OS cursor is hidden and confined and motion arrives as unbounded deltas; there is no meaningful absolute cursor while captured. `cursorVisible(false)` hides the OS cursor **without** capturing (for a game that draws its own reticle while keeping absolute tracking live) — an orthogonal knob. `textInput(player)` declares, one tick at a time, that the tick reads typed text; the game reads it as `InputState::textEntered()`, and while it is declared a key that types drives no action. Full analog surface in [input.md](input.md).
 
 **Threads.** A `WorkerPool` asks the platform two things when it is made: how many logical cores the
 machine has (`coreCount()`, 0 when the host cannot tell), and a thread for each of its workers
@@ -461,9 +456,7 @@ EngineConfig::setActive(config);   // a renderer made after this fills at the la
 - **Native window chrome:** `EngineConfig::window.suppressNativeWindowChrome = true` opens the window
   borderless from the first frame; toggle live via `SdlPlatform::suppressNativeWindowChrome(bool)` (read
   back with the argument-free `suppressNativeWindowChrome()`).
-- **Pointer / cursor:** `pointerCaptured` for relative (spinner / mouse-look) mode,
-  `cursorVisible` to hide the OS cursor while still tracking it; read the pointer off the input sample
-  ([input.md](input.md)).
+- **Pointer / cursor:** `pointerCaptured` for relative (spinner / mouse-look) mode, `cursorVisible` to hide the OS cursor while still tracking it; read the pointer off the input sample ([input.md](input.md)); typed text: `textInput(player)` per tick, read with `textEntered()`.
 - **Porting to a non-SDL platform:** implement the `Platform` interface (the full virtual surface
   above — input, window/display, and the three pacing methods) and hand your device/window to the
   `Renderer`; everything above the seam is unchanged.

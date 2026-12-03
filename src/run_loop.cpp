@@ -2,6 +2,8 @@
 
 #include "retropp/frame_timing.h"
 
+#include <utility>
+
 namespace retropp {
 
 void RunLoop::advance() {
@@ -36,8 +38,10 @@ void RunLoop::advance() {
         // relatives so the next window starts fresh and a held action doesn't re-fire its press edge.
         InputSample tickSample = latest_;
         for (int i = 0; i < kMaxPlayers; ++i) {
-            tickSample.players[static_cast<std::size_t>(i)].analog =
-                pendingAnalog_[static_cast<std::size_t>(i)];
+            const auto s = static_cast<std::size_t>(i);
+            tickSample.players[s].analog = pendingAnalog_[s];
+            tickSample.players[s].text   = std::move(pendingText_[s]);  // this tick takes the text typed since the last
+            pendingText_[s].clear();
         }
         input_.sampleTick(tickSample, heldUnion_);
         if (tick_) tick_(input_);

@@ -6,7 +6,7 @@ reads per-tick action state — digital edges and analog values — keyed by its
 holds no action vocabulary of its own and never filters what a game maps.
 
 ```cpp
-#include "retropp/input.h"          // ActionSet, InputState, InputSample, ActiveDevice, ControllerType
+#include "retropp/input.h"          // ActionSet, InputState, InputSample, ActiveDevice, ControllerType, textEntered
 #include "retropp/input_actions.h"  // ActionMap, Source, PadButton, PadStick, onPad, presets
 #include "retropp/analog_input.h"   // AnalogInput, MouseButton, Stick, Trigger (the raw pointer/analog surface)
 #include "retropp/analog_response.h"  // AnalogResponse, DeadZone, StickResponse (configurable stick/trigger processing)
@@ -28,6 +28,7 @@ binding side.
 - [Player slots](#player-slots)
 - [The active-device signal](#the-active-device-signal)
 - [Capturing a pressed source](#capturing-a-pressed-source)
+- [Typed text](#typed-text)
 - [Pointer & analog input](#pointer--analog-input)
 - [Analog processing: dead-zone + stick gate](#analog-processing-dead-zone--stick-gate)
 - [Controller vibration](#controller-vibration)
@@ -371,6 +372,44 @@ turns the selected block magenta while it listens, and the next press becomes th
 binding. Rebinding a direction block also replaces that direction on the dot's `Move` vector — the
 rows a preset tagged with it (`asComponent`) give way to the captured source, tagged the same way.
 
+## Typed text
+
+A game that takes typed text — a name, a password, a chat line — declares it one tick at a time, exactly as it declares vibration: a tick that calls `platform.textInput()` reads text, and a tick without the call has it off. What was typed since the previous tick is on `InputState`, as UTF-8, in order, once.
+
+```cpp
+// Platform (platform.h)
+void textInput(int player = 0) noexcept;         // this tick reads typed text on that slot
+
+// InputState and InputState::Player (input.h)
+std::string_view textEntered() const noexcept;   // the UTF-8 typed since the previous tick
+```
+
+```cpp
+loop.simTick([&](const InputState& in) {
+    if (field.open) platform.textInput();             // each tick the field is open; slot 0 elided, textInput(n) for a slot
+
+    if (field.open) {
+        field.put(in.textEntered());                  // UTF-8 typed since the previous tick, in order, once
+        if (in.justPressed(Action::Erase))  field.erase();    // Backspace — an action, like every other key
+        if (in.justPressed(Action::Commit)) field.commit();   // Enter
+    }
+});
+```
+
+`field` is the game's own: its places, its font, which characters it keeps. Polyrhythm hands over what was typed.
+
+The rules:
+
+- **Declared per tick.** A tick without `textInput()` has text input off, so leaving the text screen by any path turns it off with no call. In a host frame that runs several ticks, a call in any of them keeps it on; a host frame that runs no tick keeps the declaration of the tick before it.
+- **One call each way.** Polyrhythm starts the operating system's text input on the first tick that declares it and stops it on the first tick without the call; a tick that declares what the tick before it declared touches nothing.
+- **Committed text.** `textEntered()` is the text after keyboard layout, modifiers, dead keys and any input method, as UTF-8; a held key's repeats arrive as repeated characters. It is empty on a tick with nothing typed, and on every tick while text input is off. The view is valid until the next tick.
+- **Typed between two ticks arrives on the next tick, in order, once** — the guarantee `justPressed` gives a press. In a catch-up batch the first tick receives it and the later ticks receive none.
+- **A key that types is text.** While text input is on, a key that types a character — a letter, a digit, punctuation, space, or any key whose press produced text, such as a keypad digit under Num Lock — drives no action, so typing a name never fires the game's Jump or Fire. The key returns to its actions once it is released, so a letter still held on the tick the field closes does not fire either. Backspace, Enter, Tab, Escape, the arrows and the function keys type nothing and keep driving their actions — bind Erase, Commit and Cancel to them — and the mouse and every pad keep driving theirs.
+- **The keyboard's slot.** Text belongs to the slot the keyboard feeds (`assignKeyboard`); declare `textInput(n)` for that slot. A declaration for a slot the keyboard does not feed takes effect when the keyboard is assigned to it.
+- **The game draws the field.** An input method's text arrives when it is committed; the game draws its own places and keeps the characters its font has. Where the operating system shows an on-screen keyboard for text input, it shows it.
+
+`examples/text_input/` shows it live: Tab opens a seven-place name field, typing fills it, Backspace erases and Enter saves the name, shows it under the field and closes the field. F flashes the label while the field is closed and types an F while it is open — the tick reads the Flash action with no check of the field.
+
 ## Pointer & analog input
 
 Beside the action surface rides the **raw** analog/pointer surface (`analog_input.h`), for reads
@@ -604,5 +643,6 @@ the whole input→output loop in one object.
 - **Add a pad control the vocabulary lacks** (Elite paddles, PS touchpad click): one `PadButton`
   enumerator, one `resolvePadButton` case, and its entry in `padButtonFrom`'s candidates
   (`src/input_actions.cpp`) — additive.
+- **Read what the player types:** `platform.textInput(player)` in each tick that reads text, and `in.textEntered()` in that tick — see [Typed text](#typed-text).
 - **Multiplayer:** assign devices to slots (`assignGamepad` / `assignKeyboard`) and read
   `player(n)`; the map is shared.

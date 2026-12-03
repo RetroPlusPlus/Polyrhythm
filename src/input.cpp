@@ -14,6 +14,7 @@ void InputState::sampleTick(const InputSample& sample,
         slot.analogPrev = slot.analog;
         slot.analog     = in.analog;
         slot.device     = in.device;
+        slot.text       = in.text;
     }
 }
 

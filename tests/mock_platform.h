@@ -169,10 +169,23 @@ public:
         return flushedVibrations_;
     }
 
+    // ── Text input capture ──
+    // Records each text-input change the base Platform's flush emits (post-diff), in order.
+    struct FlushedTextInput {
+        int  player;
+        bool on;
+    };
+    [[nodiscard]] const std::vector<FlushedTextInput>& flushedTextInputs() const noexcept {
+        return flushedTextInputs_;
+    }
+
 protected:
     void emitVibration(int player, const MotorLevels& levels) noexcept override {
         if (!padPresent_[static_cast<std::size_t>(player)]) return;  // no pad on this slot → nothing reaches a device
         flushedVibrations_.push_back(FlushedVibration{player, levels});
+    }
+    void emitTextInput(int player, bool on) noexcept override {
+        flushedTextInputs_.push_back(FlushedTextInput{player, on});
     }
 
 private:
@@ -203,6 +216,9 @@ private:
     // Vibration capture: which slots have a pad (default all present) + the flushed motor states.
     std::array<bool, kMaxPlayers> padPresent_{{true, true, true, true}};
     std::vector<FlushedVibration> flushedVibrations_;
+
+    // Text input capture: every flushed change, in order.
+    std::vector<FlushedTextInput> flushedTextInputs_;
 };
 
 }  // namespace retropp::test

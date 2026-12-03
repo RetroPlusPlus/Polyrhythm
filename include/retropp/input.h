@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <type_traits>
 
 #include "retropp/analog_input.h"
@@ -99,13 +101,14 @@ struct ActiveDevice {
 
 // One player slot's share of a platform sample: the digital action level, the per-action analog
 // values (vector reads — sticks contribute their vectors, component-tagged digital sources ±1,
-// triggers [0,1] on x; summed and clamped by the platform), the raw analog/pointer surface, and the
-// active-device signal. All value semantics.
+// triggers [0,1] on x; summed and clamped by the platform), the raw analog/pointer surface, the
+// active-device signal, and the text typed during the pump. All value semantics.
 struct PlayerSample {
     ActionSet                     held{};
     std::array<Vec2, kMaxActions> values{};
     AnalogInput                   analog{};
     ActiveDevice                  device{};
+    std::string                   text{};  // UTF-8 typed during this pump; the keyboard's slot only, else empty
 };
 
 // The one value that crosses the platform seam per pump: every player slot's sample. The windowed
@@ -135,6 +138,7 @@ class InputState {
         AnalogInput                   analogPrev{};
         AnalogInput                   analog{};
         ActiveDevice                  device{};
+        std::string                   text{};  // UTF-8 typed since the previous tick
     };
 
 public:
@@ -219,6 +223,13 @@ public:
             return t == Trigger::Left ? slot_->analog.rawTriggerL : slot_->analog.rawTriggerR;
         }
 
+        // ── Typed text ──
+        // The UTF-8 the player typed since the previous tick, in the order it was typed — committed
+        // characters after layout, modifiers and dead keys, a held key's repeats included. Empty when
+        // nothing was typed, and on every tick while no tick declares Platform::textInput for this slot.
+        // Valid until the next tick.
+        [[nodiscard]] std::string_view textEntered() const noexcept { return slot_->text; }
+
     private:
         friend class InputState;
         explicit constexpr Player(const Slot* slot) noexcept : slot_(slot) {}
@@ -261,6 +272,7 @@ public:
     [[nodiscard]] Vec2 dpad() const noexcept { return player(0).dpad(); }
     [[nodiscard]] Vec2 stickRaw(Stick s) const noexcept { return player(0).stickRaw(s); }
     [[nodiscard]] float triggerRaw(Trigger t) const noexcept { return player(0).triggerRaw(t); }
+    [[nodiscard]] std::string_view textEntered() const noexcept { return player(0).textEntered(); }
 
     // Platform-internal: advance one tick. `sample` carries each slot's latest level, per-action
     // values, accumulated analog, and active device; `pressedSinceTick` is each slot's UNION of

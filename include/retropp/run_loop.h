@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <utility>
 
 #include "retropp/clock.h"
@@ -73,14 +74,17 @@ public:
     // dropped. The analog relatives (rawDelta, wheel) sum across all frames between ticks (a fast
     // spinner flick on a zero-tick frame is not lost); absolutes (cursor, sticks, per-action values,
     // active device) take the latest. Multiple ticks in one catch-up batch share one sample, so the
-    // press edge fires once.
+    // press edge fires once. Typed text appends across every frame between ticks and is handed to the
+    // next tick whole, in order; in a catch-up batch the first tick receives it and the later ticks
+    // receive none.
     void setRawInput(const InputSample& raw) noexcept {
         latest_ = raw;
         for (int i = 0; i < kMaxPlayers; ++i) {
-            heldUnion_[static_cast<std::size_t>(i)] |=
-                raw.players[static_cast<std::size_t>(i)].held;
-            pendingAnalog_[static_cast<std::size_t>(i)].accumulateFrom(
-                raw.players[static_cast<std::size_t>(i)].analog);
+            const auto s = static_cast<std::size_t>(i);
+            heldUnion_[s] |= raw.players[s].held;
+            pendingAnalog_[s].accumulateFrom(raw.players[s].analog);
+            pendingText_[s] += raw.players[s].text;
+            latest_.players[s].text.clear();
         }
     }
 
@@ -139,6 +143,7 @@ private:
                                                       // last tick (press buffering)
     std::array<AnalogInput, kMaxPlayers> pendingAnalog_{};  // per-slot per-tick analog accumulator
                                                             // (relatives sum, absolutes latest)
+    std::array<std::string, kMaxPlayers> pendingText_{};  // per-slot text typed since the last tick
     InputState  input_;
 
     std::chrono::nanoseconds last_{};
