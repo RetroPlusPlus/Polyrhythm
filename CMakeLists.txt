@@ -1851,7 +1851,8 @@ if(RETROPP_BUILD_TESTS)
         tests/exit_guard_test.cpp
         tests/exit_multitick_test.cpp
         tests/fractional_scaling_test.cpp
-        tests/fractional_scaling_device_test.cpp)
+        tests/fractional_scaling_device_test.cpp
+        tests/vibration_shutdown_stop_test.cpp)
     target_compile_features(retroppengine-tests PRIVATE cxx_std_20)
     # tests/ for test-only helpers (manual_clock.h); the repo root so vm_machine_test
     # can include the internal "src/vm/sameboy_machine.h" backend header (the engine's

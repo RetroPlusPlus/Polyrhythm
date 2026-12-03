@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,12 @@ namespace {
 [[noreturn]] void fail(const char* what) {
     throw std::runtime_error(std::string{what} + ": " + SDL_GetError());
 }
+
+// How long the destructor keeps updating the pads after its stop, and how often: SDL's Switch driver
+// writes a held-back stop on the first update 30 ms after its last write, and closing a pad then waits
+// for the written packet.
+constexpr std::chrono::milliseconds kStopSettle{40};
+constexpr std::chrono::milliseconds kStopSettleStep{5};
 
 // Raw normalized readings: a stick axis (SDL Sint16, [-32768, 32767]) to [-1, 1]; a trigger to [0, 1].
 // These are the untouched hardware values — the configured AnalogResponse (dead-zone + gate) is applied
@@ -171,11 +178,23 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
 }
 
 SdlPlatform::~SdlPlatform() {
-    // Reverse construction order. Zero any held rumble first so a long-duration hold never outlives the
-    // loop — the internal safety the immediate-mode surface needs (a game never issues a shutdown stop).
-    for (OpenPad& pad : pads_) {
+    // Reverse construction order. Stop every pad's motors first, so a rumble never outlives the program;
+    // a game never sends a stop of its own at shutdown. A pad driver may hold a stop back to keep to its
+    // write rate and send it on a later device update (SDL's Switch driver writes at most once every
+    // 30 ms), and a closed pad gets no update, so when a rumble call has reached a pad the platform
+    // updates the pads for kStopSettle before closing them. A program that never rumbled closes at once.
+    for (const OpenPad& pad : pads_) {
         SDL_RumbleGamepad(pad.handle, 0, 0, 0);
         SDL_RumbleGamepadTriggers(pad.handle, 0, 0, 0);
+    }
+    if (rumbleSent_ && !pads_.empty()) {
+        const Uint64 settled = SDL_GetTicks() + static_cast<Uint64>(kStopSettle.count());
+        do {
+            SDL_UpdateGamepads();
+            SDL_Delay(static_cast<Uint32>(kStopSettleStep.count()));
+        } while (SDL_GetTicks() < settled);
+    }
+    for (const OpenPad& pad : pads_) {
         SDL_CloseGamepad(pad.handle);
     }
     if (gpu_ && window_) SDL_ReleaseWindowFromGPUDevice(gpu_, window_);
@@ -268,10 +287,12 @@ void SdlPlatform::emitVibration(int player, const MotorLevels& levels) noexcept 
         const SDL_PropertiesID props = SDL_GetGamepadProperties(pad.handle);
         if (SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false)) {
             SDL_RumbleGamepad(pad.handle, scale(levels.low), scale(levels.high), kHoldMs);
+            rumbleSent_ = true;
         }
         if (SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false)) {
             SDL_RumbleGamepadTriggers(pad.handle, scale(levels.triggerLeft), scale(levels.triggerRight),
                                       kHoldMs);
+            rumbleSent_ = true;
         }
     }
 }
