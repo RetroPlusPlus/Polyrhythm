@@ -456,7 +456,8 @@ EngineConfig::setActive(config);   // a renderer made after this fills at the la
 - **Native window chrome:** `EngineConfig::window.suppressNativeWindowChrome = true` opens the window
   borderless from the first frame; toggle live via `SdlPlatform::suppressNativeWindowChrome(bool)` (read
   back with the argument-free `suppressNativeWindowChrome()`).
-- **Pointer / cursor:** `pointerCaptured` for relative (spinner / mouse-look) mode, `cursorVisible` to hide the OS cursor while still tracking it; read the pointer off the input sample ([input.md](input.md)); typed text: `textInput(player)` per tick, read with `textEntered()`.
+- **Pointer / cursor:** `pointerCaptured` for relative (spinner / mouse-look) mode, `cursorVisible` to hide the OS cursor while still tracking it; read the pointer off the input sample ([input.md](input.md)).
+- **Typed text:** `textInput(player)` in each tick that reads text, read with `textEntered()` ([input.md](input.md#typed-text)).
 - **Porting to a non-SDL platform:** implement the `Platform` interface (the full virtual surface
   above — input, window/display, and the three pacing methods) and hand your device/window to the
   `Renderer`; everything above the seam is unchanged.

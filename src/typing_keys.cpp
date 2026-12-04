@@ -9,6 +9,7 @@ namespace retropp::detail {
 
 bool keyTypesText(SDL_Scancode key) noexcept {
     const SDL_Keycode code = SDL_GetKeyFromScancode(key, SDL_KMOD_NONE, false);
+    if (code == SDLK_BACKSPACE || code == SDLK_KP_BACKSPACE) return true;
     return (code & SDLK_SCANCODE_MASK) == 0 && code >= SDLK_SPACE && code != SDLK_DELETE;
 }
 

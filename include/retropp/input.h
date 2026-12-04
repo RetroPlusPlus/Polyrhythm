@@ -108,7 +108,7 @@ struct PlayerSample {
     std::array<Vec2, kMaxActions> values{};
     AnalogInput                   analog{};
     ActiveDevice                  device{};
-    std::string                   text{};  // UTF-8 typed during this pump; the keyboard's slot only, else empty
+    std::string                   text{};  // UTF-8 typed during this pump, Backspace as '\b'; the keyboard's slot only
 };
 
 // The one value that crosses the platform seam per pump: every player slot's sample. The windowed
@@ -225,8 +225,10 @@ public:
 
         // ── Typed text ──
         // The UTF-8 the player typed since the previous tick, in the order it was typed — committed
-        // characters after layout, modifiers and dead keys, a held key's repeats included. Empty when
-        // nothing was typed, and on every tick while no tick declares Platform::textInput for this slot.
+        // characters after layout, modifiers and dead keys, a held key's repeats included. Each Backspace
+        // press is '\b' (U+0008) in its place among them, so the game erases in the order the player
+        // did: "a\bb" leaves "b". Empty when
+        // nothing was typed, and on every tick while text input is off for this slot (Platform::textInput).
         // Valid until the next tick.
         [[nodiscard]] std::string_view textEntered() const noexcept { return slot_->text; }
 

@@ -7,9 +7,10 @@
 
 namespace retropp::detail {
 
-// Whether a key types a character on the current keyboard layout: its unmodified keycode is printable
-// (a letter, a digit, punctuation or space). Backspace, Enter, Tab, Escape, Delete, the arrows, the
-// function keys, the modifiers and the keypad's own keycodes type nothing by this test.
+// Whether a key types on the current keyboard layout: its unmodified keycode is printable (a letter, a
+// digit, punctuation or space), or it is Backspace, which the text carries as '\b'. Enter, Tab, Escape,
+// Delete, the arrows, the function keys, the modifiers and the keypad's other keycodes type nothing by
+// this test.
 [[nodiscard]] bool keyTypesText(SDL_Scancode key) noexcept;
 
 // The keyboard state the action map samples while text input is on: a key that types is text, so it

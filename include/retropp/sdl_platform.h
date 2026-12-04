@@ -74,9 +74,9 @@ struct GamepadInfo {
 // each pump, producing the per-slot InputSample the host pushes into the run loop. Every device
 // feeds player slot 0 by default; assignGamepad/assignKeyboard opt into multiplayer routing. The
 // platform never filters what a game maps — an action is active whenever any of its bound sources
-// is. While the game declares textInput for the keyboard's slot, a key that types is text: it drives
-// no action until it is released, and every other key, the mouse and every pad drive actions as
-// always.
+// is. While the game declares textInput for the keyboard's slot, a key that types — a character, or
+// Backspace, which the text carries as '\b' — is text: it drives no action until it is released, and
+// every other key, the mouse and every pad still drive their actions.
 class SdlPlatform : public Platform {
 public:
     // The canonical startup constructor: window from config.window. The default argument reads

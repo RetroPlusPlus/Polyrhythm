@@ -374,7 +374,7 @@ rows a preset tagged with it (`asComponent`) give way to the captured source, ta
 
 ## Typed text
 
-A game that takes typed text — a name, a password, a chat line — declares it one tick at a time, exactly as it declares vibration: a tick that calls `platform.textInput()` reads text, and a tick without the call has it off. What was typed since the previous tick is on `InputState`, as UTF-8, in order, once.
+A game that takes typed text — a name, a password, a chat line — declares it one tick at a time, exactly as it declares the pad's vibration ([Controller vibration](#controller-vibration)): a tick that calls `platform.textInput()` reads text, and a tick without the call has it off. What was typed since the previous tick is on `InputState`, as UTF-8, in order, once.
 
 ```cpp
 // Platform (platform.h)
@@ -389,8 +389,7 @@ loop.simTick([&](const InputState& in) {
     if (field.open) platform.textInput();             // each tick the field is open; slot 0 elided, textInput(n) for a slot
 
     if (field.open) {
-        field.put(in.textEntered());                  // UTF-8 typed since the previous tick, in order, once
-        if (in.justPressed(Action::Erase))  field.erase();    // Backspace — an action, like every other key
+        field.put(in.textEntered());                  // UTF-8 typed since the previous tick, Backspace as '\b', in order, once
         if (in.justPressed(Action::Commit)) field.commit();   // Enter
     }
 });
@@ -398,15 +397,27 @@ loop.simTick([&](const InputState& in) {
 
 `field` is the game's own: its places, its font, which characters it keeps. Polyrhythm hands over what was typed.
 
+The game's `put` walks the text in order — a character is kept, a `'\b'` erases the last one kept:
+
+```cpp
+for (const char c : typed) {
+    if (c == '\b') {
+        if (!name.empty()) name.pop_back();   // Backspace
+    } else {
+        name.push_back(c);
+    }
+}
+```
+
 The rules:
 
-- **Declared per tick.** A tick without `textInput()` has text input off, so leaving the text screen by any path turns it off with no call. In a host frame that runs several ticks, a call in any of them keeps it on; a host frame that runs no tick keeps the declaration of the tick before it.
-- **One call each way.** Polyrhythm starts the operating system's text input on the first tick that declares it and stops it on the first tick without the call; a tick that declares what the tick before it declared touches nothing.
-- **Committed text.** `textEntered()` is the text after keyboard layout, modifiers, dead keys and any input method, as UTF-8; a held key's repeats arrive as repeated characters. It is empty on a tick with nothing typed, and on every tick while text input is off. The view is valid until the next tick.
+- **Declared per tick.** A tick without `textInput()` has text input off, so leaving the text screen by any path turns it off without a call of its own. In a host frame that runs several ticks, a call in any of them keeps it on; a host frame that runs no tick keeps the declaration of the tick before it.
+- **One call each way.** Polyrhythm starts the operating system's text input on the first tick that declares it and stops it on the first tick without the call; a tick that declares what the tick before it declared makes no call to the operating system.
+- **Committed text.** `textEntered()` is the text after keyboard layout, modifiers, dead keys and any input method, as UTF-8; a held key's repeats arrive as repeated characters. Each Backspace press is `'\b'` (U+0008) in its place among the characters, a held Backspace's repeats included, so the game erases in the order the player did: `"a\bb"` leaves `b`. It is empty on a tick with nothing typed, and on every tick while text input is off. The view is valid until the next tick.
 - **Typed between two ticks arrives on the next tick, in order, once** — the guarantee `justPressed` gives a press. In a catch-up batch the first tick receives it and the later ticks receive none.
-- **A key that types is text.** While text input is on, a key that types a character — a letter, a digit, punctuation, space, or any key whose press produced text, such as a keypad digit under Num Lock — drives no action, so typing a name never fires the game's Jump or Fire. The key returns to its actions once it is released, so a letter still held on the tick the field closes does not fire either. Backspace, Enter, Tab, Escape, the arrows and the function keys type nothing and keep driving their actions — bind Erase, Commit and Cancel to them — and the mouse and every pad keep driving theirs.
+- **A key that types is text.** While text input is on, a key that types — a letter, a digit, punctuation, space, Backspace, or any key whose press produced text, such as a keypad digit under Num Lock — drives no action, so typing a name never fires the game's Jump or Fire. The key returns to its actions once it is released, so a letter still held on the tick the field closes does not fire either. Enter, Tab, Escape, the arrows and the function keys type nothing and keep driving their actions — bind Commit and Cancel to them — and the mouse and every pad keep driving theirs.
 - **The keyboard's slot.** Text belongs to the slot the keyboard feeds (`assignKeyboard`); declare `textInput(n)` for that slot. A declaration for a slot the keyboard does not feed takes effect when the keyboard is assigned to it.
-- **The game draws the field.** An input method's text arrives when it is committed; the game draws its own places and keeps the characters its font has. Where the operating system shows an on-screen keyboard for text input, it shows it.
+- **The game draws the field.** The game draws its own places and keeps the characters its font has. An input method's text arrives when the player commits it. On a system where SDL shows an on-screen keyboard when text input starts, that keyboard is up while text input is on.
 
 `examples/text_input/` shows it live: Tab opens a seven-place name field, typing fills it, Backspace erases and Enter saves the name, shows it under the field and closes the field. F flashes the label while the field is closed and types an F while it is open — the tick reads the Flash action with no check of the field.
 

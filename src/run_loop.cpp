@@ -40,7 +40,7 @@ void RunLoop::advance() {
         for (int i = 0; i < kMaxPlayers; ++i) {
             const auto s = static_cast<std::size_t>(i);
             tickSample.players[s].analog = pendingAnalog_[s];
-            tickSample.players[s].text   = std::move(pendingText_[s]);  // this tick takes the text typed since the last
+            tickSample.players[s].text   = std::move(pendingText_[s]);  // the text typed since the previous tick
             pendingText_[s].clear();
         }
         input_.sampleTick(tickSample, heldUnion_);

@@ -258,9 +258,9 @@ TEST(TypingKeys, ALetterHeldWhileTextInputIsOnDrivesNoAction) {
 }
 
 TEST(TypingKeys, KeysThatTypeNothingKeepDrivingActions) {
-    constexpr std::array kNotTyping{SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_RETURN, SDL_SCANCODE_TAB,
-                                    SDL_SCANCODE_ESCAPE,    SDL_SCANCODE_LEFT,   SDL_SCANCODE_F1,
-                                    SDL_SCANCODE_LSHIFT,    SDL_SCANCODE_KP_ENTER};
+    constexpr std::array kNotTyping{SDL_SCANCODE_RETURN, SDL_SCANCODE_TAB,    SDL_SCANCODE_ESCAPE,
+                                    SDL_SCANCODE_LEFT,   SDL_SCANCODE_F1,     SDL_SCANCODE_LSHIFT,
+                                    SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_DELETE};
     KeyState keys{};
     for (const SDL_Scancode key : kNotTyping) keys[key] = true;
 
@@ -270,6 +270,18 @@ TEST(TypingKeys, KeysThatTypeNothingKeepDrivingActions) {
         EXPECT_FALSE(detail::keyTypesText(key)) << SDL_GetScancodeName(key);
         EXPECT_TRUE(sampled[key]) << SDL_GetScancodeName(key);
     }
+}
+
+TEST(TypingKeys, BackspaceIsATypingKey) {
+    EXPECT_TRUE(detail::keyTypesText(SDL_SCANCODE_BACKSPACE));
+    KeyState keys{};
+    keys[SDL_SCANCODE_BACKSPACE] = true;
+
+    detail::TypingKeys typing;
+    EXPECT_FALSE(typing.actionKeys(keys.data(), true, {})[SDL_SCANCODE_BACKSPACE]);
+
+    detail::TypingKeys off;
+    EXPECT_TRUE(off.actionKeys(keys.data(), false, {})[SDL_SCANCODE_BACKSPACE]);
 }
 
 TEST(TypingKeys, AKeyThatTypedTextStaysOutUntilReleased) {
@@ -327,12 +339,14 @@ void pushText(SdlPlatform& platform, const char* text) {
     ASSERT_TRUE(SDL_PushEvent(&event)) << SDL_GetError();
 }
 
-void pushKeyDown(SdlPlatform& platform, SDL_Scancode key) {
+void pushKeyDown(SdlPlatform& platform, SDL_Scancode key, SDL_Keycode code = SDLK_UNKNOWN, bool repeat = false) {
     SDL_Event event{};
     event.key.type     = SDL_EVENT_KEY_DOWN;
     event.key.windowID = SDL_GetWindowID(platform.sdlWindow());
     event.key.scancode = key;
+    event.key.key      = code;
     event.key.down     = true;
+    event.key.repeat   = repeat;
     ASSERT_TRUE(SDL_PushEvent(&event)) << SDL_GetError();
 }
 
@@ -380,6 +394,24 @@ TEST(TextInputSdl, APushedTextEventReachesTheKeyboardsSlotsSampleInOrderOnce) {
     pushText(*platform, "z");
     platform->pumpEvents();
     EXPECT_EQ(platform->input().players[1].text, "z");
+    EXPECT_TRUE(platform->input().players[0].text.empty());
+}
+
+TEST(TextInputSdl, BackspaceIsInTheTextInTheOrderItWasPressed) {
+    std::unique_ptr<SdlPlatform> platform = inputOnlyPlatform();
+    platform->textInput();
+    platform->flushDeclarations();
+
+    pushText(*platform, "a");
+    pushKeyDown(*platform, SDL_SCANCODE_BACKSPACE, SDLK_BACKSPACE);
+    pushText(*platform, "b");
+    pushKeyDown(*platform, SDL_SCANCODE_BACKSPACE, SDLK_BACKSPACE, /*repeat=*/true);  // a held key's repeat
+    platform->pumpEvents();
+    EXPECT_EQ(platform->input().players[0].text, "a\bb\b");
+
+    platform->flushDeclarations();  // a tick without the call: text input off
+    pushKeyDown(*platform, SDL_SCANCODE_BACKSPACE, SDLK_BACKSPACE);
+    platform->pumpEvents();
     EXPECT_TRUE(platform->input().players[0].text.empty());
 }
 

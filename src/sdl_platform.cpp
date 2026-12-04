@@ -367,12 +367,18 @@ void SdlPlatform::pumpEvents() {
             case SDL_EVENT_KEY_DOWN:
                 kbActivityThisPump_ = true;
                 lastKeyDown_        = event.key.scancode;
+                // Backspace edits the text, so while text input is on each press — a held key's repeats
+                // included — is '\b' in the text, in its place among the characters typed around it.
+                if ((event.key.key == SDLK_BACKSPACE || event.key.key == SDLK_KP_BACKSPACE) &&
+                    SDL_TextInputActive(window_)) {
+                    pumpText_ += '\b';
+                }
                 break;
             case SDL_EVENT_TEXT_INPUT:
                 // Committed text, for the keyboard's slot. SDL posts it only while text input is on, and
-                // never for a control character. The key pressed last before it typed it, so that key is
-                // kept out of the action map while it stays down. The event's text is valid until the
-                // next poll, so it is copied here.
+                // never for a control character. The text was typed by the key pressed last before this
+                // event, so that key is kept out of the action map while it stays down. The event's text is
+                // valid until the next poll, so it is copied here.
                 if (event.text.text) pumpText_ += event.text.text;
                 if (lastKeyDown_ != SDL_SCANCODE_UNKNOWN) pumpTypedKeys_.push_back(lastKeyDown_);
                 break;
@@ -526,7 +532,7 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
 
     // ── Sample the map: one pass over the rows; any active source sets its action's bit and folds
     //    into the action's value. Every row the game wrote samples; while text input is on, `keys`
-    //    has the keys that type released (buildSample). ──
+    //    reads every key that types as up (see buildSample). ──
     for (const ActionBinding& row : actions_.rows()) {
         const Source& src = row.source;
         switch (src.kind) {

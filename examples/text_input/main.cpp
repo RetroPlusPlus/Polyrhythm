@@ -5,9 +5,10 @@
 // tick it takes InputState::textEntered(), the UTF-8 typed since the previous tick.
 //
 // While the field is open, a key that types is text: F types an F and does not flash the label, though
-// the tick reads the Flash action with no check of its own. Tab, Backspace, Enter and Escape type
-// nothing, so they keep driving their actions while the player types. With the field closed nothing
-// declares text input, so letters type nothing and F flashes the label.
+// the tick reads the Flash action with no check of the field. Backspace is a typing key: it arrives in the
+// text as '\b', in its place among the letters, and the field erases the last place there. Tab, Enter and
+// Escape type nothing, so they keep driving their actions while the player types. With the field closed
+// nothing declares text input, so letters type nothing and F flashes the label.
 //
 //   Tab        open / close the field
 //   letters    type (A–Z, 0–9, '.', '-', space; lowercase is shown as uppercase)
@@ -142,6 +143,10 @@ struct NameField {
 
     void put(std::string_view typed) {
         for (char c : typed) {
+            if (c == '\b') {  // Backspace, in the order the player pressed it
+                erase();
+                continue;
+            }
             if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
             if (tileFor(c) < 0 || name.size() >= kPlaces) continue;
             name.push_back(c);
@@ -158,7 +163,7 @@ struct NameField {
     }
 };
 
-enum class Action : std::uint8_t { Toggle, Erase, Commit, Quit, Flash };
+enum class Action : std::uint8_t { Toggle, Commit, Quit, Flash };
 
 }  // namespace
 
@@ -175,7 +180,6 @@ int main() {
 
     platform.actions(ActionMap{
         {Action::Toggle, {SDL_SCANCODE_TAB}},
-        {Action::Erase,  {SDL_SCANCODE_BACKSPACE}},
         {Action::Commit, {SDL_SCANCODE_RETURN}},
         {Action::Quit,   {SDL_SCANCODE_ESCAPE}},
         {Action::Flash,  {SDL_SCANCODE_F}},
@@ -204,12 +208,11 @@ int main() {
         if (in.justPressed(Action::Toggle)) field.open = !field.open;
 
         // The one line that turns typing on: a tick that leaves the field open declares it, and a tick
-        // after the field closes — by Tab, by Enter, by any path — simply does not.
+        // after the field closes — by Tab, by Enter or any other path — does not declare it, which turns it off.
         if (field.open) platform.textInput();
 
         if (field.open) {
-            field.put(in.textEntered());
-            if (in.justPressed(Action::Erase)) field.erase();
+            field.put(in.textEntered());  // letters, digits and Backspace, in the order they were typed
             if (in.justPressed(Action::Commit)) field.commit();
         }
 

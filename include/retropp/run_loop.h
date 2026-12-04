@@ -74,7 +74,7 @@ public:
     // dropped. The analog relatives (rawDelta, wheel) sum across all frames between ticks (a fast
     // spinner flick on a zero-tick frame is not lost); absolutes (cursor, sticks, per-action values,
     // active device) take the latest. Multiple ticks in one catch-up batch share one sample, so the
-    // press edge fires once. Typed text appends across every frame between ticks and is handed to the
+    // press edge fires once. Typed text accumulates across every frame between ticks and is handed to the
     // next tick whole, in order; in a catch-up batch the first tick receives it and the later ticks
     // receive none.
     void setRawInput(const InputSample& raw) noexcept {
