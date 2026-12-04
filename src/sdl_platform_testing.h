@@ -1,6 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <span>
+
+#include <SDL3/SDL_scancode.h>
 
 #include "retropp/engine_config.h"
 #include "retropp/sdl_platform.h"
@@ -14,6 +17,9 @@ namespace retropp::detail {
 // the window cannot be created.
 struct SdlPlatformTestAccess {
     [[nodiscard]] static std::unique_ptr<SdlPlatform> inputOnly(const EngineConfig& config);
+
+    // The keys whose press produced text in the platform's last pump, in the order their text arrived.
+    [[nodiscard]] static std::span<const SDL_Scancode> typedKeys(const SdlPlatform& platform) noexcept;
 };
 
 }  // namespace retropp::detail

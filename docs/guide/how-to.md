@@ -32,6 +32,7 @@ Recipes:
 - [Ship an asset inside the binary](#embed-an-asset)
 - [Go fullscreen, or scale the window](#fullscreen)
 - [Rumble the controller](#rumble)
+- [Read what the player types](#read-typed-text)
 - [Run a routine as original hardware code](#run-a-routine)
 
 ---
@@ -631,6 +632,23 @@ platform.gamepad(0).vibration({
 
 Declare all-zero to stop. Pads without motors accept the call and do nothing, so you need no
 capability check. See [input.md](input.md).
+
+## Read what the player types <a id="read-typed-text"></a>
+
+Typed text is declared one tick at a time: each tick that reads text calls `platform.textInput()`, and `textEntered()` is what was typed since the previous tick:
+
+```cpp
+loop.simTick([&](const InputState& in) {
+    if (field.open) platform.textInput();             // each tick the field is open; slot 0 elided, textInput(n) for a slot
+
+    if (field.open) {
+        field.put(in.textEntered());                  // UTF-8 typed since the previous tick, Backspace as '\b', in order, once
+        if (in.justPressed(Action::Commit)) field.commit();   // Enter
+    }
+});
+```
+
+A tick without the call has text input off, so closing the field needs nothing more. While it is on, a key that types is text and drives no action — Backspace included, which arrives in the text as `'\b'` in its place among the characters, so `put` erases there. Enter, Tab, Escape and the arrows type nothing and keep driving their actions. See [input.md](input.md#typed-text).
 
 ## Run a routine as original hardware code <a id="run-a-routine"></a>
 

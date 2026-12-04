@@ -3,6 +3,7 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -18,6 +19,7 @@ namespace retropp {
 
 namespace detail {
 class SourceCapture;
+class TypingKeys;
 struct SdlPlatformTestAccess;  // src/sdl_platform_testing.h — a platform with its window and input, no GPU device
 }
 
@@ -72,7 +74,9 @@ struct GamepadInfo {
 // each pump, producing the per-slot InputSample the host pushes into the run loop. Every device
 // feeds player slot 0 by default; assignGamepad/assignKeyboard opt into multiplayer routing. The
 // platform never filters what a game maps — an action is active whenever any of its bound sources
-// is.
+// is. While the game declares textInput for the keyboard's slot, a key that types — a character, or
+// Backspace, which the text carries as '\b' — is text: it drives no action until it is released, and
+// every other key, the mouse and every pad still drive their actions.
 class SdlPlatform : public Platform {
 public:
     // The canonical startup constructor: window from config.window. The default argument reads
@@ -183,6 +187,11 @@ protected:
     // between changes (the flush re-issues on the next diff). See platform.h flushVibration for the diff.
     void emitVibration(int player, const MotorLevels& levels) noexcept override;
 
+    // Record whether `player` reads typed text and apply it to the window: SDL's text input runs while
+    // the slot the keyboard feeds wants it. A slot the keyboard does not feed is remembered and takes
+    // effect when assignKeyboard routes the keyboard to it.
+    void emitTextInput(int player, bool on) noexcept override;
+
 private:
     struct OpenPad {
         SDL_Gamepad*   handle;
@@ -218,6 +227,10 @@ private:
     // is what an Integer-mode renderer draws.
     [[nodiscard]] IntRect blitRect() const;
 
+    // Start or stop SDL's text input on the window so it matches what the keyboard's slot wants
+    // (SDL_StartTextInput / SDL_StopTextInput, called only when the window's state differs).
+    void applyTextInput() noexcept;
+
     SDL_Window*    window_  = nullptr;
     SDL_GPUDevice* gpu_     = nullptr;
     PixelSize      viewport_;           // internal render size — the cursor map inverts the drawn rect into it
@@ -247,6 +260,13 @@ private:
     bool fullscreen_ = false;  // current fullscreen state (seeded from config at construction)
     bool chromeSuppressed_ = false;  // native OS chrome suppressed (seeded from config at construction)
     bool quit_       = false;
+
+    // ── Typed text ──
+    std::string                   pumpText_;        // UTF-8 from this pump's text events, for the keyboard's slot
+    std::array<bool, kMaxPlayers> textWanted_{};    // per slot: the last textInput state flushed to this platform
+    SDL_Scancode                  lastKeyDown_ = SDL_SCANCODE_UNKNOWN;  // this pump's latest key down
+    std::vector<SDL_Scancode>     pumpTypedKeys_;   // keys whose press produced text this pump
+    std::unique_ptr<detail::TypingKeys> typingKeys_;  // the typing keys kept out of the action map while text input is on
 };
 
 }  // namespace retropp

@@ -5,6 +5,7 @@
 #include "retropp/output_rect.h"
 #include "sdl_platform_testing.h"
 #include "source_capture.h"
+#include "typing_keys.h"
 
 #include <algorithm>
 #include <array>
@@ -88,9 +89,14 @@ std::unique_ptr<SdlPlatform> detail::SdlPlatformTestAccess::inputOnly(const Engi
     return std::unique_ptr<SdlPlatform>(new SdlPlatform(config, SdlPlatform::Devices::InputOnly));
 }
 
+std::span<const SDL_Scancode> detail::SdlPlatformTestAccess::typedKeys(const SdlPlatform& platform) noexcept {
+    return platform.pumpTypedKeys_;
+}
+
 SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     : viewport_{config.viewport.width, config.viewport.height},
-      capture_{std::make_unique<detail::SourceCapture>()} {
+      capture_{std::make_unique<detail::SourceCapture>()},
+      typingKeys_{std::make_unique<detail::TypingKeys>()} {
     // The engine owns SDL's entry-point handshake: with SDL_MAIN_HANDLED defined (engine build), a game
     // writes a plain main() and the engine acknowledges main-thread readiness here, once, before SDL_Init.
     [[maybe_unused]] static const bool mainReady = [] { SDL_SetMainReady(); return true; }();
@@ -231,6 +237,7 @@ void SdlPlatform::assignGamepad(SDL_JoystickID id, int player) {
 
 void SdlPlatform::assignKeyboard(int player) {
     keyboardSlot_ = std::clamp(player, 0, kMaxPlayers - 1);
+    applyTextInput();  // the window's text input follows the keyboard to its new slot
 }
 
 std::vector<GamepadInfo> SdlPlatform::connectedGamepads() const {
@@ -297,6 +304,21 @@ void SdlPlatform::emitVibration(int player, const MotorLevels& levels) noexcept 
     }
 }
 
+void SdlPlatform::emitTextInput(int player, bool on) noexcept {
+    textWanted_[static_cast<std::size_t>(player)] = on;
+    applyTextInput();
+}
+
+void SdlPlatform::applyTextInput() noexcept {
+    const bool wanted = textWanted_[static_cast<std::size_t>(keyboardSlot_)];
+    if (wanted == SDL_TextInputActive(window_)) return;
+    if (wanted) {
+        SDL_StartTextInput(window_);
+    } else {
+        SDL_StopTextInput(window_);
+    }
+}
+
 void SdlPlatform::pumpEvents() {
     // Relative quantities are per-PUMP: reset, accumulate from this pump's events, and the run loop
     // sums them across pumps between ticks (so motion is never lost on a zero-tick frame). The
@@ -307,6 +329,9 @@ void SdlPlatform::pumpEvents() {
     frameWheel_ = 0.0f;
     kbActivityThisPump_ = false;
     padActivityThisPump_.fill(false);
+    pumpText_.clear();
+    pumpTypedKeys_.clear();
+    lastKeyDown_ = SDL_SCANCODE_UNKNOWN;
 
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -341,6 +366,21 @@ void SdlPlatform::pumpEvents() {
                 break;
             case SDL_EVENT_KEY_DOWN:
                 kbActivityThisPump_ = true;
+                lastKeyDown_        = event.key.scancode;
+                // Backspace edits the text, so while text input is on each press — a held key's repeats
+                // included — is '\b' in the text, in its place among the characters typed around it.
+                if ((event.key.key == SDLK_BACKSPACE || event.key.key == SDLK_KP_BACKSPACE) &&
+                    SDL_TextInputActive(window_)) {
+                    pumpText_ += '\b';
+                }
+                break;
+            case SDL_EVENT_TEXT_INPUT:
+                // Committed text, for the keyboard's slot. SDL posts it only while text input is on, and
+                // never for a control character. The text was typed by the key pressed last before this
+                // event, so that key is kept out of the action map while it stays down. The event's text is
+                // valid until the next poll, so it is copied here.
+                if (event.text.text) pumpText_ += event.text.text;
+                if (lastKeyDown_ != SDL_SCANCODE_UNKNOWN) pumpTypedKeys_.push_back(lastKeyDown_);
                 break;
             case SDL_EVENT_MOUSE_MOTION:
                 // Absolute position (window logical points) for the cursor map; relative motion (raw
@@ -416,8 +456,12 @@ void SdlPlatform::buildSample() {
             1u << static_cast<unsigned>(*row.source.family));
     }
 
+    // While text input is on, a key that types is text and drives no action (see typing_keys.h); with it
+    // off, the keyboard state is sampled as it is.
+    const bool* actionKeys = typingKeys_->actionKeys(keys, SDL_TextInputActive(window_), pumpTypedKeys_);
+
     for (int slot = 0; slot < kMaxPlayers; ++slot) {
-        sampleSlot(slot, keys, qualifiedMasks);
+        sampleSlot(slot, actionKeys, qualifiedMasks);
     }
 }
 
@@ -431,6 +475,11 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
     PlayerSample& out = sample_.players[static_cast<std::size_t>(slot)];
     out.held = ActionSet{};
     out.values.fill(Vec2{0.0f, 0.0f});
+    if (slot == keyboardSlot_) {
+        out.text = pumpText_;
+    } else {
+        out.text.clear();
+    }
 
     // ── The raw analog/pointer surface for this slot ──
     AnalogInput a;
@@ -482,7 +531,8 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
     out.analog = a;
 
     // ── Sample the map: one pass over the rows; any active source sets its action's bit and folds
-    //    into the action's value. Nothing is filtered — a row the game wrote is a row that samples. ──
+    //    into the action's value. Every row the game wrote samples; while text input is on, `keys`
+    //    reads every key that types as up (see buildSample). ──
     for (const ActionBinding& row : actions_.rows()) {
         const Source& src = row.source;
         switch (src.kind) {

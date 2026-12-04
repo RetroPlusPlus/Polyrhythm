@@ -1442,6 +1442,7 @@ add_library(retroppengine STATIC
     src/run_loop.cpp
     src/input_actions.cpp
     src/source_capture.cpp
+    src/typing_keys.cpp
     src/analog_response.cpp
     src/windowed_host.cpp
     src/window.cpp
@@ -1852,7 +1853,8 @@ if(RETROPP_BUILD_TESTS)
         tests/exit_multitick_test.cpp
         tests/fractional_scaling_test.cpp
         tests/fractional_scaling_device_test.cpp
-        tests/vibration_shutdown_stop_test.cpp)
+        tests/vibration_shutdown_stop_test.cpp
+        tests/text_input_test.cpp)
     target_compile_features(retroppengine-tests PRIVATE cxx_std_20)
     # tests/ for test-only helpers (manual_clock.h); the repo root so vm_machine_test
     # can include the internal "src/vm/sameboy_machine.h" backend header (the engine's
@@ -2884,6 +2886,11 @@ if(RETROPP_BUILD_EXAMPLES)
     # with a portable.txt beside the executable, a directory beside it. Headless (no window, no GPU, no audio
     # device); dev-run only.
     retropp_add_example(portable_install)
+
+    # ── Typed text demo — a seven-place name field: a tick that leaves the field open declares
+    # platform.textInput() and takes textEntered(); a key that types drives no action while it does (F types
+    # an F instead of flashing the label). Windowed; dev-run only.
+    retropp_add_example(text_input)
 
     # ── Data-assets demo — the third ingestible family: bytes the engine stores and never interprets.
     # A console program registering the same corpus three ways — an Embed character table baked into the
