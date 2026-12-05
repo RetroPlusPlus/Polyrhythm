@@ -121,7 +121,7 @@ float2 sceneRipple(float2 uv, float4 params, float4 gate, float2 dims) {
     float  wave   = sin(kTwoPi * (params.y * dist - params.z));
     float  env    = exp(-gate.w * dist);
     float  offset = params.x * wave * env;          // viewport px
-    return float2(uv.x + roundHalfUp(dx / dist * offset) * invW,
+    return float2(uv.x + roundHalfUp(cx / dist * offset) * invW,
                   uv.y + roundHalfUp(dy / dist * offset) * invH);
 }
 

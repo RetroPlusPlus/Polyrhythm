@@ -15,7 +15,9 @@
 //
 // Run it on a dev machine and confirm: the two diamond fields scroll as before; pressing Z drops a
 // ripple in the center and rings expand outward across the whole frame; pressing Up adds the built-in
-// horizontal wave on top, the two composing; both off restores the faithful frame.
+// horizontal wave on top, the two composing; both off restores the faithful frame. Pressing O moves the ripple
+// onto a 128×80 pond, a sprite that carries the ripple over its own grid art: on a field wider than it is tall
+// the rings stay round, and a crest pushes the grid lines as far across as it pushes them down.
 
 #include <array>
 #include <cstddef>
@@ -47,9 +49,10 @@ using namespace retropp;
 constexpr int kViewW = 160, kViewH = 144;  // the faithful GBC viewport
 constexpr int kMapW = 20;  // tilemap dimensions in tiles (covers the 160×144 viewport: 20×18)
 constexpr int kMapH = 18;
+constexpr int kPondW = 128, kPondH = 80;  // the oblong pond the O key moves the ripple onto
 
 // The demo's input vocabulary: each dev toggle is its own action.
-enum class Action : std::uint8_t { RippleToggle, WaveToggle, Fullscreen, SamplingToggle };
+enum class Action : std::uint8_t { RippleToggle, WaveToggle, Fullscreen, SamplingToggle, OblongToggle };
 
 // Locate a committed asset next to the executable (CMake copies examples/assets there post-build).
 std::string assetPath(const char* name) {
@@ -76,11 +79,13 @@ int main() {
         {Action::WaveToggle,     {SDL_SCANCODE_UP, SDL_SCANCODE_W, PadButton::DpadUp}},
         {Action::Fullscreen,     {SDL_SCANCODE_BACKSPACE, PadButton::Select}},
         {Action::SamplingToggle, {SDL_SCANCODE_RETURN, PadButton::Start}},
+        {Action::OblongToggle,   {SDL_SCANCODE_O, PadButton::FaceNorth}},
     };
     platform.actions(map);
 
     bool rippleOn = false;  // Z — the built-in radial ripple
     bool waveOn   = false;  // Up — the built-in RowDisplacement (to show the two compose)
+    bool oblongOn = false;  // O — the ripple on the 128×80 pond instead of the whole frame
 
     // Load the committed indexed PNG (a 2×2-tile diamond atlas centered on index 0).
     LoadedImage tiles;
@@ -100,6 +105,19 @@ int main() {
     const std::array<Rgba8, 4> cool{{ {16, 22, 40}, {60, 110, 200}, {110, 175, 240}, {205, 235, 255} }};
     const PaletteId warmPal = renderer.uploadPalette(std::span<const Rgba8>(warm));
     const PaletteId coolPal = renderer.uploadPalette(std::span<const Rgba8>(cool));
+
+    // The pond: deep water crossed by light grid lines every 8 px, the center on a crossing. A ripple's push
+    // shows on both axes at once: the vertical lines bend across, the horizontal lines bend down.
+    std::vector<std::uint8_t> pondArt(static_cast<std::size_t>(kPondW) * kPondH);
+    for (int y = 0; y < kPondH; ++y) {
+        for (int x = 0; x < kPondW; ++x) {
+            pondArt[static_cast<std::size_t>(y) * kPondW + x] = (x % 8 == 0 || y % 8 == 0) ? 1 : 0;
+        }
+    }
+    const AtlasId pondAtlas = renderer.uploadAtlas(pondArt.data(), kPondW, kPondH).atlasId;
+    const std::array<Rgba8, 2> pondColors{{ {18, 52, 96}, {150, 215, 240} }};
+    const PaletteId pondPal = renderer.uploadPalette(std::span<const Rgba8>(pondColors));
+    std::vector<Sprite> pondSprites;
 
     // Each cell names its own sheet + palette directly. The two layers draw the same diamond map but from
     // different sheets (opaque / holed) and palettes (warm / cool), so each gets its own cell array.
@@ -137,6 +155,10 @@ int main() {
             waveOn = !waveOn;
             std::printf("[dev] built-in row-displacement: %s\n", waveOn ? "on" : "off");
         }
+        if (in.justPressed(Action::OblongToggle)) {
+            oblongOn = !oblongOn;
+            std::printf("[dev] ripple field: %s\n", oblongOn ? "the 128x80 pond" : "the whole frame");
+        }
     });
 
     FrameDrawState frame;
@@ -163,8 +185,28 @@ int main() {
         // The post-process chain composes two BUILT-IN effects — the radial ripple and the axis-aligned
         // wave — in submission order: the headline is that the ripple is a first-class effect kind, used
         // exactly where RowDisplacement is. Empty chain (both off) leaves the output untouched.
+        // The pond: the ripple's field is the sprite's own 128×80 art, so its `center` and `amplitude` are in art
+        // pixels. ±3 px, a ring every 20 px of pond height, the same slow outward phase, a gentler decay.
+        if (oblongOn) {
+            Sprite pond{.key = "pond", .x = (kViewW - kPondW) / 2, .y = (kViewH - kPondH) / 2,
+                        .size = AssetDimensions{.width = kPondW, .height = kPondH},
+                        .atlas = pondAtlas, .tile = 0, .palette = pondPal};
+            if (rippleOn) {
+                pond.effects = {ScreenSpaceEffect{
+                    .kind = ScreenSpaceEffectKind::Ripple, .amplitude = 3.0f, .frequency = 4.0f,
+                    .phase = static_cast<float>(tick) * 0.012f,
+                    .center = {kPondW / 2.0f, kPondH / 2.0f}, .decay = 1.5f}};
+            }
+            pondSprites = {pond};
+            DrawLayer pondLayer{.key = "pondLayer"};
+            pondLayer.z       = 20;
+            pondLayer.size    = PixelSize{kViewW, kViewH};
+            pondLayer.content = SpriteContent{.sprites = std::span<const Sprite>(pondSprites)};
+            frame.layers.push_back(std::move(pondLayer));
+        }
+
         frame.postEffects.clear();
-        if (rippleOn) {
+        if (rippleOn && !oblongOn) {
             // center in VIEWPORT PIXELS — screen center (the droplet impact point); the engine normalizes
             // it to UV. ±6 px amplitude, ~6 rings, slow outward phase, radial decay (droplet falloff).
             frame.postEffects.push_back(ScreenSpaceEffect{
@@ -184,7 +226,8 @@ int main() {
     std::printf("ripple demo — the engine's BUILT-IN radial ripple; rings expand from the centre like a "
                 "dropped water droplet. Close to quit.\n");
     std::printf("[dev] Z (pad east) = built-in ripple, Up = built-in row-displacement (stack them — they "
-                "compose), Backspace (pad Select) = fullscreen, Return (pad Start) = nearest/bilinear.\n");
+                "compose), O (pad north) = the ripple on a 128x80 pond, Backspace (pad Select) = fullscreen, "
+                "Return (pad Start) = nearest/bilinear.\n");
     WindowedHost host{loop, platform};
     host.run();
     return 0;

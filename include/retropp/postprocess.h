@@ -271,7 +271,8 @@ struct RippleParams {
 //   delta   = uv − center                                  (UV)
 //   dist    = length(delta.x · aspect, delta.y),  aspect = invH/invW   (circular in screen space)
 //   offset  = amplitude · sin(2π·(frequency·dist − phase)) · exp(−decay·dist)   (viewport px)
-//   src     = uv + (delta/dist) · (offset · invViewportW, offset · invViewportH)
+//   src     = uv + ((delta.x · aspect, delta.y) / dist) · (offset · invViewportW, offset · invViewportH)
+// The push runs along the corrected radius, so it has the same length in pixels in every direction.
 // `amplitude == 0` (or a non-Ripple/unknown kind) → identity; the center fragment (dist ≈ 0) → identity
 // (no radial direction). Not constexpr: std::sin/exp/sqrt are not core-constant in C++20. The pure
 // center normalization is constexpr-tested via rippleParams(); this full mirror is unit-tested at
@@ -298,7 +299,7 @@ struct RippleParams {
     const float wave   = std::sin(kTwoPi * (p.frequency * dist - p.phase));
     const float env    = std::exp(-p.decay * dist);
     const float offset = p.amplitude * wave * env;       // viewport pixels
-    const float dirx   = dx / dist;
+    const float dirx   = cx / dist;
     const float diry   = dy / dist;
     if (snap) {
         return Uv{uv.u + roundHalfUpPx(dirx * offset) * p.invViewportW,
