@@ -204,7 +204,7 @@ TEST(RippleSourceUv, SnapDefaultsToUnsnapped) {
 
 // The snapped ripple evaluates at the cell center and quantizes each axis' displacement round-half-up to
 // a whole viewport pixel, applied to the UNSNAPPED uv — the exact ripple.frag Viewport-grid mirror.
-TEST(RippleSourceUv, SnappedEvaluatesAtCellCentreAndQuantizes) {
+TEST(RippleSourceUv, SnappedEvaluatesAtCellCenterAndQuantizes) {
     const ScreenSpaceEffect e{.kind = ScreenSpaceEffectKind::Ripple, .amplitude = 5.0f, .frequency = 3.0f,
                               .phase = 0.15f, .center = Point{80, 72}, .decay = 0.5f};
     const Uv uv{0.35f, 0.62f};
@@ -219,7 +219,7 @@ TEST(RippleSourceUv, SnappedEvaluatesAtCellCentreAndQuantizes) {
     const float wave   = std::sin(kTwoPi * (p.frequency * dist - p.phase));
     const float env    = std::exp(-p.decay * dist);
     const float off    = p.amplitude * wave * env;
-    EXPECT_FLOAT_EQ(got.u, uv.u + roundHalfUpPx((dx / dist) * off) * p.invViewportW);
+    EXPECT_FLOAT_EQ(got.u, uv.u + roundHalfUpPx(((dx * aspect) / dist) * off) * p.invViewportW);
     EXPECT_FLOAT_EQ(got.v, uv.v + roundHalfUpPx((dy / dist) * off) * p.invViewportH);
 }
 

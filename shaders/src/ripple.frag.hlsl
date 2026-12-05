@@ -61,8 +61,9 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
     const float env    = exp(-uDecay * dist);
     const float offset = uAmplitude * wave * env;  // viewport pixels
 
-    // Displace the sample radially (outward from the center), amplitude px→UV per axis.
-    const float2 dir = dist > 1e-5f ? (delta / dist) : float2(0.0f, 0.0f);
+    // Displace the sample along the corrected radius (outward from the center), so the push is the same length
+    // in pixels in every direction; amplitude px→UV per axis.
+    const float2 dir = dist > 1e-5f ? (corrected / dist) : float2(0.0f, 0.0f);
     float2 src;
     if (uSnap != 0.0f) {
         src = uv + float2(floor(dir.x * offset + 0.5f) * uInvViewportW,

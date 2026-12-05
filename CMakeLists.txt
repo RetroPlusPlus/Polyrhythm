@@ -1694,6 +1694,7 @@ if(RETROPP_BUILD_TESTS)
         tests/frame_finish_test.cpp
         tests/postprocess_test.cpp
         tests/ripple_effect_test.cpp
+        tests/ripple_aspect_test.cpp
         tests/colorfill_effect_test.cpp
         tests/colorfill_gather_test.cpp
         tests/gleam_effect_test.cpp
