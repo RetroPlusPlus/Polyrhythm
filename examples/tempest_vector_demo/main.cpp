@@ -331,10 +331,11 @@ int main() {
                                 : std::clamp(player + dir, 0, lanes - 1);
             moveTimer = moveEvery;
         }
-        // 7a'. Mouse spinner: SELECT toggles relative-pointer capture; while captured, integrate raw
-        //      horizontal mouse motion into a rotary position and step the claw a lane each kSpinPerLane
-        //      of travel. The d-pad still walks the claw either way.
-        if (in.justPressed(Action::ToggleSpinner)) { captured = !captured; platform.pointerCaptured(captured); }
+        // 7a'. Mouse spinner: SELECT switches the spinner on and off. While it is on, the tick declares the
+        //      relative pointer, integrates raw horizontal mouse motion into a rotary position and steps the
+        //      claw a lane each kSpinPerLane of travel. The d-pad walks the claw either way.
+        if (in.justPressed(Action::ToggleSpinner)) captured = !captured;
+        if (captured) platform.relativePointer();
         if (captured) {
             spin += in.rawDeltaX();
             while (spin >= kSpinPerLane) {

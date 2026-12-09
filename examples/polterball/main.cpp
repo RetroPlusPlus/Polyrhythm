@@ -99,11 +99,6 @@ int main() {
     polter::PolterAudio    audio;        // after the platform: the auto-owned sinks need SDL audio
     polter::PolterFeel     feel{assets}; // popups / squash / shake + the pulse + skirt cursors
 
-    // The mouse drives the paddle during play, so the OS arrow would just hover distractingly over
-    // the maze — hide it while Playing, show it again on the Title screen. Absolute tracking stays
-    // live (the paddle follows the cursor); only the arrow is suppressed, never captured. Tracked
-    // so SDL is poked only on a state change, not every tick.
-    bool cursorHidden = false;
     loop.simTick([&](const InputState& in) {
         if (in.justPressed(polter::Action::Fullscreen))
             platform.window().fullscreen(!platform.window().fullscreen());
@@ -116,11 +111,9 @@ int main() {
         // Audio needs no per-tick step — each AudioSystem produces on its own thread; the game
         // just cues via audio.onEvent() above.
 
-        const bool wantHidden = (game.state == polter::GameState::Playing);
-        if (wantHidden != cursorHidden) {
-            platform.cursorVisible(!wantHidden);
-            cursorHidden = wantHidden;
-        }
+        // The mouse drives the paddle, so a tick of play declares the OS cursor hidden while absolute
+        // tracking keeps the paddle following it. A title-screen tick makes no call, and the cursor shows.
+        if (game.state == polter::GameState::Playing) platform.cursorHidden();
     });
     loop.renderLoop([&] { polterRenderer.render(renderer, game, assets, feel); });
 

@@ -109,7 +109,7 @@ planned, never implied to work.
 | Shared worker pool (`WorkerPool` — `submit` a batch of jobs, `collect` it, the count from the machine's cores or `EngineConfig::workers`, zero workers included) | available | worker-pool.md |
 | Action-based input (game-defined actions, multi-source ActionMap, presets, per-family rows, player slots, active-device signal) | available | input.md |
 | Capturing a pressed source (`captureRequest` / `capturedSource` — a controls screen learns the player's next press, bound or not, as the `Source` a map row takes) | available | input.md |
-| Pointer & analog input (mouse cursor in viewport coordinates, wheel, gamepad sticks/triggers/d-pad vector) | available | input.md |
+| Pointer & analog input (mouse cursor in viewport coordinates, wheel, gamepad sticks/triggers/d-pad vector; `platform.relativePointer()` declared per tick for spinner / mouse-look motion, `platform.cursorHidden()` declared per tick while the game draws its own cursor) | available | input.md |
 | Controller vibration (per-tick declarative `gamepad(player).vibration(MotorLevels)`, animation-shaped patterns, per-slot diff to the device) | available | input.md |
 | Typed text (`platform.textInput(player)` declared per tick, `textEntered()` the UTF-8 typed since the previous tick with Backspace as `'\b'` in its place, on the slot the keyboard feeds; while it is declared a key that types drives no action) | available | input.md |
 | Platform / window / GPU device + `EngineConfig` startup bundle | available | platform-and-windowing.md |

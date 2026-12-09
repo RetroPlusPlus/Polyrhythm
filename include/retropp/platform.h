@@ -75,7 +75,9 @@ public:
     // Enter / leave relative-pointer (capture) mode: the OS cursor is hidden and confined, and motion
     // arrives as unbounded relative deltas (rawDeltaX/Y) — the authentic rotary-spinner / mouse-look
     // feel. While captured there is no meaningful absolute cursor. A game toggles this per context (on
-    // for a spinner level, off for a menu). Host-OS-agnostic; a backend without it no-ops.
+    // for a spinner level, off for a menu). relativePointer() declares the same mode one tick at a time; a
+    // mode set here stands until a declaration or another call changes it, and a declaration ending turns
+    // it off. Host-OS-agnostic; a backend without it no-ops.
     virtual void pointerCaptured(bool captured) = 0;
 
     // Whether the pointer is currently captured (relative mode).
@@ -86,8 +88,9 @@ public:
     // cursor tracking live: analog().cursor and cursorOnScreen still update. This is distinct from
     // pointerCaptured, which hides AND confines the cursor and switches motion to relative-only —
     // the two are orthogonal knobs (a game may hide the cursor without capturing, or capture without
-    // caring about visibility). The OS cursor starts visible. Host-OS-agnostic; a backend without a
-    // cursor no-ops.
+    // caring about visibility). The OS cursor starts visible. cursorHidden() declares the hidden cursor one
+    // tick at a time; a state set here stands until a declaration or another call changes it, and a
+    // declaration ending shows the cursor. Host-OS-agnostic; a backend without a cursor no-ops.
     virtual void cursorVisible(bool visible) = 0;
 
     // Whether the host-OS cursor is currently shown (the explicit cursorVisible state, independent
@@ -269,10 +272,12 @@ public:
     }
 
     // Platform-internal (the windowed host calls it after each advance() that ran ≥ 1 tick): reconcile
-    // every per-tick declaration. Runs flushVibration(), then compares each slot's text declaration
-    // with the value last flushed, calls emitTextInput only on a change, and clears the declaration so
-    // a later tick with no textInput() call reads as off. A zero-tick host frame does not call it, so a
-    // held declaration survives a frame in which the game had no tick to declare in.
+    // every per-tick declaration — vibration, typed text, the pointer mode and the cursor. Runs
+    // flushVibration(), then compares each slot's text declaration with the value last flushed and calls
+    // emitTextInput only on a change, then compares the relativePointer() and cursorHidden() declarations
+    // with the values last flushed and calls pointerCaptured(bool) / cursorVisible(bool) only on a change.
+    // Each declaration is cleared, so a later tick without its call reads as off. A zero-tick host frame
+    // does not call it, so a held declaration survives a frame in which the game had no tick to declare in.
     void flushDeclarations() noexcept {
         flushVibration();
         for (int i = 0; i < kMaxPlayers; ++i) {
@@ -283,7 +288,36 @@ public:
             }
             declaredText_[s] = false;
         }
+        if (declaredRelativePointer_ != lastFlushedRelativePointer_) {
+            pointerCaptured(declaredRelativePointer_);
+            lastFlushedRelativePointer_ = declaredRelativePointer_;
+        }
+        declaredRelativePointer_ = false;
+        if (declaredCursorHidden_ != lastFlushedCursorHidden_) {
+            cursorVisible(!declaredCursorHidden_);
+            lastFlushedCursorHidden_ = declaredCursorHidden_;
+        }
+        declaredCursorHidden_ = false;
     }
+
+    // ── Pointer modes, declared per tick ────────────────────────────────────────
+    // A tick that reads the pointer as relative motion, or that hides the OS cursor, says so:
+    // relativePointer() and cursorHidden() each declare their mode for this tick, and a tick without the
+    // call has the mode off. Both modes belong to the window, not to a player slot, and they are
+    // independent: a tick declares either, both or neither. flushDeclarations() reconciles each
+    // declaration through pointerCaptured(bool) / cursorVisible(bool), calling them only when the
+    // declaration changed. A mode set by pointerCaptured(true) or cursorVisible(false) outside any
+    // declaration stands until a declaration or another call changes it; a declaration ending turns its
+    // mode off, whatever the bool form set before it.
+
+    // This tick reads the pointer as relative motion: the OS cursor is hidden and confined, and motion
+    // arrives as unbounded deltas (rawDeltaX/Y). In a host frame that runs several ticks, a call in any of
+    // them keeps the mode on.
+    void relativePointer() noexcept { declaredRelativePointer_ = true; }
+
+    // This tick hides the OS cursor while absolute tracking stays live: analog().cursor and cursorOnScreen
+    // keep updating. In a host frame that runs several ticks, a call in any of them keeps the cursor hidden.
+    void cursorHidden() noexcept { declaredCursorHidden_ = true; }
 
 protected:
     // The game's per-tick declaration for a slot, routed here from GamepadOutput::vibration. Stored,
@@ -320,6 +354,10 @@ private:
     Window   window_{*this};  // the one window; declared after the drag seam it registers into
     std::array<bool, kMaxPlayers> declaredText_{};     // this frame's per-slot text declaration (reset at flush)
     std::array<bool, kMaxPlayers> lastFlushedText_{};  // last value emitted per slot (the diff base)
+    bool declaredRelativePointer_    = false;  // this frame's pointer-mode declaration (reset at flush)
+    bool lastFlushedRelativePointer_ = false;  // last value passed to pointerCaptured(bool) by the flush (the diff base)
+    bool declaredCursorHidden_       = false;  // this frame's cursor declaration (reset at flush)
+    bool lastFlushedCursorHidden_    = false;  // last value passed to cursorVisible(bool) by the flush, inverted (the diff base)
 };
 
 // Defined here — GamepadOutput must be complete for gamepad() above, and Platform must be complete for

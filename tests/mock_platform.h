@@ -92,9 +92,15 @@ public:
     // after an earlier one was vetoed (drive it from onPump), modeling a second window-close event.
     void requestQuit() noexcept { quit_ = true; }
     [[nodiscard]] const InputSample& input() const override { return sample_; }
-    void pointerCaptured(bool captured) override { pointerCaptured_ = captured; }
+    void pointerCaptured(bool captured) override {
+        pointerCaptured_ = captured;
+        pointerCapturedCalls_.push_back(captured);
+    }
     [[nodiscard]] bool pointerCaptured() const override { return pointerCaptured_; }
-    void cursorVisible(bool visible) override { cursorVisible_ = visible; }
+    void cursorVisible(bool visible) override {
+        cursorVisible_ = visible;
+        cursorVisibleCalls_.push_back(visible);
+    }
     [[nodiscard]] bool cursorVisible() const override { return cursorVisible_; }
     [[nodiscard]] PixelSize drawableSize() const override { return drawable_; }
 
@@ -179,6 +185,12 @@ public:
         return flushedTextInputs_;
     }
 
+    // ── Pointer-mode capture ──
+    // Every call to the bool forms, direct or from the flush, in order: pointerCaptured(bool)'s argument
+    // and cursorVisible(bool)'s.
+    [[nodiscard]] const std::vector<bool>& pointerCapturedCalls() const noexcept { return pointerCapturedCalls_; }
+    [[nodiscard]] const std::vector<bool>& cursorVisibleCalls() const noexcept { return cursorVisibleCalls_; }
+
 protected:
     void emitVibration(int player, const MotorLevels& levels) noexcept override {
         if (!padPresent_[static_cast<std::size_t>(player)]) return;  // no pad on this slot → nothing reaches a device
@@ -219,6 +231,10 @@ private:
 
     // Text input capture: every flushed change, in order.
     std::vector<FlushedTextInput> flushedTextInputs_;
+
+    // Pointer-mode capture: every call to the two bool forms, in order.
+    std::vector<bool> pointerCapturedCalls_;
+    std::vector<bool> cursorVisibleCalls_;
 };
 
 }  // namespace retropp::test

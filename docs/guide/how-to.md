@@ -33,6 +33,7 @@ Recipes:
 - [Go fullscreen, or scale the window](#fullscreen)
 - [Rumble the controller](#rumble)
 - [Read what the player types](#read-typed-text)
+- [Hide the cursor, or read the mouse as a spinner](#pointer-modes)
 - [Run a routine as original hardware code](#run-a-routine)
 
 ---
@@ -649,6 +650,24 @@ loop.simTick([&](const InputState& in) {
 ```
 
 A tick without the call has text input off, so closing the field needs nothing more. While it is on, a key that types is text and drives no action — Backspace included, which arrives in the text as `'\b'` in its place among the characters, so `put` erases there. Enter, Tab, Escape and the arrows type nothing and keep driving their actions. See [input.md](input.md#typed-text).
+
+## Hide the cursor, or read the mouse as a spinner <a id="pointer-modes"></a>
+
+Hiding the OS cursor and reading the mouse as relative motion are each declared one tick at a time, exactly as typed text is: each tick that wants the mode calls `platform.cursorHidden()` or `platform.relativePointer()`:
+
+```cpp
+loop.simTick([&](const InputState& in) {
+    // A paddle the mouse drives: the OS arrow hides during play and returns on the title screen.
+    if (game.state == GameState::Playing) platform.cursorHidden();   // a tick without the call shows it
+
+    // A spinner: `captured` is the game's own mode, toggled by its action.
+    if (in.justPressed(Action::ToggleSpinner)) captured = !captured;
+    if (captured) platform.relativePointer();                      // a tick without the call releases it
+    if (captured) spin += in.rawDeltaX();
+});
+```
+
+A tick without the call shows the cursor or releases the pointer, so leaving the screen needs nothing more. `pointerCaptured(bool)` and `cursorVisible(bool)` set the same modes outside a tick. See [input.md](input.md#pointer--analog-input).
 
 ## Run a routine as original hardware code <a id="run-a-routine"></a>
 
