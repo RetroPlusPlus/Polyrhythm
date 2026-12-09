@@ -88,12 +88,6 @@ int main() {
     bong::BongAudio    audio;  // registers the SFX + owns the AudioSystems (after the platform: needs SDL audio)
     bong::BongFeel     feel;   // tweened popups / paddle squash / ball spin / screen shake
 
-    // The mouse drives the paddle during play, so the OS arrow would just hover distractingly over the
-    // field — hide it while Playing, show it again on the Title screen. Uses the new
-    // Platform::cursorVisible, which is independent of pointer capture: Bongusoid wants the ABSOLUTE
-    // cursor (the paddle tracks it), just no visible arrow — so it suppresses the cursor without ever
-    // entering relative/capture mode. Tracked so SDL is poked only on a state change, not every tick.
-    bool cursorHidden = false;
     loop.simTick([&](const InputState& in) {
         if (in.justPressed(bong::Action::Fullscreen))
             platform.window().fullscreen(!platform.window().fullscreen());
@@ -107,11 +101,9 @@ int main() {
         // Audio needs no per-tick step — each AudioSystem produces on its own thread; the
         // game just cues via audio.onEvent() above.
 
-        const bool wantHidden = (game.state == bong::GameState::Playing);
-        if (wantHidden != cursorHidden) {
-            platform.cursorVisible(!wantHidden);
-            cursorHidden = wantHidden;
-        }
+        // The mouse drives the paddle, so a tick of play declares the OS cursor hidden while absolute
+        // tracking keeps the paddle following it. A title-screen tick makes no call, and the cursor shows.
+        if (game.state == bong::GameState::Playing) platform.cursorHidden();
     });
     loop.renderLoop([&] { bongRenderer.render(renderer, game, assets, feel); });
 

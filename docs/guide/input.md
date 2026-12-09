@@ -463,10 +463,9 @@ or mouse-look integrates (independent of output scale). Relative quantities (`ra
 accumulate across every frame between two ticks and reset on the tick, so a fast flick is never lost
 even on a frame that produces no tick.
 
-**Relative-capture (spinner / mouse-look).** `platform.pointerCaptured(true)` hides + confines
-the OS cursor and switches motion to relative-only; while captured there is no meaningful absolute
-cursor (`cursorOnScreen()` reports false) — read `rawDeltaX()/Y()`. Orthogonal to
-`cursorVisible` (see [platform-and-windowing.md](platform-and-windowing.md)).
+**Relative pointer (spinner / mouse-look).** A tick that reads the pointer as motion declares `platform.relativePointer()`, exactly as it declares typed text: while declared, the OS cursor is hidden and confined, motion arrives as unbounded deltas (`rawDeltaX()/Y()`), and `cursorOnScreen()` reports false. A tick without the call has the pointer absolute again. `pointerCaptured(true)` / `pointerCaptured(false)` set the same mode outside a tick's declaration and stand until a declaration or another call changes it; a declaration ending turns the mode off whatever they set.
+
+**The OS cursor.** A tick that draws its own cursor — a reticle, a paddle the mouse drives — declares `platform.cursorHidden()`: the OS arrow is hidden while absolute tracking (`cursor()`, `cursorOnScreen()`) stays live, and a tick without the call shows it again. `cursorVisible(false)` / `cursorVisible(true)` set it outside a tick's declaration, under the same rule. The two modes are independent: a tick declares either or both.
 
 Under the hood the platform samples everything into one `InputSample` per pump (per-slot
 `PlayerSample`s: the `ActionSet` level, per-action values, the `AnalogInput`, the `ActiveDevice`),
@@ -655,5 +654,7 @@ the whole input→output loop in one object.
   enumerator, one `resolvePadButton` case, and its entry in `padButtonFrom`'s candidates
   (`src/input_actions.cpp`) — additive.
 - **Read what the player types:** `platform.textInput(player)` in each tick that reads text, and `in.textEntered()` in that tick — see [Typed text](#typed-text).
+- **Read the mouse as a spinner:** `platform.relativePointer()` in each tick that reads it, then `in.rawDeltaX()/Y()`.
+- **Hide the OS cursor while the game draws its own:** `platform.cursorHidden()` in each tick that hides it.
 - **Multiplayer:** assign devices to slots (`assignGamepad` / `assignKeyboard`) and read
   `player(n)`; the map is shared.

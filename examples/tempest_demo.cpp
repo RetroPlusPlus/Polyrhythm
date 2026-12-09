@@ -347,10 +347,11 @@ int main() {
                                 : std::clamp(player + dir, 0, numLanes() - 1);
             moveTimer = kMoveEvery;
         }
-        // 7a′. Mouse spinner: CaptureToggle switches relative-pointer capture; while captured, integrate
-        //      raw horizontal mouse motion into a rotary position and step the claw a lane each
-        //      kSpinPerLane of travel — the authentic Tempest knob. Left/Right still walk the claw.
-        if (in.justPressed(Action::CaptureToggle)) { captured = !captured; platform.pointerCaptured(captured); }
+        // 7a′. Mouse spinner: CaptureToggle switches the spinner on and off. While it is on, the tick
+        //      declares the relative pointer, integrates raw horizontal mouse motion into a rotary position
+        //      and steps the claw a lane each kSpinPerLane of travel. Left/Right walk the claw either way.
+        if (in.justPressed(Action::CaptureToggle)) captured = !captured;
+        if (captured) platform.relativePointer();
         if (captured) {
             spin += in.rawDeltaX();
             while (spin >= kSpinPerLane) {
