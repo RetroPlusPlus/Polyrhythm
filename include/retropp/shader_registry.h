@@ -42,7 +42,9 @@ namespace detail {
 // eligibility as `sprite`), `emission` (the <ns>_emission EXTRACT variant — the shader's `emission()` body run
 // in the extract pass — when an emission-declared shader defines one, else nullptr), and `emissionConsumer`
 // (whether the shader carries a `// @retropp:emission` declaration; when true the renderer runs the
-// extract → blur → stage chain for it). All extra variants reflect the SAME cbuffer, so they reuse `packer`.
+// extract → blur → stage chain for it), and `historyConsumer` (whether the shader carries a
+// `// @retropp:history` declaration; when true the renderer keeps what the stage wrote on the previous tick and
+// binds it for sampleHistory). All extra variants reflect the SAME cbuffer, so they reuse `packer`.
 // Called from the auto-generated per-target registry TU's static initializers, before main().
 void registerShaderVariants(std::string_view path, const ShaderVariants* variants, EffectPacker packer,
                             const ShaderVariants* batched = nullptr,
@@ -51,7 +53,8 @@ void registerShaderVariants(std::string_view path, const ShaderVariants* variant
                             const ShaderVariants* spriteBelow = nullptr,
                             const ShaderVariants* emission = nullptr,
                             const ShaderVariants* emissionRect = nullptr,
-                            bool emissionConsumer = false);
+                            bool emissionConsumer = false,
+                            bool historyConsumer = false);
 
 // The ShaderVariants registered for `path`, or nullptr if no shader was compiled for that path (the path
 // was never referenced in a scanned source, so the build did not compile it). Renderer surfaces the
@@ -98,6 +101,12 @@ void registerShaderVariants(std::string_view path, const ShaderVariants* variant
 // with the emission binding (sampleEmission). Independent of findEmissionShaderVariants: a consumer with no
 // `emission()` body is a consumer (true) with a null extract variant (stock brightpass).
 [[nodiscard]] bool isEmissionConsumer(std::string_view path);
+
+// Whether `path` is a history CONSUMER — carries a `// @retropp:history` declaration. When true the stage's
+// fullscreen variants were compiled with the history binding (sampleHistory) and, except for the emission
+// extract, write the retained value and its coverage as their second and third color targets, which the renderer
+// keeps from one tick to the next for it. Independent of isEmissionConsumer: a stage may declare both.
+[[nodiscard]] bool isHistoryConsumer(std::string_view path);
 
 // The generated cbuffer packer registered for `path`, or nullptr (unregistered path, or a parameterless
 // shader). Resolved alongside the variants at registration time.

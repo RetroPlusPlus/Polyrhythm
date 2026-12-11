@@ -112,6 +112,14 @@ endif()
 # custom shader evaluates exactly like the composeScale = 1 rasterization. On the Output grid the wrapper
 # passes the true uv through — smooth output-resolution evaluation, wholesale.
 set(_compile_src "${SRC}")
+# HISTORY_CONSUMER (the SPRITE, SPRITE_BELOW and EMISSION_RECT variants of a `// @retropp:history` stage):
+# sampleHistory(uv) is defined beside the body. No sprite path retains an image, so on every one of them it
+# answers what the stage reads where it retained no pixel: sampleSource(uv).
+set(_history_consumer_decl "")
+if(DEFINED HISTORY_CONSUMER)
+    set(_history_consumer_decl "float4 sampleHistory(float2 uv) { return sampleSource(uv); }
+")
+endif()
 if(DEFINED SPRITE)
     # ── SPRITE-INLINE variant ───────────────────────────────────────────────────────────────────
     # Inject the custom body + its sprite-path plumbing into the sprite fragment (SPRITE_BASE) at the
@@ -227,7 +235,7 @@ float4 sampleEmission(float2 uv) {
     set(_sprite_inject "
 #define RETROPP_SPRITE_CUSTOM
 ${_sprite_emission_define}${_sprite_preamble_text}
-${_sprite_emission_decls}${_sp_statics}void retroppLoadSpriteParams(int ri) {
+${_sprite_emission_decls}${_history_consumer_decl}${_sp_statics}void retroppLoadSpriteParams(int ri) {
 ${_sp_loader}}
 ${_body_text}
 float4 retroppSpriteCustom(float4 c, float2 uv, int ri${_sprite_wrap_params}) {
@@ -341,7 +349,7 @@ float4 sampleEmission(float2 uv) {
     set(_sb_inject "
 #define RETROPP_SPRITE_BELOW_CUSTOM
 ${_sb_preamble_text}
-${_sb_emission_decls}${_sb_statics}void retroppLoadSpriteParams(int ri) {
+${_sb_emission_decls}${_history_consumer_decl}${_sb_statics}void retroppLoadSpriteParams(int ri) {
 ${_sb_loader}}
 ${_sb_body_text}
 float4 retroppSpriteBelowCustom(float2 sceneUv, float2 viewportDim, int ri) {
@@ -429,7 +437,7 @@ elseif(DEFINED EMISSION_RECT)
 #define RETROPP_EMISSION_RECT_CUSTOM
 ${_er_preamble_text}
 float4 sampleEmission(float2 uv) { return float4(0.0f, 0.0f, 0.0f, 0.0f); }
-${_er_statics}void retroppLoadSpriteParams(int ri) {
+${_history_consumer_decl}${_er_statics}void retroppLoadSpriteParams(int ri) {
 ${_er_loader}}
 ${_er_body_text}
 float4 retroppEmissionRect(float2 sceneUv, float2 viewportDim, int ri) {
@@ -452,6 +460,39 @@ elseif(DEFINED PREAMBLE)
     file(READ "${SRC}" _body_text)
     string(REGEX REPLACE "float4[ \t\r\n]+main[ \t\r\n]*\\(" "float4 retroppCustomMain("
            _body_text "${_body_text}")
+    # HISTORY (every fullscreen variant of a `// @retropp:history` stage): the preamble compiles with
+    # RETROPP_HISTORY, declaring HistoryTexture + HistoryCoverage after the row-data store and sampleHistory(),
+    # and the entry point writes three color targets — SV_Target0 the color the variant writes, SV_Target1 the
+    # value retained for the next tick's sampleHistory(), SV_Target2 a coverage of 1 over every pixel it
+    # retains. The retained value is the stage's own output, or `history(retroppEvalUv)` when HISTORY_BODY
+    # marks a shader that defines that body. ADDITIVE (passed only beside HISTORY) adds RETROPP_ADDITIVE, under
+    # which sampleHistory() answers zero where the stage retained no pixel and the main variant evaluates the
+    # retained value with sampleSource() reading zero (retroppZeroSource). The extract variant (EMISSION_EXTRACT)
+    # takes the binding and keeps its single target. A stage without HISTORY gets none of this text.
+    set(_history_prefix "")
+    if(DEFINED HISTORY)
+        set(_history_prefix "#define RETROPP_HISTORY 1\n")
+        if(DEFINED ADDITIVE)
+            string(APPEND _history_prefix "#define RETROPP_ADDITIVE 1\n")
+        endif()
+        # The retained value as an expression: `_history_retained_body` evaluates it afresh (the gather entry
+        # point, whose retained parameters can differ from its color's), `_history_retained_local` reuses an
+        # entry point's `body` local, the stage's output already evaluated at retroppEvalUv.
+        if(DEFINED HISTORY_BODY)
+            set(_history_retained_body "history(retroppEvalUv)")
+            set(_history_retained_local "history(retroppEvalUv)")
+        else()
+            set(_history_retained_body "retroppCustomMain(retroppEvalUv)")
+            set(_history_retained_local "body")
+        endif()
+        set(_history_targets "
+struct RetroppHistoryTargets {
+    float4 color    : SV_Target0;
+    float4 retained : SV_Target1;
+    float  coverage : SV_Target2;
+};
+")
+    endif()
     if(DEFINED GATHER)
         # ── GATHER variant ─────────────────────────────────────────────────────────────────────────
         # ONE fullscreen pass collapses N same-stage REPLACE regions. The shader's own cbuffer is rewritten
@@ -546,8 +587,14 @@ elseif(DEFINED PREAMBLE)
             set(_loader_body "    uint pb = rec * kGatherStride + 3u;\n${_loader}")
         endif()
 
+        # The record buffer is the fragment's storage buffer, numbered after its sampled and storage textures:
+        # t2 behind the source and the row-data store, t4 when a history stage's two textures follow them.
+        set(_gather_records_reg "t2")
+        if(DEFINED HISTORY)
+            set(_gather_records_reg "t4")
+        endif()
         set(_gather_decls "
-ByteAddressBuffer RegionRecords : register(t2, space2);  // packed float4 records; byte address = idx*16 (loadRec — SDL leaves the D3D12 StructureByteStride 0, which AMD uses to index a StructuredBuffer, collapsing every dynamic index to element 0)
+ByteAddressBuffer RegionRecords : register(${_gather_records_reg}, space2);  // packed float4 records; byte address = idx*16 (loadRec — SDL leaves the D3D12 StructureByteStride 0, which AMD uses to index a StructuredBuffer, collapsing every dynamic index to element 0)
 float4 loadRec(uint idx) { return asfloat(RegionRecords.Load4(idx * 16u)); }
 cbuffer RetroppGatherInfo : register(b1, space3) {
     uint uRegionCount;
@@ -591,9 +638,53 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
     return retroppCustomMain(retroppEvalUv);
 }
 ")
+        if(DEFINED HISTORY)
+            # A history stage's gather entry point leaves every pixel outside all the records' boxes untouched
+            # (discard; the caller copies the source into the destination first) and, inside one, writes what
+            # sequential scissored per-region passes leave there: the color from the last record whose SHAPE
+            # contains the point (the source passthrough when none does), and the retained value from the last
+            # record whose BOX contains it — the box is regionScissorRect, the area a per-region pass shades.
+            set(_gather_trampoline "${_history_targets}
+RetroppHistoryTargets main(float2 uv : TEXCOORD0) {
+    retroppTrueUv = uv;
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
+    float2 fragPx = uv * float2(uViewportW, uViewportH);
+    if (uSnap != 0u) fragPx = floor(fragPx) + 0.5f;
+    int winner = -1;
+    int boxWinner = -1;
+    for (uint i = 0u; i < uRegionCount; ++i) {
+        uint base = i * kGatherStride;
+        float4 box = loadRec(base);
+        if (uv.x < box.x || uv.y < box.y || uv.x > box.z || uv.y > box.w) continue;
+        boxWinner = int(i);
+        float4 spine = loadRec(base + 1u);
+        float rad = loadRec(base + 2u).x;
+        if (retroppGatherPointSegmentDistance(fragPx, spine.xy, spine.zw) - rad <= 0.0f) winner = int(i);
+    }
+    if (boxWinner < 0) discard;
+    RetroppHistoryTargets o;
+    float4 body = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (winner < 0) {
+        o.color = SourceTexture.Sample(SourceSampler, retroppTrueUv);
+    } else {
+        retroppLoadParams(uint(winner));
+        body    = retroppCustomMain(retroppEvalUv);
+        o.color = body;
+    }
+    if (boxWinner == winner) {
+        o.retained = ${_history_retained_local};
+    } else {
+        retroppLoadParams(uint(boxWinner));
+        o.retained = ${_history_retained_body};
+    }
+    o.coverage = 1.0f;
+    return o;
+}
+")
+        endif()
         set(_compile_src "${TMP}/${TAG}.wrapped.hlsl")
         file(WRITE "${_compile_src}"
-             "${_preamble_text}\n${_body_text}\n${_gather_decls}\n${_gather_trampoline}")
+             "${_history_prefix}${_preamble_text}\n${_body_text}\n${_gather_decls}\n${_gather_trampoline}")
     else()
         if(DEFINED BATCHED)
             # The batched entry point: the instanced quad hands three varyings (the frame-global uv, the
@@ -620,6 +711,35 @@ float4 main(float2 uv : TEXCOORD0, float4 spine : TEXCOORD1, float2 rad : TEXCOO
     return retroppCustomMain(retroppEvalUv);
 }
 ")
+            if(DEFINED HISTORY)
+                # A history stage's batched entry point shades its whole quad, the region's box: outside the
+                # shape the color is zero, which the additive blend leaves as it found it, and the retained value
+                # and coverage are written over the box as a per-region pass writes them.
+                set(_trampoline "
+float retroppPointSegmentDistance(float2 p, float2 a, float2 b) {
+    float2 ab = b - a;
+    float2 ap = p - a;
+    float ee = dot(ab, ab);
+    float t = ee > 0.0f ? clamp(dot(ap, ab) / ee, 0.0f, 1.0f) : 0.0f;
+    float2 q = a + ab * t;
+    return length(p - q);
+}
+${_history_targets}
+RetroppHistoryTargets main(float2 uv : TEXCOORD0, float4 spine : TEXCOORD1, float2 rad : TEXCOORD2) {
+    retroppTrueUv = uv;
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
+    float2 fragPx = uv * float2(uViewportW, uViewportH);
+    if (uSnap != 0u) fragPx = floor(fragPx) + 0.5f;
+    float4 body = retroppCustomMain(retroppEvalUv);
+    bool inside = retroppPointSegmentDistance(fragPx, spine.xy, spine.zw) - rad.x <= 0.0f;
+    RetroppHistoryTargets o;
+    o.color    = inside ? body : float4(0.0f, 0.0f, 0.0f, 0.0f);
+    o.retained = ${_history_retained_local};
+    o.coverage = 1.0f;
+    return o;
+}
+")
+            endif()
         elseif(DEFINED EMISSION_EXTRACT)
             # ── EMISSION EXTRACT variant ─────────────────────────────────────────────────────────────
             # The emission-declared shader's `float4 emission(float2 uv)` body IS the entry here: the engine
@@ -634,6 +754,29 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
     retroppTrueUv = uv;
     retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
     return emission(retroppEvalUv);
+}
+")
+        elseif(DEFINED HISTORY)
+            # The main variant of a history stage: the stage's output, the value retained, and a coverage of 1,
+            # every one at the same evaluation point. On an additive stage the retained value is evaluated a
+            # second time with retroppZeroSource set, so sampleSource() reads zero there and the stage retains
+            # its delta, the value its batched pass retains from the zero source it binds.
+            set(_history_retained_assign "    o.retained = ${_history_retained_local};\n")
+            if(DEFINED ADDITIVE)
+                set(_history_retained_assign "    retroppZeroSource = true;
+    o.retained = ${_history_retained_body};
+    retroppZeroSource = false;
+")
+            endif()
+            set(_trampoline "${_history_targets}
+RetroppHistoryTargets main(float2 uv : TEXCOORD0) {
+    retroppTrueUv = uv;
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
+    float4 body = retroppCustomMain(retroppEvalUv);
+    RetroppHistoryTargets o;
+    o.color    = body;
+${_history_retained_assign}    o.coverage = 1.0f;
+    return o;
 }
 ")
         else()
@@ -657,7 +800,8 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
         elseif(DEFINED EMISSION_EXTRACT)
             set(_emission_prefix "float4 sampleEmission(float2 uv) { return float4(0.0f, 0.0f, 0.0f, 0.0f); }\n")
         endif()
-        file(WRITE "${_compile_src}" "${_emission_prefix}${_preamble_text}\n${_body_text}\n${_trampoline}")
+        file(WRITE "${_compile_src}"
+             "${_emission_prefix}${_history_prefix}${_preamble_text}\n${_body_text}\n${_trampoline}")
     endif()
 endif()
 

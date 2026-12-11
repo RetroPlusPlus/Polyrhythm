@@ -24,6 +24,7 @@
   - [Built-in effect library](#built-in-effect-library)
 - [Custom shader stages: register a shader by path](#custom-shader-stages-register-a-shader-by-path)
   - [Emission: a custom stage's own glow](#emission-a-custom-stages-own-glow)
+  - [History: a custom stage's previous frame](#history-a-custom-stages-previous-frame)
 - [Amortized resources: `uploadAtlas` / `uploadPalette`](#amortized-resources-uploadatlas--uploadpalette)
 - [Render statistics: `renderStats`](#render-statistics-renderstats)
 - [Layer-key collision policy](#layer-key-collision-policy)
@@ -605,6 +606,48 @@ fills still stack, because the pass composites every covering region in submissi
 picking a winner. A lone ColorFill region keeps the per-region path at identical cost. The worked case is
 `examples/input_probe/` — its ~30 solid-rectangle UI regions render as one pass per frame.
 
+### History: a custom stage's previous frame
+
+A stage that wants the previous frame declares it with one line near the top of its `.hlsl`: `// @retropp:history`. The platform keeps what the stage wrote on the previous frame and hands it back through `sampleHistory(uv)`, which takes the same `uv` `sampleSource(uv)` does and obeys the same edge rule. The declaration is the whole surface — no effect field, no call.
+
+```hlsl
+// game/shaders/lcd_ghost.frag.hlsl — the panel lags its own previous state
+// @retropp:history
+cbuffer Params : register(b1, space3) { float persistence; };
+float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
+    return lerp(sampleSource(uv), sampleHistory(uv), persistence);   // what this stage wrote last tick, held by the factor
+}
+```
+
+```cpp
+const PostProcessStageId ghost = renderer.registerPostProcessStage("game/shaders/lcd_ghost.frag.hlsl");
+frame.postEffects.push_back(ScreenSpaceEffect{.kind = ScreenSpaceEffectKind::Custom, .customShader = ghost, .persistence = 0.6f});
+```
+
+`persistence` 0 is the source itself; the higher it is, the longer a change lingers — a panel's lag, a trail behind whatever moves.
+
+By default the stage retains its own output, so a blend with `sampleHistory` decays exponentially from one factor. A `float4 history(float2 uv)` body beside `main()` retains what it returns in place of the stage's output — the previous frame's input, or any state the stage computes and never displays:
+
+```hlsl
+// game/shaders/frame_echo.frag.hlsl — the previous frame's input, retained by a body
+// @retropp:history
+cbuffer Params : register(b1, space3) { float mix; };
+float4 history(float2 uv) { return sampleSource(uv); }   // retain the input, not the output
+float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
+    return lerp(sampleSource(uv), sampleHistory(uv), mix);
+}
+```
+
+`sampleHistory` reads the same image in every function of the shader, `history()` and `emission()` included.
+
+The history advances once per frame in which the run loop committed a tick. Between ticks the stage reads the same image, so the decay runs in game time, at the same rate on every display; an iteration that commits several ticks advances it once. `captureViewport` and `captureOutput` read the history and never advance or write it, so a capture between two ticks leaves the next tick reading what the last `renderFrame` wrote. A program that drives `renderFrame` without `RunLoop` publishes the tick itself with `publishFrameTiming`.
+
+Where the stage retained nothing — the first frame it runs, a pixel it did not write on the previous frame, a region that moved onto new ground — `sampleHistory` answers `sampleSource` at that `uv`, so the first frame shows the source as it is and a moving region has no edge. A window resize keeps the history: the retained image is read at its own size until the next tick replaces it.
+
+A history stage runs wherever a custom stage runs: in the frame's `postEffects`, in a `DrawLayer::effects` chain at either scope, in a region on either, gathered or batched. Each layer keeps its own history per stage, and the frame its own; two uses of one stage at one site share one, and where they overlap the next tick reads what the last of them wrote. A region-confined stage runs over its shape's bounding box and retains what it wrote there. An additive stage retains its delta: the retained value is evaluated with `sampleSource` reading zero, which is what its batched pass binds, and `sampleHistory` answers zero where the stage retained nothing, so the delta is the same on every path.
+
+The cost: two compose-sized textures and a coverage mask per site and stage that declares history, written as the stage's own pass's second and third targets — no extra pass; a gathered run is preceded by one copy of the running image, and a gathered run that is a layer's last step is followed by one composite onto the layers beneath.
+
 ## Amortized resources: `uploadAtlas` / `uploadPalette`
 
 Pixel art and color are uploaded **once** (at load time / on change), not per frame; the draw state
@@ -768,12 +811,7 @@ generator live under `shaders/` (see `shaders/README.md`); the build-time tools 
   `shaders/src/`. Only this directory is on the HLSL include search path, which is what stops a custom
   shader from `#include`-ing a declaration it has already been handed.
 
-A custom shader stage neither includes nor is included by anything in `shaders/common/` — the plumbing it
-gets comes from `shaders/include/` as a prepended preamble, not an `#include`. That includes the emission
-grammar: a `// @retropp:emission` stage receives `sampleEmission()` the same way (see
-[Emission: a custom stage's own glow](#emission-a-custom-stages-own-glow)), while the multi-pass blur behind
-it is the platform's, run before the stage's own fragment. The layout, and the rule for headers that read
-shader-declared state, are in [`shaders/README.md`](../../shaders/README.md).
+A custom shader stage neither includes nor is included by anything in `shaders/common/` — the plumbing it gets comes from `shaders/include/` as a prepended preamble, not an `#include`. That includes the emission grammar: a `// @retropp:emission` stage receives `sampleEmission()` the same way (see [Emission: a custom stage's own glow](#emission-a-custom-stages-own-glow)), while the multi-pass blur behind it is the platform's, run before the stage's own fragment, and a `// @retropp:history` stage receives `sampleHistory()` as part of that preamble ([History: a custom stage's previous frame](#history-a-custom-stages-previous-frame)). The layout, and the rule for headers that read shader-declared state, are in [`shaders/README.md`](../../shaders/README.md).
 
 ## Where to change things
 

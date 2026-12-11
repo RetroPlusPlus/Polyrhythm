@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -669,9 +670,12 @@ private:
     // (interpolatedLayerScroll / interpolatedSpritePos) at `timing` — the sub-pixel position on the
     // output-resolution grid; the frame's integer fields are the fallback for an id with no history.
     // Off (captureViewport, interpolation disabled) places at the frame's integer positions.
+    // `capture` (captureViewport and captureOutput pass true) leaves every custom-stage history as it is: a
+    // history stage's pass reads its site's retained image, or the 1×1 stand-ins where the site has none, and
+    // writes textures released with `scratch`, so no slot is made, written or advanced.
     SDL_GPUTexture* composeViewport(SDL_GPUCommandBuffer* cmd, const FrameDrawState& frame,
                                     FrameScratch& scratch,
-                                    const FrameTiming& timing, bool interpolate);
+                                    const FrameTiming& timing, bool interpolate, bool capture = false);
 
     // The compose scale for a drawable of `drawable` pixels, clamped to [1, kMaxComposeScale], when
     // interpolation is on: under ScaleMode::Integer the drawable's integer-scale-to-fit factor
@@ -740,8 +744,10 @@ private:
     // fragment variant, with ADDITIVE color blend (ONE / ONE) and destination-alpha-preserving alpha
     // blend (ZERO / ONE) — so many same-shader additive regions accumulate in ONE pass. Called by the
     // path-registering overload when findBatchedShaderVariants(path) is non-null; returns nullptr on
-    // failure (the stage then stays on the per-region path).
-    [[nodiscard]] SDL_GPUGraphicsPipeline* buildBatchedStagePipeline(const ShaderVariants& batchedFragment);
+    // failure (the stage then stays on the per-region path). `historyConsumer` builds it for a
+    // `// @retropp:history` stage: three storage textures and three color targets (historyColorTargets).
+    [[nodiscard]] SDL_GPUGraphicsPipeline* buildBatchedStagePipeline(const ShaderVariants& batchedFragment,
+                                                                     bool historyConsumer = false);
 
     // Build ONE gathered-region pipeline for a custom stage whose shader has a gather variant: the
     // shared fullscreen-triangle vertex stage + the shader's GATHER fragment variant (1 sampler + 1 storage
@@ -749,8 +755,12 @@ private:
     // pipeline (no blend, frame-level / Below / mid-chain) or the premultiplied-over pipeline (ONE /
     // ONE_MINUS_SRC_ALPHA — the Normal-layer last-step composite onto target_). Returns nullptr on failure
     // (the stage then stays on the per-region path). Registered as the pair customGather_/customGatherBlend_.
+    // `historyConsumer` builds it for a `// @retropp:history` stage: three storage textures, three color targets
+    // (historyColorTargets), and four uniform slots of which the shader reads two — Metal numbers a fragment
+    // storage buffer after the uniform buffers and the shader toolchain numbers it after the textures, and
+    // four uniform slots make both number it 4.
     [[nodiscard]] SDL_GPUGraphicsPipeline* buildGatherStagePipeline(const ShaderVariants& gatherFragment,
-                                                                    bool blend);
+                                                                    bool blend, bool historyConsumer = false);
 
     // Build the sprite-inline pipeline for a custom stage whose shader has a sprite variant: the platform's
     // sprite vertex stage + the shader's SPRITE fragment variant (the sprite fragment with the custom body
@@ -772,20 +782,35 @@ private:
     // custom stage (SourceTexture at t0/s0) and 2 for an emission consumer (SourceTexture at t0/s0 +
     // EmissionTexture at t1/s1) — the only difference between the two builds, so both the public ShaderVariants
     // overload (which passes 1 — a direct registration carries no emission declaration) and the path overload
-    // (which passes 2 when isEmissionConsumer(path)) share this one seam.
+    // (which passes 2 when isEmissionConsumer(path)) share this one seam. `historyConsumer` (the path overload
+    // passes isHistoryConsumer(path)) builds the pair for a `// @retropp:history` stage: three storage textures
+    // (the row-data store, the retained image, its coverage) and three color targets (historyColorTargets).
     PostProcessStageId registerCustomStagePipelines(const ShaderVariants& fragment,
-                                                    std::uint32_t numSourceSamplers);
+                                                    std::uint32_t numSourceSamplers, bool historyConsumer = false);
 
     // Build a custom stage's emission EXTRACT pipeline from its `<ns>_emission` variant: a fullscreen replace
     // pipeline at the stock (1 sampler, 1 storage, 2 uniforms) layout targeting the emission scratch. Called
     // by the path overload when findEmissionShaderVariants(path) is non-null; nullptr on failure (the demand
-    // then extracts through the stock brightpass). Registered as customEmission_.
-    [[nodiscard]] SDL_GPUGraphicsPipeline* buildCustomEmissionExtractPipeline(const ShaderVariants& extractFragment);
+    // then extracts through the stock brightpass). Registered as customEmission_. `historyConsumer` builds it
+    // with three storage textures, so the stage's emission() body reads sampleHistory(); it keeps one target.
+    [[nodiscard]] SDL_GPUGraphicsPipeline* buildCustomEmissionExtractPipeline(const ShaderVariants& extractFragment,
+                                                                              bool historyConsumer = false);
     // The below WRITE pipeline for a Below-scope Custom lens: the stage's emission() body injected into the
     // rect-instanced below extract fragment (1 sampler [scene] + 1 storage [uFxStore] + 1 uniform). Built by the
     // path overload when findEmissionRectShaderVariants(path) is non-null; nullptr on failure (the lens then
     // fills its field through the stock rect brightpass). Registered as customEmissionRect_.
     [[nodiscard]] SDL_GPUGraphicsPipeline* buildCustomEmissionRectPipeline(const ShaderVariants& rectFragment);
+
+    // Whether `frame` carries a Custom effect whose stage declares `// @retropp:history` anywhere a custom stage
+    // runs: the frame's postEffects and regions, each layer's effects and regions, each sprite's effects and
+    // regions. renderFrame composes such a frame on every tick frame, so the history advances.
+    [[nodiscard]] bool frameCarriesHistoryStage(const FrameDrawState& frame) const;
+
+    // The tick: every history slot written by the last compose swaps its retained and pending pair, so what
+    // that compose wrote is what the next one reads; a slot it did not write is released, since nothing the
+    // viewer saw came from it. Every slot's `written` clears. composeViewport calls it before any site runs.
+    void advanceHistories();
+    void releaseHistories();
 
     SDL_GPUDevice*           device_;
     SDL_Window*              window_;
@@ -1077,11 +1102,55 @@ private:
     // recreate so a stale pointer never blits).
     // `lastFingerprint_` is hashFrameStructure of the last SETTLED compose; `lastComposeSettled_` records
     // whether that retained frame was composed settled — a mid-ease frame is never re-blitted as if settled.
+    // A frame that carries a `// @retropp:history` stage (frameCarriesHistoryStage) is never skipped on a frame
+    // in which the run loop committed a tick, since the tick advances what the stage reads; between ticks it
+    // skips like any other frame.
     std::uint64_t   storeGeneration_       = 0;
     SDL_GPUTexture* lastComposed_          = nullptr;
     std::uint64_t   lastFingerprint_       = 0;
     std::uint64_t   lastComposeGeneration_ = 0;
     bool            lastComposeSettled_    = false;
+
+    // ── Custom-stage history (`// @retropp:history`) ─────────────────────────────────────────────────
+    // customHistoryConsumer_[id] is 1 when stage `id` declares history — the dispatch flag: its fullscreen
+    // pipelines were built with three storage textures and three color targets, and every pass that runs it
+    // binds and writes its site's slot. Parallel to customReplace_.
+    std::vector<unsigned char> customHistoryConsumer_;
+    // One history per site and stage: the frame (its chain and its regions) or a layer by its key (its chain
+    // at either scope and its regions). `retained` and `retainedCoverage` are what the stage wrote at the site
+    // in the last compose before the latest tick — the image sampleHistory() reads and the mask of the pixels
+    // it wrote — read at their own size, `retainedSize`. `pending` and `pendingCoverage` are what the current
+    // compose writes: at a slot's first write in a compose both are made at the compose size, or made again
+    // when that differs, and cleared (transparent black; 0), and every later write in the same compose loads
+    // them, so pending holds exactly what this compose wrote. `written` records a write since the tick.
+    // advanceHistories() swaps the pairs at a tick; the destructor releases every slot (releaseHistories). A
+    // layer whose key is degenerate keeps no slot: its passes write per-frame textures released with the frame.
+    // A capture (composeViewport's `capture`) reads the slots and makes, writes and advances none of them.
+    struct HistoryKey {
+        bool          frame = true;   // the frame's site; false = the layer keyed `layer`
+        std::string   layer;
+        std::uint32_t stage = 0;      // PostProcessStageId
+        [[nodiscard]] bool operator<(const HistoryKey& other) const noexcept {
+            if (frame != other.frame) return frame;
+            if (layer != other.layer) return layer < other.layer;
+            return stage < other.stage;
+        }
+    };
+    struct HistorySlot {
+        SDL_GPUTexture* retained         = nullptr;
+        SDL_GPUTexture* retainedCoverage = nullptr;
+        SDL_GPUTexture* pending          = nullptr;
+        SDL_GPUTexture* pendingCoverage  = nullptr;
+        PixelSize       retainedSize{};
+        PixelSize       pendingSize{};
+        bool            written          = false;
+    };
+    std::map<HistoryKey, HistorySlot> histories_;
+    // What a slot with nothing retained binds in place of its pair: a 1×1 transparent-black image and a 1×1
+    // zero coverage, so every pixel reads as unwritten and sampleHistory() answers the source (zero on an
+    // additive stage). Both are made and cleared in the constructor and released in the destructor.
+    SDL_GPUTexture* zeroCoverage_ = nullptr;
+    SDL_GPUTexture* zeroRetained_ = nullptr;
 };
 
 // Order-sensitive structural fingerprint of a frame's draw state: every compose-consumed field — per-layer

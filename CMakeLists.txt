@@ -384,7 +384,7 @@ set(RETROPP_SHADER_INCLUDES "${RETROPP_SHADER_INCLUDES}"
 # and the <ns>.h header the renderer/consumer #includes; SRC is the .hlsl path; OUT is the header path;
 # HEADERS_VAR (optional) names a list variable in the caller's scope to append OUT to.
 function(retropp_generate_shader)
-    cmake_parse_arguments(_gs "BATCHED;GATHER;SPRITE;SPRITE_BELOW;EMISSION;EMISSION_EXTRACT;EMISSION_RECT;EMISSION_CONSUMER"
+    cmake_parse_arguments(_gs "BATCHED;GATHER;SPRITE;SPRITE_BELOW;EMISSION;EMISSION_EXTRACT;EMISSION_RECT;EMISSION_CONSUMER;HISTORY;HISTORY_BODY;HISTORY_CONSUMER;ADDITIVE"
                           "STEM;SRC;OUT;HEADERS_VAR;PREAMBLE" "" ${ARGN})
     string(REGEX MATCH "[^.]+$" _stage "${_gs_STEM}")
     # Optional PREAMBLE (a custom shader's injected standard declarations): pass it through to the
@@ -457,6 +457,26 @@ function(retropp_generate_shader)
         # stock single-sampler layout (an extract cannot read emission).
         set(_gs_variant_arg "-DEMISSION_EXTRACT=1")
         set(_gs_comment "Generating ${RETROPP_SHADER_FORMAT} EMISSION_EXTRACT shader header for ${_gs_STEM}")
+    endif()
+    # HISTORY rides with a fullscreen variant (the main variant, EMISSION, EMISSION_EXTRACT, BATCHED or GATHER) of
+    # a `// @retropp:history` stage: it compiles with the history binding (HistoryTexture + HistoryCoverage
+    # after the row-data store, and sampleHistory) and, except for the extract, writes the retained value and
+    # its coverage as its second and third color targets. HISTORY_BODY marks a shader that defines
+    # `float4 history(float2 uv)`, whose value is retained in place of the stage's own output; ADDITIVE marks
+    # a history stage that also declares `// @retropp:additive`. HISTORY_CONSUMER rides with the SPRITE,
+    # SPRITE_BELOW and EMISSION_RECT variants of a history stage, which define sampleHistory() beside the body.
+    # See gen_shader.cmake's HISTORY and HISTORY_CONSUMER blocks.
+    if(_gs_HISTORY)
+        list(APPEND _gs_variant_arg "-DHISTORY=1")
+    endif()
+    if(_gs_HISTORY_BODY)
+        list(APPEND _gs_variant_arg "-DHISTORY_BODY=1")
+    endif()
+    if(_gs_ADDITIVE)
+        list(APPEND _gs_variant_arg "-DADDITIVE=1")
+    endif()
+    if(_gs_HISTORY_CONSUMER)
+        list(APPEND _gs_variant_arg "-DHISTORY_CONSUMER=1")
     endif()
     add_custom_command(
         OUTPUT "${_gs_OUT}"
@@ -611,6 +631,29 @@ function(retropp_autocompile_shaders _target)
         if(_raw MATCHES "//[ \t]*@retropp:[ \t]*additive")
             set(_is_additive TRUE)
         endif()
+        # History is read here from the raw source, beside emission: every fullscreen variant of a
+        # `// @retropp:history` stage carries the history binding. `_history_kw` is HISTORY, plus HISTORY_BODY when
+        # the comment-stripped source defines a `float4 history(float2 uv)` body (a comment may contain the word
+        # "history") and ADDITIVE when the stage also declares `// @retropp:additive`; it rides with the main,
+        # batched, gather and emission-extract variants. `_history_consumer_kw` is HISTORY_CONSUMER, riding with
+        # the sprite, sprite-below and emission-rect variants. Both are empty for every other stage.
+        set(_is_history FALSE)
+        set(_history_kw "")
+        set(_history_consumer_kw "")
+        set(_history_consumer_lit "false")
+        if(_raw MATCHES "//[ \t]*@retropp:[ \t]*history")
+            set(_is_history TRUE)
+            set(_history_kw HISTORY)
+            set(_history_consumer_kw HISTORY_CONSUMER)
+            set(_history_consumer_lit "true")
+            string(REGEX REPLACE "//[^\n]*" "" _hicheck "${_raw}")
+            if(_hicheck MATCHES "float4[ \t\r\n]+history[ \t\r\n]*\\(")
+                list(APPEND _history_kw HISTORY_BODY)
+            endif()
+            if(_is_additive)
+                list(APPEND _history_kw ADDITIVE)
+            endif()
+        endif()
         # @retropp:emission + @retropp:additive is a contradiction: an emission consumer wants its own
         # extracted + blurred scratch retained for its pass; an additive stage batches a source-independent
         # delta into ONE pass with no retained scratch. Different contracts — one shader cannot be both.
@@ -629,6 +672,7 @@ function(retropp_autocompile_shaders _target)
             OUT  "${_gen_dir}/shaders/generated/${_ns}.h"
             PREAMBLE "${RETROPP_ENGINE_SOURCE_DIR}/shaders/include/retropp_effect.hlsli"
             ${_emission_kw}
+            ${_history_kw}
             HEADERS_VAR _headers)
         string(APPEND _reg_includes "#include \"shaders/generated/${_ns}.h\"\n")
         # Additive opt-in: a `// @retropp:additive` declaration earns a SECOND compiled variant, the
@@ -642,6 +686,7 @@ function(retropp_autocompile_shaders _target)
                 OUT  "${_gen_dir}/shaders/generated/${_ns}_batched.h"
                 PREAMBLE "${RETROPP_ENGINE_SOURCE_DIR}/shaders/include/retropp_effect.hlsli"
                 BATCHED
+                ${_history_kw}
                 HEADERS_VAR _headers)
             string(APPEND _reg_includes "#include \"shaders/generated/${_ns}_batched.h\"\n")
             set(_batched_ptr "&retropp::shaders::${_ns}_batched")
@@ -664,6 +709,7 @@ function(retropp_autocompile_shaders _target)
                 OUT  "${_gen_dir}/shaders/generated/${_ns}_gather.h"
                 PREAMBLE "${RETROPP_ENGINE_SOURCE_DIR}/shaders/include/retropp_effect.hlsli"
                 GATHER
+                ${_history_kw}
                 HEADERS_VAR _headers)
             string(APPEND _reg_includes "#include \"shaders/generated/${_ns}_gather.h\"\n")
             set(_gather_ptr "&retropp::shaders::${_ns}_gather")
@@ -703,6 +749,7 @@ function(retropp_autocompile_shaders _target)
                 OUT  "${_gen_dir}/shaders/generated/${_ns}_sprite.h"
                 SPRITE
                 ${_sb_emission_kw}
+                ${_history_consumer_kw}
                 HEADERS_VAR _headers)
             string(APPEND _reg_includes "#include \"shaders/generated/${_ns}_sprite.h\"\n")
             set(_sprite_ptr "&retropp::shaders::${_ns}_sprite")
@@ -718,6 +765,7 @@ function(retropp_autocompile_shaders _target)
                 OUT  "${_gen_dir}/shaders/generated/${_ns}_sprite_below.h"
                 SPRITE_BELOW
                 ${_sb_emission_kw}
+                ${_history_consumer_kw}
                 HEADERS_VAR _headers)
             string(APPEND _reg_includes "#include \"shaders/generated/${_ns}_sprite_below.h\"\n")
             set(_sprite_below_ptr "&retropp::shaders::${_ns}_sprite_below")
@@ -738,6 +786,7 @@ function(retropp_autocompile_shaders _target)
                     OUT  "${_gen_dir}/shaders/generated/${_ns}_emission.h"
                     PREAMBLE "${RETROPP_ENGINE_SOURCE_DIR}/shaders/include/retropp_effect.hlsli"
                     EMISSION_EXTRACT
+                    ${_history_kw}
                     HEADERS_VAR _headers)
                 string(APPEND _reg_includes "#include \"shaders/generated/${_ns}_emission.h\"\n")
                 set(_emission_extract_ptr "&retropp::shaders::${_ns}_emission")
@@ -748,17 +797,18 @@ function(retropp_autocompile_shaders _target)
                     SRC  "${_abs}"
                     OUT  "${_gen_dir}/shaders/generated/${_ns}_emission_rect.h"
                     EMISSION_RECT
+                    ${_history_consumer_kw}
                     HEADERS_VAR _headers)
                 string(APPEND _reg_includes "#include \"shaders/generated/${_ns}_emission_rect.h\"\n")
                 set(_emission_rect_ptr "&retropp::shaders::${_ns}_emission_rect")
             endif()
         endif()
         # Register path → (compiled variants, generated cbuffer packer, batched, gather, sprite, sprite_below,
-        # emission-extract | nullptr each; then the emissionConsumer flag). The packer is pack_<ns> from the
-        # shared custom_effect_packers.h (one inline fn per custom shader); every extra variant reuses it (each
-        # rewrites the SAME cbuffer, so the packed bytes match).
+        # emission-extract, emission-rect | nullptr each; then the emissionConsumer and historyConsumer flags). The
+        # packer is pack_<ns> from the shared custom_effect_packers.h (one inline fn per custom shader); every extra
+        # variant reuses it (each rewrites the SAME cbuffer, so the packed bytes match).
         string(APPEND _reg_body
-            "    retropp::detail::registerShaderVariants(\"${_p}\", &retropp::shaders::${_ns}, &retropp::shaders::pack_${_ns}, ${_batched_ptr}, ${_gather_ptr}, ${_sprite_ptr}, ${_sprite_below_ptr}, ${_emission_extract_ptr}, ${_emission_rect_ptr}, ${_emission_consumer_lit});\n")
+            "    retropp::detail::registerShaderVariants(\"${_p}\", &retropp::shaders::${_ns}, &retropp::shaders::pack_${_ns}, ${_batched_ptr}, ${_gather_ptr}, ${_sprite_ptr}, ${_sprite_below_ptr}, ${_emission_extract_ptr}, ${_emission_rect_ptr}, ${_emission_consumer_lit}, ${_history_consumer_lit});\n")
     endforeach()
 
     # The registry TU: its anonymous-namespace static initializer registers every scanned path → its
@@ -1715,6 +1765,7 @@ if(RETROPP_BUILD_TESTS)
         tests/sprite_concave_silhouette_test.cpp
         tests/custom_stage_test.cpp
         tests/custom_emission_test.cpp
+        tests/custom_history_test.cpp
         tests/custom_below_emission_test.cpp
         tests/custom_layer_emission_test.cpp
         tests/image_test.cpp
@@ -1896,6 +1947,11 @@ if(RETROPP_BUILD_TESTS)
     # extract variant); emission_probe_nobody carries the declaration only (the stock-brightpass default).
     # emission_layer_probe is the Layer-scope consumer (its sprite variant reads the art-brightpass field back
     # through sampleEmission); emission_layer_probe_plain is its non-emission control (art, no halo).
+    # custom_history_test's device-free registry round-trip reads the four history probes by PATH with no
+    # registration call of its own; declared here (the EXTRA-path arg), they are compiled and registered
+    # whether or not the device tests run. history_probe retains its own output, history_probe_input carries a
+    # history() body retaining its source, history_emission_probe declares both emission and history, and
+    # history_additive_probe declares both additive and history.
     retropp_autocompile_shaders(retroppengine-tests
         tests/shaders/effect_probe.frag.hlsl
         tests/shaders/emission_probe.frag.hlsl
@@ -1903,7 +1959,11 @@ if(RETROPP_BUILD_TESTS)
         tests/shaders/emission_below_probe.frag.hlsl
         tests/shaders/emission_below_probe_nobody.frag.hlsl
         tests/shaders/emission_layer_probe.frag.hlsl
-        tests/shaders/emission_layer_probe_plain.frag.hlsl)
+        tests/shaders/emission_layer_probe_plain.frag.hlsl
+        tests/shaders/history_probe.frag.hlsl
+        tests/shaders/history_probe_input.frag.hlsl
+        tests/shaders/history_emission_probe.frag.hlsl
+        tests/shaders/history_additive_probe.frag.hlsl)
     # The region-batching equivalence twins (tests/shaders/additive_glow{,_plain}.frag.hlsl) need no entry
     # here — they carry registerPostProcessStage("…") calls in golden_readback_test.cpp, which the call scan
     # discovers and compiles (the DECLARED twin additionally emits its batched variant from its pragma).

@@ -70,7 +70,16 @@ SamplerState      SourceSampler : register(s0, space2);
 // interior is copied intact (sub-pixel-placed content survives the effect), and at scale 1 the sampled
 // texel is unchanged. The edge policy applies to the final coordinate on both grids. CPU mirror:
 // customSampleSourceUv (postprocess.h).
+#if defined(RETROPP_HISTORY) && defined(RETROPP_ADDITIVE)
+// Set by the entry point of a stage declaring both `// @retropp:additive` and `// @retropp:history` while it
+// evaluates the value the stage retains. While it is set, sampleSource() answers zero, so the retained value is
+// the stage's delta: what its batched pass computes from the zero source bound there.
+static bool retroppZeroSource = false;
+#endif
 float4 sampleSource(float2 uv) {
+#if defined(RETROPP_HISTORY) && defined(RETROPP_ADDITIVE)
+    if (retroppZeroSource) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+#endif
     if (uSnap != 0u && uViewportW > 0.0f && uViewportH > 0.0f) {
         float2 offPx = (uv - retroppEvalUv) * float2(uViewportW, uViewportH);
         float2 qPx   = float2(floor(offPx.x + 0.5f), floor(offPx.y + 0.5f));
@@ -111,6 +120,51 @@ Texture2D<float4> RowDataTexture : register(t2, space2);
 // in the shared fragment texture space (space2) — the SDL_GPU convention: sampled textures first, then
 // storage textures, numbered sequentially.
 Texture2D<float4> RowDataTexture : register(t1, space2);
+#endif
+
+// History consumer (an `// @retropp:history`-declared stage, compiled with `#define RETROPP_HISTORY`): the
+// engine keeps what this stage wrote at its site on the previous tick and binds it, with a coverage mask of
+// the pixels it wrote there, as the two storage textures after RowDataTexture — t2 and t3, or t3 and t4 on a
+// stage that also declares emission. No sampler slot moves.
+#ifdef RETROPP_HISTORY
+#ifdef RETROPP_EMISSION
+Texture2D<float4> HistoryTexture  : register(t3, space2);
+Texture2D<float>  HistoryCoverage : register(t4, space2);
+#else
+Texture2D<float4> HistoryTexture  : register(t2, space2);
+Texture2D<float>  HistoryCoverage : register(t3, space2);
+#endif
+
+// What this stage retained at `uv` on the previous tick, in the sampling space sampleSource() takes: the
+// requested displacement is quantized on the Viewport grid and the edge rule applied exactly as sampleSource()
+// does (Blank → transparent outside [0,1]; Stretch → the coordinate clamped into [0,1]), then the nearest texel
+// of the retained image is read at its own size. By default the stage retains its own output; a
+// `float4 history(float2 uv)` body beside main() retains what that body returns. Where the stage retained
+// nothing — the first frame it runs at its site, a pixel it did not write on the previous tick — the answer is
+// sampleSource()'s at the same coordinate. On an `// @retropp:additive` stage that answer is zero, the source
+// its batched pass reads, and the value it retains is evaluated with sampleSource() reading zero, so what it
+// retains and what it reads back are its delta on every path.
+float4 sampleHistory(float2 uv) {
+    if (uSnap != 0u && uViewportW > 0.0f && uViewportH > 0.0f) {
+        float2 offPx = (uv - retroppEvalUv) * float2(uViewportW, uViewportH);
+        float2 qPx   = float2(floor(offPx.x + 0.5f), floor(offPx.y + 0.5f));
+        uv = retroppTrueUv + qPx / float2(uViewportW, uViewportH);
+    }
+    if (uEdgeClamp == 0u && (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f)) {
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    uv = saturate(uv);
+    uint width = 1u, height = 1u;
+    HistoryTexture.GetDimensions(width, height);
+    const int2 last  = int2(int(width) - 1, int(height) - 1);
+    const int2 texel = clamp(int2(floor(uv * float2(float(width), float(height)))), int2(0, 0), last);
+    if (HistoryCoverage.Load(int3(texel, 0)) > 0.0f) return HistoryTexture.Load(int3(texel, 0));
+#ifdef RETROPP_ADDITIVE
+    return float4(0.0f, 0.0f, 0.0f, 0.0f);
+#else
+    return SourceTexture.Sample(SourceSampler, uv);
+#endif
+}
 #endif
 
 // Row i of this effect's table (i in [0, uRowTableRows)). Returns 0 when the effect has no table.

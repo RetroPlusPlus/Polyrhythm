@@ -16,6 +16,7 @@ struct Entry {
     const ShaderVariants* emission = nullptr;  // emission() extract variant; null = stock brightpass extract
     const ShaderVariants* emissionRect = nullptr;  // emission() over the below rect; null = stock rect brightpass
     bool emissionConsumer          = false;    // carries // @retropp:emission — runs the emission chain
+    bool historyConsumer           = false;    // carries // @retropp:history — keeps its previous tick's output
 };
 
 // A function-local static (constructed on first use) so the static initializers in the generated
@@ -31,10 +32,10 @@ void registerShaderVariants(std::string_view path, const ShaderVariants* variant
                             const ShaderVariants* batched, const ShaderVariants* gather,
                             const ShaderVariants* sprite, const ShaderVariants* spriteBelow,
                             const ShaderVariants* emission, const ShaderVariants* emissionRect,
-                            bool emissionConsumer) {
+                            bool emissionConsumer, bool historyConsumer) {
     table().insert_or_assign(std::string(path),
                              Entry{variants, packer, batched, gather, sprite, spriteBelow, emission,
-                                   emissionRect, emissionConsumer});
+                                   emissionRect, emissionConsumer, historyConsumer});
 }
 
 const ShaderVariants* findShaderVariants(std::string_view path) {
@@ -75,6 +76,11 @@ const ShaderVariants* findEmissionRectShaderVariants(std::string_view path) {
 bool isEmissionConsumer(std::string_view path) {
     const auto it = table().find(std::string(path));
     return it != table().end() && it->second.emissionConsumer;
+}
+
+bool isHistoryConsumer(std::string_view path) {
+    const auto it = table().find(std::string(path));
+    return it != table().end() && it->second.historyConsumer;
 }
 
 EffectPacker findEffectPacker(std::string_view path) {

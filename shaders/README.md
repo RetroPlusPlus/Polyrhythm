@@ -120,6 +120,7 @@ correctly across backends:
 - A fragment shader's read-only **storage** textures continue the `t` register file in
   `space2` *after* the sampled textures (sampled first, then storage).
 - A fragment shader's **uniform** buffers live in `space3` (`register(b0, space3)`).
+- A custom stage's sampled textures are the source, then the emission field when the stage declares `// @retropp:emission`; its storage textures are the row-data store, then the retained image and its coverage when it declares `// @retropp:history`.
 
 ## The tile shaders
 
