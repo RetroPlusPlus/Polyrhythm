@@ -49,6 +49,7 @@
 #include "shaders/generated/sprite_below_frag.h"
 #include "shaders/generated/sprite_emission_frag.h"
 #include "shaders/generated/sprite_frag.h"
+#include "shaders/generated/sprite_history_vert.h"
 #include "shaders/generated/sprite_vert.h"
 #include "shaders/generated/tile_frag.h"
 #include "shaders/generated/tile_vert.h"
@@ -73,6 +74,22 @@ constexpr SDL_GPUTextureFormat kOutputCaptureFormat = SDL_GPU_TEXTUREFORMAT_R8G8
 // with fillIntensity > 1 brightens instead of only darkening); the blit to the 8-bit swapchain is the
 // single clamp back into displayable range.
 constexpr SDL_GPUTextureFormat kViewportColorFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+
+// A history slot's coverage mask (Renderer::HistorySlot): 1 where the stage wrote on the compose before the
+// tick, 0 elsewhere. One byte a pixel; the retained image beside it is kViewportColorFormat.
+constexpr SDL_GPUTextureFormat kHistoryCoverageFormat = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
+
+// The color targets of a `// @retropp:history` stage's pipeline: `destination` (the stage's own output under
+// its role's blend), then the retained value (kViewportColorFormat) and its coverage (kHistoryCoverageFormat),
+// neither blended — they hold exactly what the pass writes.
+void historyColorTargets(SDL_GPUColorTargetDescription (&targets)[3],
+                         const SDL_GPUColorTargetDescription& destination) {
+    targets[0]        = destination;
+    targets[1]        = SDL_GPUColorTargetDescription{};
+    targets[1].format = kViewportColorFormat;
+    targets[2]        = SDL_GPUColorTargetDescription{};
+    targets[2].format = kHistoryCoverageFormat;
+}
 
 // Decode an IEEE 754 binary16 (half) bit pattern to float. The float16 viewport texels are halves;
 // captureViewport decodes them before quantizing to 8-bit.
@@ -1102,6 +1119,76 @@ Renderer::Renderer(SDL_GPUDevice* device, SDL_Window* window, ViewportResolution
             t.store_op    = SDL_GPU_STOREOP_STORE;
             SDL_GPURenderPass* p = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
             SDL_EndGPURenderPass(p);
+            SDL_SubmitGPUCommandBuffer(cmd);
+        }
+    }
+
+    // What a history slot with nothing retained binds (zeroRetained_ / zeroCoverage_): a 1×1 transparent-black
+    // image and a 1×1 zero coverage, cleared once here. Storage-readable, since sampleHistory() Loads both, and
+    // color targets so a clear pass can write them.
+    {
+        SDL_GPUTextureCreateInfo zi{};
+        zi.type                 = SDL_GPU_TEXTURETYPE_2D;
+        zi.usage                = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+        zi.width                = 1;
+        zi.height               = 1;
+        zi.layer_count_or_depth = 1;
+        zi.num_levels           = 1;
+        zi.sample_count         = SDL_GPU_SAMPLECOUNT_1;
+        zi.format               = kViewportColorFormat;
+        zeroRetained_ = SDL_CreateGPUTexture(device_, &zi);
+        if (!zeroRetained_) fail("SDL_CreateGPUTexture (history stand-in) failed");
+        zi.format     = kHistoryCoverageFormat;
+        zeroCoverage_ = SDL_CreateGPUTexture(device_, &zi);
+        if (!zeroCoverage_) fail("SDL_CreateGPUTexture (history coverage stand-in) failed");
+        if (SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_)) {
+            SDL_GPUColorTargetInfo t[2]{};
+            t[0].texture     = zeroRetained_;
+            t[1].texture     = zeroCoverage_;
+            for (SDL_GPUColorTargetInfo& c : t) {
+                c.clear_color = SDL_FColor{0.0f, 0.0f, 0.0f, 0.0f};
+                c.load_op     = SDL_GPU_LOADOP_CLEAR;
+                c.store_op    = SDL_GPU_STOREOP_STORE;
+            }
+            SDL_GPURenderPass* p = SDL_BeginGPURenderPass(cmd, t, 2, nullptr);
+            SDL_EndGPURenderPass(p);
+            SDL_SubmitGPUCommandBuffer(cmd);
+        }
+    }
+
+    // What a sprite pass binds for a sprite-history half that does not exist yet (spriteHistoryIdleStore_,
+    // spriteHistoryIdleCoverage_, spriteHistoryIdleRects_): a 1×1 store and coverage of one sheet and a one-row
+    // rect table, cleared once here. Storage-readable for the sprite passes, color targets for the clear.
+    {
+        SDL_GPUTextureCreateInfo hi{};
+        hi.type                 = SDL_GPU_TEXTURETYPE_2D_ARRAY;
+        hi.usage                = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+        hi.width                = 1;
+        hi.height               = 1;
+        hi.layer_count_or_depth = 1;
+        hi.num_levels           = 1;
+        hi.sample_count         = SDL_GPU_SAMPLECOUNT_1;
+        hi.format               = kViewportColorFormat;
+        spriteHistoryIdleStore_ = SDL_CreateGPUTexture(device_, &hi);
+        if (!spriteHistoryIdleStore_) fail("SDL_CreateGPUTexture (sprite-history stand-in) failed");
+        hi.format                  = kHistoryCoverageFormat;
+        spriteHistoryIdleCoverage_ = SDL_CreateGPUTexture(device_, &hi);
+        if (!spriteHistoryIdleCoverage_) fail("SDL_CreateGPUTexture (sprite-history coverage stand-in) failed");
+        hi.type                 = SDL_GPU_TEXTURETYPE_2D;
+        hi.format               = SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
+        hi.width                = static_cast<Uint32>(kHistoryRectTexels);
+        spriteHistoryIdleRects_ = SDL_CreateGPUTexture(device_, &hi);
+        if (!spriteHistoryIdleRects_) fail("SDL_CreateGPUTexture (sprite-history rect stand-in) failed");
+        if (SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_)) {
+            for (SDL_GPUTexture* tex : {spriteHistoryIdleStore_, spriteHistoryIdleCoverage_, spriteHistoryIdleRects_}) {
+                SDL_GPUColorTargetInfo t{};
+                t.texture     = tex;
+                t.clear_color = SDL_FColor{0.0f, 0.0f, 0.0f, 0.0f};
+                t.load_op     = SDL_GPU_LOADOP_CLEAR;
+                t.store_op    = SDL_GPU_STOREOP_STORE;
+                SDL_GPURenderPass* p = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+                SDL_EndGPURenderPass(p);
+            }
             SDL_SubmitGPUCommandBuffer(cmd);
         }
     }
@@ -2505,6 +2592,11 @@ Renderer::~Renderer() {
         if (m.texture) SDL_ReleaseGPUTexture(device_, m.texture);
     releaseCustomStages();
     releaseBatchResources();
+    releaseHistories();
+    if (zeroCoverage_) SDL_ReleaseGPUTexture(device_, zeroCoverage_);
+    if (zeroRetained_) SDL_ReleaseGPUTexture(device_, zeroRetained_);
+    for (SDL_GPUTexture* t : {spriteHistoryIdleStore_, spriteHistoryIdleCoverage_, spriteHistoryIdleRects_})
+        if (t) SDL_ReleaseGPUTexture(device_, t);
     if (rowDataStore_) SDL_ReleaseGPUTexture(device_, rowDataStore_);
     if (paletteStore_) SDL_ReleaseGPUTexture(device_, paletteStore_);
     if (blitFractionalOutput_) SDL_ReleaseGPUGraphicsPipeline(device_, blitFractionalOutput_);
@@ -2654,6 +2746,72 @@ void Renderer::releaseCustomStages() {
     customEmissionConsumer_.clear();
     customEmission_.clear();
     customEmissionRect_.clear();
+    customHistoryConsumer_.clear();
+    for (SDL_GPUGraphicsPipeline* p : customHistoryRect_) {
+        if (p) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+    }
+    for (SDL_GPUGraphicsPipeline* p : customHistoryRectBelow_) {
+        if (p) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+    }
+    customHistoryRect_.clear();
+    customHistoryRectBelow_.clear();
+}
+
+void Renderer::releaseHistories() {
+    for (auto& [key, slot] : histories_) {
+        for (SDL_GPUTexture* t : {slot.retained, slot.retainedCoverage, slot.pending, slot.pendingCoverage})
+            if (t) SDL_ReleaseGPUTexture(device_, t);
+    }
+    histories_.clear();
+    for (SpriteHistoryHalf* half : {&spriteHistory_.retained, &spriteHistory_.pending}) {
+        for (SDL_GPUTexture* t : {half->store, half->coverage, half->rects})
+            if (t) SDL_ReleaseGPUTexture(device_, t);
+        *half = SpriteHistoryHalf{};
+    }
+}
+
+void Renderer::advanceHistories() {
+    for (auto it = histories_.begin(); it != histories_.end();) {
+        HistorySlot& slot = it->second;
+        if (!slot.written) {
+            for (SDL_GPUTexture* t : {slot.retained, slot.retainedCoverage, slot.pending, slot.pendingCoverage})
+                if (t) SDL_ReleaseGPUTexture(device_, t);
+            it = histories_.erase(it);
+            continue;
+        }
+        std::swap(slot.retained, slot.pending);
+        std::swap(slot.retainedCoverage, slot.pendingCoverage);
+        std::swap(slot.retainedSize, slot.pendingSize);
+        slot.written = false;
+        ++it;
+    }
+    // The sprite-history store swaps whole: what the last compose packed becomes what every sprite pass reads.
+    if (!spriteHistory_.pending.written) spriteHistory_.pending.rowOf.clear();
+    std::swap(spriteHistory_.retained, spriteHistory_.pending);
+    spriteHistory_.pending.written = false;
+}
+
+bool Renderer::frameCarriesHistoryStage(const FrameDrawState& frame) const {
+    const auto isHistory = [&](const ScreenSpaceEffect& e) {
+        if (e.kind != ScreenSpaceEffectKind::Custom) return false;
+        const auto id = static_cast<std::size_t>(e.customShader);
+        return id < customHistoryConsumer_.size() && customHistoryConsumer_[id] != 0;
+    };
+    const auto anyIn = [&](std::span<const ScreenSpaceEffect> effects) {
+        return std::any_of(effects.begin(), effects.end(), isHistory);
+    };
+    const auto anyInRegions = [&](std::span<const Region> regions) {
+        return std::any_of(regions.begin(), regions.end(), [&](const Region& r) { return anyIn(r.effects); });
+    };
+    if (anyIn(frame.postEffects) || anyInRegions(frame.regions)) return true;
+    for (const DrawLayer& layer : frame.layers) {
+        if (anyIn(layer.effects) || anyInRegions(layer.regions)) return true;
+        if (const auto* sprites = std::get_if<SpriteContent>(&layer.content)) {
+            for (const Sprite& s : sprites->sprites)
+                if (anyIn(s.effects) || anyInRegions(s.regions)) return true;
+        }
+    }
+    return false;
 }
 
 void Renderer::releaseBatchResources() {
@@ -2678,7 +2836,7 @@ PostProcessStageId Renderer::registerPostProcessStage(const ShaderVariants& frag
 }
 
 PostProcessStageId Renderer::registerCustomStagePipelines(const ShaderVariants& fragment,
-                                                          std::uint32_t numSourceSamplers) {
+                                                          std::uint32_t numSourceSamplers, bool historyConsumer) {
     // Build the pipeline pair from the game's fragment + the shared fullscreen-triangle vertex stage. The
     // resource contract is fixed (the engine injects it): `numSourceSamplers` sampled textures + samplers (1
     // for a stock stage — SourceTexture at t0/s0; 2 for an emission consumer — SourceTexture t0/s0 +
@@ -2687,10 +2845,13 @@ PostProcessStageId Renderer::registerCustomStagePipelines(const ShaderVariants& 
     // sampleSource() obeys + the effect's row-table location), slot 1 = the shader's OWN reflected params,
     // filled by its generated packer. Two pipelines, differing only in blend state — the no-blend replace
     // (frame-level / Below scope) and the premultiplied-over blend (Layer scope), exactly mirroring
-    // displace_ / displaceBlend_.
+    // displace_ / displaceBlend_. A history stage's pair reads two more storage textures (its site's retained
+    // image and coverage) and writes two more color targets (historyColorTargets); the blend is target 0's.
+    const std::uint32_t numStorageTextures = historyConsumer ? 3u : 1u;
     auto buildPipeline = [&](bool blend) -> SDL_GPUGraphicsPipeline* {
         SDL_GPUShader* vertex   = createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::postprocess_vert, 0);
-        SDL_GPUShader* fragShader = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment, numSourceSamplers, 1, 2);
+        SDL_GPUShader* fragShader = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, fragment, numSourceSamplers,
+                                                 numStorageTextures, 2);
 
         SDL_GPUColorTargetDescription colorTarget{};
         colorTarget.format = kViewportColorFormat;
@@ -2712,8 +2873,15 @@ PostProcessStageId Renderer::registerCustomStagePipelines(const ShaderVariants& 
         pipeline.rasterizer_state.cull_mode            = SDL_GPU_CULLMODE_NONE;
         pipeline.rasterizer_state.front_face           = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
         pipeline.multisample_state.sample_count        = SDL_GPU_SAMPLECOUNT_1;
-        pipeline.target_info.color_target_descriptions = &colorTarget;
-        pipeline.target_info.num_color_targets         = 1;
+        SDL_GPUColorTargetDescription historyTargets[3];
+        if (historyConsumer) {
+            historyColorTargets(historyTargets, colorTarget);
+            pipeline.target_info.color_target_descriptions = historyTargets;
+            pipeline.target_info.num_color_targets         = 3;
+        } else {
+            pipeline.target_info.color_target_descriptions = &colorTarget;
+            pipeline.target_info.num_color_targets         = 1;
+        }
         SDL_GPUGraphicsPipeline* built = SDL_CreateGPUGraphicsPipeline(device_, &pipeline);
 
         SDL_ReleaseGPUShader(device_, vertex);
@@ -2742,6 +2910,9 @@ PostProcessStageId Renderer::registerCustomStagePipelines(const ShaderVariants& 
     customEmissionConsumer_.push_back(0);   // set by the path overload iff the shader is `// @retropp:emission`
     customEmission_.push_back(nullptr);     // set by the path overload iff the shader has an emission() body
     customEmissionRect_.push_back(nullptr); // set by the path overload iff the shader has an emission() body
+    customHistoryConsumer_.push_back(historyConsumer ? 1 : 0);
+    customHistoryRect_.push_back(nullptr);       // set by the path overload iff the stage has history + sprite
+    customHistoryRectBelow_.push_back(nullptr);  //   variants (the Below-scope peer)
     return id;
 }
 
@@ -2763,15 +2934,17 @@ PostProcessStageId Renderer::registerPostProcessStage(LiteralPath shaderPath) {
     // cbuffer; null for a parameterless shader). The packer fills the uniform from the effect's inline fields.
     // An emission-declared stage (`// @retropp:emission`) builds its replace/blend pipelines at (2 samplers,
     // 1 storage, 2 uniforms) so the stage's final pass can read the source at slot 0 AND the blurred emission
-    // at slot 1; every other stage builds at the stock single-source-sampler layout.
+    // at slot 1; every other stage builds at the stock single-source-sampler layout. A history-declared stage
+    // (`// @retropp:history`) builds every fullscreen pipeline with its history bindings and targets.
     const bool emissionConsumer = detail::isEmissionConsumer(path);
-    const PostProcessStageId id = registerCustomStagePipelines(*fragment, emissionConsumer ? 2u : 1u);
+    const bool historyConsumer  = detail::isHistoryConsumer(path);
+    const PostProcessStageId id = registerCustomStagePipelines(*fragment, emissionConsumer ? 2u : 1u, historyConsumer);
     customPackers_[static_cast<std::size_t>(id)] = detail::findEffectPacker(path);
     // If the shader carries a `// @retropp:additive` declaration, the build compiled a BATCHED variant too;
     // build its instanced-additive pipeline so the renderer can route eligible same-shader regions through
     // ONE pass. Absent the declaration this is null and the stage stays on the per-region path.
     if (const ShaderVariants* batched = detail::findBatchedShaderVariants(path)) {
-        customBatched_[static_cast<std::size_t>(id)] = buildBatchedStagePipeline(*batched);
+        customBatched_[static_cast<std::size_t>(id)] = buildBatchedStagePipeline(*batched, historyConsumer);
     }
     // If the shader has a GATHER variant (every custom shader EXCEPT additive- / no-gather-declared ones),
     // build its replace + premultiplied-over gather pipeline pair so the renderer can collapse eligible
@@ -2780,20 +2953,27 @@ PostProcessStageId Renderer::registerPostProcessStage(LiteralPath shaderPath) {
     // pipeline XOR a gather pipeline XOR neither).
     if (const ShaderVariants* gather = detail::findGatherShaderVariants(path)) {
         const auto sid = static_cast<std::size_t>(id);
-        customGather_[sid]      = buildGatherStagePipeline(*gather, /*blend=*/false);
-        customGatherBlend_[sid] = buildGatherStagePipeline(*gather, /*blend=*/true);
+        customGather_[sid]      = buildGatherStagePipeline(*gather, /*blend=*/false, historyConsumer);
+        customGatherBlend_[sid] = buildGatherStagePipeline(*gather, /*blend=*/true, historyConsumer);
     }
     // If the shader has a SPRITE variant (every custom shader EXCEPT no-sprite- / int-uint-param ones), build
     // its sprite-inline pipeline so a sprite can carry this custom effect (Layer-scope, inline in the sprite
     // fragment). Absent the variant this stays null and the sprite skips the effect (a visible warning).
     if (const ShaderVariants* sprite = detail::findSpriteShaderVariants(path)) {
-        customSprite_[static_cast<std::size_t>(id)] = buildSpriteStagePipeline(*sprite);
+        customSprite_[static_cast<std::size_t>(id)] = buildSpriteStagePipeline(*sprite, historyConsumer);
     }
     // If the shader has a SPRITE-BELOW variant (same eligibility as the sprite variant), build its scene-facing
     // below-custom pipeline so a sprite can carry this custom effect at Below scope (distort / grade the scene
     // through the silhouette). Absent the variant this stays null and a Below-scope Custom effect is skipped.
     if (const ShaderVariants* below = detail::findSpriteBelowShaderVariants(path)) {
-        customSpriteBelow_[static_cast<std::size_t>(id)] = buildSpriteBelowStagePipeline(*below);
+        customSpriteBelow_[static_cast<std::size_t>(id)] = buildSpriteBelowStagePipeline(*below, historyConsumer);
+    }
+    // A history stage on a sprite writes what it retains there through its fill pipelines, one per scope.
+    if (const ShaderVariants* rect = detail::findHistoryRectShaderVariants(path)) {
+        customHistoryRect_[static_cast<std::size_t>(id)] = buildHistoryRectPipeline(*rect, /*below=*/false);
+    }
+    if (const ShaderVariants* rect = detail::findHistoryRectBelowShaderVariants(path)) {
+        customHistoryRectBelow_[static_cast<std::size_t>(id)] = buildHistoryRectPipeline(*rect, /*below=*/true);
     }
     // Emission consumer: record the dispatch flag (the pipelines above were already built at the 2-sampler
     // layout for it), and build its own EXTRACT pipeline if the shader defines an `emission()` body. Absent
@@ -2801,26 +2981,31 @@ PostProcessStageId Renderer::registerPostProcessStage(LiteralPath shaderPath) {
     if (emissionConsumer) {
         customEmissionConsumer_[static_cast<std::size_t>(id)] = 1;
         if (const ShaderVariants* extract = detail::findEmissionShaderVariants(path)) {
-            customEmission_[static_cast<std::size_t>(id)] = buildCustomEmissionExtractPipeline(*extract);
+            customEmission_[static_cast<std::size_t>(id)] =
+                buildCustomEmissionExtractPipeline(*extract, historyConsumer);
         }
         // The below WRITE pipeline: the same emission() body over the rect-instanced below extract, so a
         // Below-scope Custom lens's field is scene-authored. Non-null iff the frame-class extract is (both key
         // off the same emission() body). Absent it, a below Custom lens fills its field through the stock rect.
         if (const ShaderVariants* rect = detail::findEmissionRectShaderVariants(path)) {
-            customEmissionRect_[static_cast<std::size_t>(id)] = buildCustomEmissionRectPipeline(*rect);
+            customEmissionRect_[static_cast<std::size_t>(id)] =
+                buildCustomEmissionRectPipeline(*rect, historyConsumer);
         }
     }
     return id;
 }
 
-SDL_GPUGraphicsPipeline* Renderer::buildCustomEmissionExtractPipeline(const ShaderVariants& extractFragment) {
+SDL_GPUGraphicsPipeline* Renderer::buildCustomEmissionExtractPipeline(const ShaderVariants& extractFragment,
+                                                                       bool historyConsumer) {
     // The shared fullscreen-triangle vertex stage + the shader's `<ns>_emission` extract fragment at the
     // stock custom layout (1 sampler + 1 storage texture + 2 uniforms) — the extract reads the scene through
     // sampleSource() and its OWN params, exactly like a stock custom pass, and CANNOT read emission (that
     // would be circular). No blend: it writes the emission scratch outright, so it always replaces. Target
-    // format matches emission0_ (kViewportColorFormat, as emissionExtract_ uses).
+    // format matches emission0_ (kViewportColorFormat, as emissionExtract_ uses). A history stage's extract
+    // reads its site's retained image and coverage as two more storage textures.
     SDL_GPUShader* vertex     = createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::postprocess_vert, 0);
-    SDL_GPUShader* fragShader = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, extractFragment, 1, 1, 2);
+    SDL_GPUShader* fragShader = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, extractFragment, 1,
+                                             historyConsumer ? 3u : 1u, 2);
 
     SDL_GPUColorTargetDescription colorTarget{};
     colorTarget.format = kViewportColorFormat;
@@ -2843,15 +3028,18 @@ SDL_GPUGraphicsPipeline* Renderer::buildCustomEmissionExtractPipeline(const Shad
     return built;
 }
 
-SDL_GPUGraphicsPipeline* Renderer::buildCustomEmissionRectPipeline(const ShaderVariants& rectFragment) {
+SDL_GPUGraphicsPipeline* Renderer::buildCustomEmissionRectPipeline(const ShaderVariants& rectFragment,
+                                                                    bool historyConsumer) {
     // The rect-instanced below extract vertex stage (one storage buffer of GpuEmissionExtract records, no
     // uniform — the sprite-path idiom that dodges Metal's vertex storage+uniform [[buffer]] collision) + the
     // shader's `<ns>_emission_rect` fragment. Resource contract: 1 sampled scene + sampler, 1 storage texture
     // (the sprite-effect records, for the stage's own params), 1 uniform (the compose scale). No blend: each
-    // field owns its rect and the extract writes it outright. Target format matches emission0_.
+    // field owns its rect and the extract writes it outright. Target format matches emission0_. A history stage's
+    // reads the sprite-history store, its coverage and its rect table as three more storage textures.
     SDL_GPUShader* vertex =
         createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::emission_extract_rect_vert, 0, 0, 0, 1);
-    SDL_GPUShader* fragShader = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, rectFragment, 1, 1, 1);
+    SDL_GPUShader* fragShader =
+        createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, rectFragment, 1, historyConsumer ? 4u : 1u, 1);
 
     SDL_GPUColorTargetDescription colorTarget{};
     colorTarget.format = kViewportColorFormat;
@@ -2874,13 +3062,16 @@ SDL_GPUGraphicsPipeline* Renderer::buildCustomEmissionRectPipeline(const ShaderV
     return built;
 }
 
-SDL_GPUGraphicsPipeline* Renderer::buildBatchedStagePipeline(const ShaderVariants& batchedFragment) {
+SDL_GPUGraphicsPipeline* Renderer::buildBatchedStagePipeline(const ShaderVariants& batchedFragment,
+                                                              bool historyConsumer) {
     // The engine's region_batch vertex stage (instanced covering quads; one storage buffer, no uniform —
     // the sprite-path idiom that dodges Metal's vertex storage+uniform [[buffer]] collision) + the shader's
-    // BATCHED fragment variant (same 1 sampler + 1 storage texture + 2 uniforms as the normal variant).
+    // BATCHED fragment variant (same 1 sampler + 1 storage texture + 2 uniforms as the normal variant; a
+    // history stage's reads two more storage textures and writes two more targets, historyColorTargets).
     SDL_GPUShader* vertex = createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::region_batch_vert,
                                          /*samplers=*/0, /*storageTex=*/0, /*uniforms=*/0, /*storageBuf=*/1);
-    SDL_GPUShader* fragShader = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, batchedFragment, 1, 1, 2);
+    SDL_GPUShader* fragShader = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, batchedFragment, 1,
+                                             historyConsumer ? 3u : 1u, 2);
 
     // ADDITIVE color blend (ONE / ONE): each region's delta D accumulates onto the destination — the
     // composite IS the blend, so there is no gate pass. Alpha ZERO / ONE preserves the destination alpha
@@ -2903,8 +3094,15 @@ SDL_GPUGraphicsPipeline* Renderer::buildBatchedStagePipeline(const ShaderVariant
     pipeline.rasterizer_state.cull_mode            = SDL_GPU_CULLMODE_NONE;
     pipeline.rasterizer_state.front_face           = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
     pipeline.multisample_state.sample_count        = SDL_GPU_SAMPLECOUNT_1;
-    pipeline.target_info.color_target_descriptions = &colorTarget;
-    pipeline.target_info.num_color_targets         = 1;
+    SDL_GPUColorTargetDescription historyTargets[3];
+    if (historyConsumer) {
+        historyColorTargets(historyTargets, colorTarget);
+        pipeline.target_info.color_target_descriptions = historyTargets;
+        pipeline.target_info.num_color_targets         = 3;
+    } else {
+        pipeline.target_info.color_target_descriptions = &colorTarget;
+        pipeline.target_info.num_color_targets         = 1;
+    }
     SDL_GPUGraphicsPipeline* built = SDL_CreateGPUGraphicsPipeline(device_, &pipeline);
 
     SDL_ReleaseGPUShader(device_, vertex);
@@ -2913,7 +3111,8 @@ SDL_GPUGraphicsPipeline* Renderer::buildBatchedStagePipeline(const ShaderVariant
     return built;
 }
 
-SDL_GPUGraphicsPipeline* Renderer::buildGatherStagePipeline(const ShaderVariants& gatherFragment, bool blend) {
+SDL_GPUGraphicsPipeline* Renderer::buildGatherStagePipeline(const ShaderVariants& gatherFragment, bool blend,
+                                                             bool historyConsumer) {
     // The shared fullscreen-triangle vertex stage (no per-instance geometry — one triangle covers the frame)
     // + the shader's GATHER fragment variant. Resource contract: 1 sampled source + sampler, 1 storage
     // texture (the row-data store, bound for layout parity — a gather-eligible step carries no paramTable,
@@ -2921,10 +3120,13 @@ SDL_GPUGraphicsPipeline* Renderer::buildGatherStagePipeline(const ShaderVariants
     // (b0 = the engine cbuffer, b1 = RetroppGatherInfo — the freed params register carries the run's region
     // count). The replace pipeline (frame-level / Below / mid-chain) writes the gathered image; the blend
     // pipeline (premultiplied-over — ONE / ONE_MINUS_SRC_ALPHA) composites a Normal layer's last gather step
-    // onto target_, mirroring runRegionSelect(blend=true) and the customBlend_ state.
+    // onto target_, mirroring runRegionSelect(blend=true) and the customBlend_ state. A history stage's reads
+    // two more storage textures (the records move to t4), declares four uniform slots so Metal numbers the record
+    // buffer 4 as well, and writes two more targets (historyColorTargets).
     SDL_GPUShader* vertex     = createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::postprocess_vert, 0);
     SDL_GPUShader* fragShader = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, gatherFragment,
-                                             /*samplers=*/1, /*storageTex=*/1, /*uniforms=*/2, /*storageBuf=*/1);
+                                             /*samplers=*/1, /*storageTex=*/historyConsumer ? 3u : 1u,
+                                             /*uniforms=*/historyConsumer ? 4u : 2u, /*storageBuf=*/1);
 
     SDL_GPUColorTargetDescription colorTarget{};
     colorTarget.format = kViewportColorFormat;
@@ -2946,8 +3148,15 @@ SDL_GPUGraphicsPipeline* Renderer::buildGatherStagePipeline(const ShaderVariants
     pipeline.rasterizer_state.cull_mode            = SDL_GPU_CULLMODE_NONE;
     pipeline.rasterizer_state.front_face           = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
     pipeline.multisample_state.sample_count        = SDL_GPU_SAMPLECOUNT_1;
-    pipeline.target_info.color_target_descriptions = &colorTarget;
-    pipeline.target_info.num_color_targets         = 1;
+    SDL_GPUColorTargetDescription historyTargets[3];
+    if (historyConsumer) {
+        historyColorTargets(historyTargets, colorTarget);
+        pipeline.target_info.color_target_descriptions = historyTargets;
+        pipeline.target_info.num_color_targets         = 3;
+    } else {
+        pipeline.target_info.color_target_descriptions = &colorTarget;
+        pipeline.target_info.num_color_targets         = 1;
+    }
     SDL_GPUGraphicsPipeline* built = SDL_CreateGPUGraphicsPipeline(device_, &pipeline);
 
     SDL_ReleaseGPUShader(device_, vertex);
@@ -2956,15 +3165,18 @@ SDL_GPUGraphicsPipeline* Renderer::buildGatherStagePipeline(const ShaderVariants
     return built;
 }
 
-SDL_GPUGraphicsPipeline* Renderer::buildSpriteStagePipeline(const ShaderVariants& spriteFragment) {
+SDL_GPUGraphicsPipeline* Renderer::buildSpriteStagePipeline(const ShaderVariants& spriteFragment,
+                                                             bool historyConsumer) {
     // The engine's sprite VERTEX stage (one storage buffer of GpuSprite records, no uniform) + the shader's
     // SPRITE fragment variant — the sprite fragment with this shader's body injected at its Custom step. The
     // resource contract and alpha blend match the stock sprite pipeline exactly (1 sampler + 5 storage
     // textures + 1 uniform), so a run draws through this pipeline identically to the stock one. The emission
     // atlas, its sampler and its rect table are part of that contract whether or not a given custom body sits
-    // beside a region Bloom — one layout, every variant.
+    // beside a region Bloom — one layout, every variant. A history stage's reads the sprite-history store, its
+    // coverage and its rect table as three more storage textures.
     SDL_GPUShader* vertex   = createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::sprite_vert, 0, 0, 0, 1);
-    SDL_GPUShader* fragment = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, spriteFragment, 1, 5, 1);
+    SDL_GPUShader* fragment =
+        createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, spriteFragment, 1, historyConsumer ? 8u : 5u, 1);
 
     SDL_GPUColorTargetDescription colorTarget{};
     colorTarget.format                            = kViewportColorFormat;
@@ -2994,16 +3206,19 @@ SDL_GPUGraphicsPipeline* Renderer::buildSpriteStagePipeline(const ShaderVariants
     return built;
 }
 
-SDL_GPUGraphicsPipeline* Renderer::buildSpriteBelowStagePipeline(const ShaderVariants& belowFragment) {
+SDL_GPUGraphicsPipeline* Renderer::buildSpriteBelowStagePipeline(const ShaderVariants& belowFragment,
+                                                                  bool historyConsumer) {
     // The engine's sprite VERTEX stage (one storage buffer of GpuSprite records, no uniform) + the shader's
     // SPRITE_BELOW fragment variant — the below sprite fragment (scene sampler + emission atlas + coverage
     // stores + effect records + the rect table) with this shader's body injected at its Below-custom hook
     // (sampleSource reads the scene). The resource contract (2 samplers + 5 storage textures + 1 uniform) and
     // blend (premultiplied-into-a-transparent-scratch) match the stock spriteBelow_ pipeline exactly, so a
     // below run draws through this pipeline identically to the built-in one. Both emission bindings are part
-    // of that contract whether or not a given custom body glows — one layout, every variant.
+    // of that contract whether or not a given custom body glows — one layout, every variant. A history stage's
+    // reads the sprite-history store, its coverage and its rect table as three more storage textures.
     SDL_GPUShader* vertex   = createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::sprite_vert, 0, 0, 0, 1);
-    SDL_GPUShader* fragment = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, belowFragment, 2, 5, 1);
+    SDL_GPUShader* fragment =
+        createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, belowFragment, 2, historyConsumer ? 8u : 5u, 1);
 
     SDL_GPUColorTargetDescription colorTarget{};
     colorTarget.format                            = kViewportColorFormat;
@@ -3030,6 +3245,39 @@ SDL_GPUGraphicsPipeline* Renderer::buildSpriteBelowStagePipeline(const ShaderVar
     SDL_ReleaseGPUShader(device_, vertex);
     SDL_ReleaseGPUShader(device_, fragment);
     if (!built) fail("SDL_CreateGPUGraphicsPipeline (sprite below-custom) failed");
+    return built;
+}
+
+SDL_GPUGraphicsPipeline* Renderer::buildHistoryRectPipeline(const ShaderVariants& rectFragment, bool below) {
+    // The sprite_history vertex stage (one storage buffer of GpuSprite records re-expressed for the store, no
+    // uniform) + the stage's fill fragment, at the bindings of the sprite pass it mirrors: the sprite fragment's
+    // (one sampler) at Layer scope, the lens fragment's (two samplers) at Below scope, each with the retained
+    // store's three storage textures after its own five. Two targets, neither blended: the store slice and its
+    // coverage slice hold exactly what the pass writes.
+    SDL_GPUShader* vertex =
+        createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::sprite_history_vert, 0, 0, 0, 1);
+    SDL_GPUShader* fragment =
+        createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, rectFragment, below ? 2u : 1u, 8, 1);
+
+    SDL_GPUColorTargetDescription targets[2]{};
+    targets[0].format = kViewportColorFormat;
+    targets[1].format = kHistoryCoverageFormat;
+
+    SDL_GPUGraphicsPipelineCreateInfo pipeline{};
+    pipeline.vertex_shader                         = vertex;
+    pipeline.fragment_shader                       = fragment;
+    pipeline.primitive_type                        = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pipeline.rasterizer_state.fill_mode            = SDL_GPU_FILLMODE_FILL;
+    pipeline.rasterizer_state.cull_mode            = SDL_GPU_CULLMODE_NONE;
+    pipeline.rasterizer_state.front_face           = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    pipeline.multisample_state.sample_count        = SDL_GPU_SAMPLECOUNT_1;
+    pipeline.target_info.color_target_descriptions = targets;
+    pipeline.target_info.num_color_targets         = 2;
+    SDL_GPUGraphicsPipeline* built = SDL_CreateGPUGraphicsPipeline(device_, &pipeline);
+
+    SDL_ReleaseGPUShader(device_, vertex);
+    SDL_ReleaseGPUShader(device_, fragment);
+    if (!built) fail("SDL_CreateGPUGraphicsPipeline (sprite history fill) failed");
     return built;
 }
 
@@ -3834,7 +4082,7 @@ void Renderer::rebuildPaletteStore() {
 
 SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const FrameDrawState& frame,
                                           FrameScratch& scratch,
-                                          const FrameTiming& timing, bool interpolate) {
+                                          const FrameTiming& timing, bool interpolate, bool capture) {
     ++renderStats_.composePasses;  // this compose (renderFrame + captureViewport both land here)
     // Validate + order the layers (throws or warns per the collision policy).
     const std::vector<std::size_t> order = layerDrawOrder(frame.layers, collisionPolicy_);
@@ -3842,6 +4090,26 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // every layer, so a sprite key must be present and unique frame-wide (a duplicate would reconcile two
     // sprites to one slot).
     validateSpriteKeys(frame.layers, collisionPolicy_);
+
+    // A frame in which the run loop committed a tick advances every custom-stage history before any site runs:
+    // what the last compose wrote becomes what this one reads. A capture passes FrameTiming{} and never advances.
+    if (timing.tickAdvanced && !capture) advanceHistories();
+
+    // The site a custom stage runs at, for its history (HistorySlot): the frame, or the layer keyed `layer`.
+    // `keeps` is false for a layer whose key is degenerate — empty, or shared by two layers of this frame (only
+    // reachable under WarnAndResolve) — and such a layer's passes write per-frame textures and retain nothing.
+    struct HistorySite {
+        bool             frame = true;
+        std::string_view layer;
+        bool             keeps = true;
+    };
+    const HistorySite frameSite{};
+    std::unordered_map<std::string_view, int> layerKeyUses;
+    for (const DrawLayer& l : frame.layers) ++layerKeyUses[std::string_view(l.key)];
+    const auto layerSite = [&](const DrawLayer& l) {
+        const std::string_view key = l.key;
+        return HistorySite{.frame = false, .layer = key, .keeps = !key.empty() && layerKeyUses[key] == 1};
+    };
 
     // Crisp evaluation: on the Viewport grid the analytic paths (transformed tiles, effect regions, the
     // sampling effects) snap their spatial math to the viewport grid so the upscaled image is pixel-identical
@@ -3985,6 +4253,18 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     auto spriteArtRectsFor = [&](std::size_t idx) -> SDL_GPUTexture* {
         if (spriteArtHasField[idx] && emissionRects_) return emissionRects_;
         return ensureIdleEmissionAtlas() ? emissionRectsIdle_ : nullptr;
+    };
+    // What a history stage's sprite passes read for sampleHistory(): the retained half of the sprite-history store
+    // — its store, coverage and rect table — or the stand-ins where that half has none.
+    auto spriteHistoryReads = [&](SDL_GPUTexture* (&out)[3]) {
+        const SpriteHistoryHalf& h = spriteHistory_.retained;
+        out[0] = h.store ? h.store : spriteHistoryIdleStore_;
+        out[1] = h.coverage ? h.coverage : spriteHistoryIdleCoverage_;
+        out[2] = h.rects ? h.rects : spriteHistoryIdleRects_;
+    };
+    const auto spriteStageKeepsHistory = [&](int pipelineKey) {
+        const std::size_t cid = static_cast<std::size_t>(pipelineKey - 1);
+        return pipelineKey > 0 && cid < customHistoryConsumer_.size() && customHistoryConsumer_[cid] != 0;
     };
     // Every sprite's flattened effect run, accumulated frame-wide into one storage buffer (spriteFxBuf_).
     // Each GpuSprite carries its absolute fxOffset/fxCount into this, so the single buffer bound on every
@@ -4219,89 +4499,213 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         return uploadRunBytes(slot, data, static_cast<std::size_t>(count) * sizeof(GpuSprite));
     };
 
-    // Resolve a sprite's inline Custom effects: pack each chosen-shader Custom chain step's params into its
-    // record, neutralize every other Custom step (a different shader, an unroutable one, or an over-budget
-    // cbuffer) to a no-op with a visible warning, and return the sprite's pipeline key — handle+1 for the
-    // first routable custom shader, 0 for none. `fx` is buildSpriteFxRecords(s); its leading records are the
-    // chain steps in `s.effects` order, so the walk pairs each non-None chain effect with its record.
-    auto resolveSpriteInlineCustom = [&](const Sprite& s, std::vector<SpriteFxRecord>& fx) -> int {
-        std::optional<PostProcessStageId> chosen;   // the first routable custom — the sprite's one pipeline
-        for (const ScreenSpaceEffect& e : s.effects) {
-            if (e.kind != ScreenSpaceEffectKind::Custom) continue;
-            const std::size_t hid = static_cast<std::size_t>(e.customShader);
-            if (hid < customSprite_.size() && customSprite_[hid]) { chosen = e.customShader; break; }
+    // A region effect a sprite path packs: realized, at the path's scope, and not a displacing kind or a Glow
+    // (those run whole-silhouette only — buildSpriteFxRecords / buildSpriteBelowRecords skip them). The walks
+    // below pair each packed region effect with its record by this test.
+    auto regionStepPacks = [](const ScreenSpaceEffect& e, bool below) {
+        return e.kind != ScreenSpaceEffectKind::None && effectIsBelowScope(e) == below &&
+               e.kind != ScreenSpaceEffectKind::RowDisplacement && e.kind != ScreenSpaceEffectKind::Ripple &&
+               e.kind != ScreenSpaceEffectKind::Swirl && e.kind != ScreenSpaceEffectKind::Glow;
+    };
+
+    // A Custom step a sprite runs: its record's index in the sprite's slice, and the effect it came from.
+    struct KeptCustom {
+        std::size_t              record = 0;
+        const ScreenSpaceEffect* effect = nullptr;
+    };
+
+    // Write a Custom step's packed cbuffer into `into` — the step's own record for a chain step, the carrier
+    // after it for a region step. False, with a warning, when the cbuffer exceeds the inline budget.
+    auto writeSpriteCustomParams = [&](const Sprite& s, const ScreenSpaceEffect& e, SpriteFxRecord& into) {
+        const std::size_t hid = static_cast<std::size_t>(e.customShader);
+        std::byte buf[kSpriteFxCustomParamBytes];
+        const std::uint32_t n = customPackers_[hid] ? customPackers_[hid](e, buf) : 0u;
+        if (n > kSpriteFxCustomParamBytes) {
+            SDL_Log("retropp: sprite '%s' custom effect cbuffer (%u bytes) exceeds the sprite inline budget (%zu "
+                    "bytes) — the effect is skipped",
+                    std::string(s.key).c_str(), n, kSpriteFxCustomParamBytes);
+            return false;
         }
-        std::size_t chainIdx = 0;   // fx's leading records are the non-None chain effects, in order
+        writeSpriteFxCustomParams(into, std::span<const std::byte>(buf, n));
+        return true;
+    };
+
+    // A Custom step the sprite cannot run becomes a chain None record, which every loop passes over (a region
+    // record of kind None would still grade its params over the pixel).
+    auto neutralizeSpriteStep = [](SpriteFxRecord& r) {
+        r.kind  = static_cast<std::uint32_t>(ScreenSpaceEffectKind::None);
+        r.flags = 0u;
+    };
+
+    // Resolve a sprite's inline Custom effects: the sprite draws through ONE custom shader, the first routable one
+    // in its chain, then in its regions. Each of that shader's steps gets its params (a chain step in its own
+    // record, a region step in the carrier after its region record) and is listed in `kept`; every other Custom
+    // step (a different shader, an unroutable one, or an over-budget cbuffer) is neutralized with a visible
+    // warning. Returns the sprite's pipeline key — handle+1 for the shader, 0 for none. `fx` is
+    // buildSpriteFxRecords(s): the chain steps in `s.effects` order, then each region's steps, so the walk pairs
+    // each packed effect with its record.
+    auto resolveSpriteInlineCustom = [&](const Sprite& s, std::vector<SpriteFxRecord>& fx,
+                                         std::vector<KeptCustom>& kept) -> int {
+        const auto routable = [&](const ScreenSpaceEffect& e) {
+            const std::size_t hid = static_cast<std::size_t>(e.customShader);
+            return hid < customSprite_.size() && customSprite_[hid] != nullptr;
+        };
+        std::optional<PostProcessStageId> chosen;   // the first routable custom — the sprite's one pipeline
+        for (const ScreenSpaceEffect& e : s.effects)
+            if (!chosen && e.kind == ScreenSpaceEffectKind::Custom && !effectIsBelowScope(e) && routable(e))
+                chosen = e.customShader;
+        for (const Region& rg : s.regions) {
+            if (!spriteRegionShapeSupported(rg.shape)) continue;
+            for (const ScreenSpaceEffect& e : rg.effects)
+                if (!chosen && e.kind == ScreenSpaceEffectKind::Custom && !effectIsBelowScope(e) && routable(e))
+                    chosen = e.customShader;
+        }
+        const auto keep = [&](const ScreenSpaceEffect& e, SpriteFxRecord& into) {
+            if (chosen && e.customShader == *chosen) return writeSpriteCustomParams(s, e, into);
+            SDL_Log("retropp: sprite '%s' carries a Custom effect it can't run inline (a second distinct custom "
+                    "shader, or one with no sprite variant) — the effect is skipped",
+                    std::string(s.key).c_str());
+            return false;
+        };
+        std::size_t i = 0;   // fx's leading records are the non-None Layer-scope chain effects, in order
         for (const ScreenSpaceEffect& e : s.effects) {
-            if (e.kind == ScreenSpaceEffectKind::None) continue;
-            if (chainIdx >= fx.size()) break;
+            if (e.kind == ScreenSpaceEffectKind::None || effectIsBelowScope(e)) continue;
+            if (i >= fx.size()) break;
             if (e.kind == ScreenSpaceEffectKind::Custom) {
-                bool kept = false;
-                if (chosen && e.customShader == *chosen) {
-                    const std::size_t hid = static_cast<std::size_t>(e.customShader);
-                    std::byte buf[kSpriteFxCustomParamBytes];
-                    const std::uint32_t n = customPackers_[hid] ? customPackers_[hid](e, buf) : 0u;
-                    if (n <= kSpriteFxCustomParamBytes) {
-                        writeSpriteFxCustomParams(fx[chainIdx], std::span<const std::byte>(buf, n));
-                        kept = true;
-                    } else {
-                        SDL_Log("retropp: sprite '%s' custom effect cbuffer (%u bytes) exceeds the sprite "
-                                "inline budget (%zu bytes) — the effect is skipped",
-                                std::string(s.key).c_str(), n, kSpriteFxCustomParamBytes);
-                    }
-                } else {
-                    SDL_Log("retropp: sprite '%s' carries a Custom effect it can't run inline (a second distinct "
-                            "custom shader, or one with no sprite variant) — the effect is skipped",
-                            std::string(s.key).c_str());
-                }
-                if (!kept) fx[chainIdx].kind = static_cast<std::uint32_t>(ScreenSpaceEffectKind::None);
+                if (keep(e, fx[i])) kept.push_back(KeptCustom{.record = i, .effect = &e});
+                else neutralizeSpriteStep(fx[i]);
             }
-            ++chainIdx;
+            ++i;
+        }
+        for (const Region& rg : s.regions) {
+            if (!spriteRegionShapeSupported(rg.shape)) continue;
+            for (const ScreenSpaceEffect& e : rg.effects) {
+                if (!regionStepPacks(e, /*below=*/false)) continue;
+                if (e.kind != ScreenSpaceEffectKind::Custom) { ++i; continue; }
+                if (i + 1 >= fx.size()) break;
+                if (keep(e, fx[i + 1])) kept.push_back(KeptCustom{.record = i, .effect = &e});
+                else neutralizeSpriteStep(fx[i]);
+                i += 2;   // the region record and its carrier
+            }
         }
         return chosen ? static_cast<int>(static_cast<std::size_t>(*chosen)) + 1 : 0;
     };
 
-    // Resolve a Below-scope sprite's records + pipeline key. A Below-scope Custom effect routes through a
-    // scene-read variant (customSpriteBelow_[handle]) if the handle has one: the sprite's below record is that
-    // one custom step (its params packed into the idle lanes), and the returned key is handle+1. The custom
-    // body produces the whole graded scene, so any co-resident built-in Below steps are ignored (a visible
-    // warning). With no routable Custom, the built-in path (key 0) packs the built-in Below kinds (the
-    // whole-silhouette chain plus any region records). static kNoShape: a whole-silhouette custom step carries no shape.
-    auto resolveSpriteBelowCustom = [&](const Sprite& s) -> std::pair<std::vector<SpriteFxRecord>, int> {
+    // Resolve a lens's Below-scope records and pipeline key. A Below-scope Custom step routes through a
+    // scene-read variant (customSpriteBelow_[handle]): the lens draws through ONE custom shader, the first
+    // routable one in its chain, then in its regions, and each of that shader's steps runs in the effect loop in
+    // list order with the built-in steps — a chain step packed in place with its params, a region step as its
+    // region record and the carrier after it. Every other Custom step is skipped with a visible warning. The
+    // key is handle+1 for the shader, 0 for the built-in pipeline; `kept` lists the shader's steps.
+    struct BelowResolution {
+        std::vector<SpriteFxRecord> records;
+        int                         key = 0;
+        std::vector<KeptCustom>     kept;
+    };
+    auto resolveSpriteBelowCustom = [&](const Sprite& s) -> BelowResolution {
         static const ShapePoints kNoShape{};
-        if (const std::optional<PostProcessStageId> cs = spriteBelowInlineCustomShader(s)) {
-            const std::size_t hid = static_cast<std::size_t>(*cs);
-            if (hid < customSpriteBelow_.size() && customSpriteBelow_[hid]) {
-                const ScreenSpaceEffect* custom = nullptr;
-                for (const ScreenSpaceEffect& e : s.effects)
-                    if (e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e) && e.customShader == *cs) {
-                        custom = &e;
-                        break;
-                    }
-                if (custom) {
-                    std::byte buf[kSpriteFxCustomParamBytes];
-                    const std::uint32_t n = customPackers_[hid] ? customPackers_[hid](*custom, buf) : 0u;
-                    if (n <= kSpriteFxCustomParamBytes) {
-                        SpriteFxRecord rec =
-                            packSpriteFxRecord(*custom, /*isRegion=*/false, kNoShape, 1.0f, BlendMode::Normal);
-                        writeSpriteFxCustomParams(rec, std::span<const std::byte>(buf, n));
-                        if (!buildSpriteBelowRecords(s).empty())
-                            SDL_Log("retropp: sprite '%s' Below-scope lens runs a custom shader (it produces the "
-                                    "whole scene) — its co-resident built-in Below effects are ignored",
-                                    std::string(s.key).c_str());
-                        return {std::vector<SpriteFxRecord>{rec}, static_cast<int>(hid) + 1};
-                    }
-                    SDL_Log("retropp: sprite '%s' Below-scope custom effect cbuffer (%u bytes) exceeds the sprite "
-                            "inline budget (%zu bytes) — the effect is skipped",
-                            std::string(s.key).c_str(), n, kSpriteFxCustomParamBytes);
+        const auto routable = [&](const ScreenSpaceEffect& e) {
+            const std::size_t hid = static_cast<std::size_t>(e.customShader);
+            return hid < customSpriteBelow_.size() && customSpriteBelow_[hid] != nullptr;
+        };
+        std::optional<PostProcessStageId> chosen;
+        for (const ScreenSpaceEffect& e : s.effects)
+            if (!chosen && e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e) && routable(e))
+                chosen = e.customShader;
+        for (const Region& rg : s.regions) {
+            if (!spriteRegionShapeSupported(rg.shape)) continue;
+            for (const ScreenSpaceEffect& e : rg.effects)
+                if (!chosen && e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e) && routable(e))
+                    chosen = e.customShader;
+        }
+        const auto keep = [&](const ScreenSpaceEffect& e, SpriteFxRecord& into) {
+            if (chosen && e.customShader == *chosen) return writeSpriteCustomParams(s, e, into);
+            SDL_Log("retropp: sprite '%s' carries a Below-scope Custom effect it can't run (a second distinct "
+                    "custom shader, or one with no scene-read variant: // @retropp:no-sprite or an int / uint "
+                    "param) — the effect is skipped",
+                    std::string(s.key).c_str());
+            return false;
+        };
+        BelowResolution out;
+        // The chain, in list order: the built-in kinds buildSpriteBelowRecords packs, and the Custom steps.
+        std::size_t builtInChain = 0;
+        for (const ScreenSpaceEffect& e : s.effects) {
+            if (e.kind == ScreenSpaceEffectKind::None || !effectIsBelowScope(e)) continue;
+            if (e.kind == ScreenSpaceEffectKind::Custom) {
+                SpriteFxRecord rec = packSpriteFxRecord(e, /*isRegion=*/false, kNoShape, 1.0f, BlendMode::Normal);
+                if (keep(e, rec)) {
+                    out.kept.push_back(KeptCustom{.record = out.records.size(), .effect = &e});
+                    out.records.push_back(rec);
                 }
-            } else {
-                SDL_Log("retropp: sprite '%s' carries a Below-scope Custom effect with no scene-read variant "
-                        "(the shader is // @retropp:no-sprite or carries an int / uint param) — the effect is skipped",
-                        std::string(s.key).c_str());
+                continue;
+            }
+            if (!belowSpriteKindSupported(e.kind)) continue;
+            out.records.push_back(packSpriteFxRecord(e, /*isRegion=*/false, kNoShape, 1.0f, BlendMode::Normal));
+            ++builtInChain;
+        }
+        // The regions: buildSpriteBelowRecords' records past its built-in chain steps.
+        std::vector<SpriteFxRecord> all = buildSpriteBelowRecords(s);
+        const std::size_t           base = out.records.size();
+        out.records.insert(out.records.end(), all.begin() + static_cast<std::ptrdiff_t>(builtInChain), all.end());
+        std::size_t i = base;
+        for (const Region& rg : s.regions) {
+            if (!spriteRegionShapeSupported(rg.shape)) continue;
+            for (const ScreenSpaceEffect& e : rg.effects) {
+                if (!regionStepPacks(e, /*below=*/true)) continue;
+                if (e.kind != ScreenSpaceEffectKind::Custom) { ++i; continue; }
+                if (i + 1 >= out.records.size()) break;
+                if (keep(e, out.records[i + 1])) out.kept.push_back(KeptCustom{.record = i, .effect = &e});
+                else neutralizeSpriteStep(out.records[i]);
+                i += 2;   // the region record and its carrier
             }
         }
-        return {buildSpriteBelowRecords(s), 0};
+        out.key = chosen ? static_cast<int>(static_cast<std::size_t>(*chosen)) + 1 : 0;
+        return out;
+    };
+
+    // A history stage on a sprite asks the sprite-history store for a rect: one ask per step of the stage the
+    // sprite runs, at either scope, each naming the step's record (where its retained row seats) and carrying the
+    // sprite's record with the step's index in its flags word, as an emission raster's copy does (the fill pass
+    // draws it). Steps of one stage at one scope on one sprite share a key and so a rect. A sprite whose key is
+    // empty or shared frame-wide retains nothing: it asks for no rect, and its steps read the source.
+    struct SpriteHistoryAsk {
+        SpriteHistoryKey key;
+        std::size_t      layer      = 0;
+        std::size_t      storeIndex = 0;
+        GpuSprite        instance{};
+        PixelBox         footprint{};
+        Transform        map{};
+    };
+    std::vector<SpriteHistoryAsk> historyAsks;
+    std::unordered_map<std::string_view, int> spriteKeyUses;
+    for (const DrawLayer& l : frame.layers)
+        if (const auto* sprites = std::get_if<SpriteContent>(&l.content))
+            for (const Sprite& sp : sprites->sprites) ++spriteKeyUses[std::string_view(sp.key)];
+    const auto spriteRetains = [&](const Sprite& sp) {
+        const std::string_view key = sp.key;
+        return !key.empty() && spriteKeyUses[key] == 1;
+    };
+    const auto askSpriteHistory = [&](const Sprite& sp, std::size_t layerIdx, int pipelineKey, bool below,
+                                      const std::vector<KeptCustom>& kept, std::size_t sliceBase,
+                                      const GpuSprite& record, const Transform& map) {
+        if (!spriteStageKeepsHistory(pipelineKey) || !spriteRetains(sp)) return;
+        const std::size_t cid = static_cast<std::size_t>(pipelineKey - 1);
+        const PixelBox footprint = spriteFootprint(record, viewport_.width, viewport_.height);
+        for (const KeptCustom& k : kept) {
+            GpuSprite instance = record;
+            instance.flags |= (static_cast<std::uint32_t>(k.record) & kSpriteEmissionIndexMask)
+                              << kSpriteEmissionIndexShift;
+            instance.row0[3] = 1.0f;
+            historyAsks.push_back(SpriteHistoryAsk{
+                .key        = SpriteHistoryKey{.sprite = std::string(std::string_view(sp.key)),
+                                               .stage  = static_cast<std::uint32_t>(cid),
+                                               .below  = below},
+                .layer      = layerIdx,
+                .storeIndex = sliceBase + k.record,
+                .instance   = instance,
+                .footprint  = footprint,
+                .map        = map});
+        }
     };
 
     // Build + upload each SPRITES layer's GpuSprite storage buffer (each sprite carries its own atlas +
@@ -4382,7 +4786,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             // effects warns (its art doesn't draw, so those are ignored — use a separate sprite for visible art).
             if (spriteHasBelowEffects(s)) {
                 // No-silent-skip for the below-region cases buildSpriteBelowRecords drops: a curve boundary
-                // (unsupported), and a displacing / Custom kind inside a region (each runs whole-silhouette).
+                // (unsupported), and a displacing or Glow kind inside a region (each runs whole-silhouette).
                 for (const Region& rg : s.regions) {
                     bool anyBelow = false;
                     for (const ScreenSpaceEffect& re : rg.effects)
@@ -4394,20 +4798,21 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                                 std::string(s.key).c_str(), std::string(rg.key).c_str());
                     for (const ScreenSpaceEffect& re : rg.effects)
                         if (effectIsBelowScope(re) &&
-                            (re.kind == ScreenSpaceEffectKind::Custom ||
-                             re.kind == ScreenSpaceEffectKind::RowDisplacement ||
+                            (re.kind == ScreenSpaceEffectKind::RowDisplacement ||
                              re.kind == ScreenSpaceEffectKind::Ripple ||
                              re.kind == ScreenSpaceEffectKind::Swirl ||
                              re.kind == ScreenSpaceEffectKind::Glow))
-                            SDL_Log("retropp: sprite '%s' Below region '%s' carries a displacing, custom, or "
-                                    "glow effect; those run whole-silhouette, not confined to a region — skipped",
+                            SDL_Log("retropp: sprite '%s' Below region '%s' carries a displacing or glow "
+                                    "effect; those run whole-silhouette, not confined to a region — skipped",
                                     std::string(s.key).c_str(), std::string(rg.key).c_str());
                 }
                 if (spriteHasLayerEffects(s))
                     SDL_Log("retropp: sprite '%s' is a Below-scope lens (its art is the coverage mask, not "
                             "drawn); its Layer-scope effects are ignored — use a separate sprite for art",
                             std::string(s.key).c_str());
-                auto [bfx, belowKey] = resolveSpriteBelowCustom(s);
+                BelowResolution below = resolveSpriteBelowCustom(s);
+                std::vector<SpriteFxRecord>& bfx      = below.records;
+                const int                    belowKey = below.key;
                 if (!bfx.empty()) {
                     // A Bloom / Glow lens reads a halo the renderer extracts from the scene, and it reads it
                     // inside its own silhouette — so the field it needs is this lens's drawn footprint.
@@ -4419,35 +4824,30 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                         collectSpriteBelowEmissionDemands(bfx, fxStore.size(), footprint);
                     pending.belowDemands.insert(pending.belowDemands.end(), askedBelow.begin(),
                                                 askedBelow.end());
-                    // An emission-declared Below-scope Custom lens (routed through its scene-read variant,
-                    // belowKey = handle + 1) contributes its own demand — always engaged (the declaration IS the
-                    // demand). The record's own param lanes ARE its cbuffer, so the demand carries the reach and
-                    // threshold from the EFFECT, and the seat writes the field row into the record's gate lanes.
+                    // Each step of an emission-declared Below-scope Custom shader (routed through its scene-read
+                    // variant, belowKey = handle + 1), in the chain or in a region, contributes its own demand —
+                    // always engaged (the declaration IS the demand). The cbuffer is not readable as a reach, so
+                    // the demand carries the reach and threshold from the EFFECT, and the seat writes the field
+                    // row into the step's record (a chain step's gate lanes, a region step's param lanes).
                     if (belowKey > 0) {
                         const std::size_t cid = static_cast<std::size_t>(belowKey - 1);
                         if (cid < customEmissionConsumer_.size() && customEmissionConsumer_[cid]) {
-                            const ScreenSpaceEffect* ce = nullptr;
-                            for (const ScreenSpaceEffect& e : s.effects)
-                                if (e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e) &&
-                                    static_cast<std::size_t>(e.customShader) == cid) {
-                                    ce = &e;
-                                    break;
-                                }
-                            if (ce) {
-                                const bool hasBody =
-                                    cid < customEmissionRect_.size() && customEmissionRect_[cid] != nullptr;
+                            const bool hasBody =
+                                cid < customEmissionRect_.size() && customEmissionRect_[cid] != nullptr;
+                            for (const KeptCustom& k : below.kept)
                                 if (const std::optional<SpriteBelowEmissionDemand> d =
                                         collectSpriteBelowCustomEmissionDemand(
-                                            *ce, static_cast<std::uint32_t>(cid), hasBody, fxStore.size(),
-                                            footprint))
+                                            *k.effect, static_cast<std::uint32_t>(cid), hasBody,
+                                            fxStore.size() + k.record, footprint))
                                     pending.belowDemands.push_back(*d);
-                            }
                         }
                     }
                     GpuSprite bs = gs;
                     bs.fxOffset  = static_cast<std::uint32_t>(fxStore.size());
                     bs.fxCount   = static_cast<std::uint32_t>(bfx.size());
                     fxStore.insert(fxStore.end(), bfx.begin(), bfx.end());
+                    askSpriteHistory(s, idx, belowKey, /*below=*/true, below.kept, bs.fxOffset, bs,
+                                     spriteHistoryScreenMap(viewport_.width, viewport_.height));
                     belowSprites.push_back(bs);
                     belowKeys.push_back(belowKey);
                 }
@@ -4456,9 +4856,9 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
 
             records.push_back(gs);
             // Flatten this sprite's LAYER-scope effects chain + regions into the frame-wide store and point
-            // the record at its slice. A curve-boundary sprite region, and a region-confined Custom effect,
-            // have no inline evaluation on the sprite path — they are skipped with a warning (visible, not
-            // silent).
+            // the record at its slice. A curve-boundary sprite region has no inline evaluation on the sprite
+            // path, and a region-confined Glow or displacing effect runs whole-silhouette only — each is
+            // skipped with a warning (visible, not silent).
             int pipelineKey = 0;
             if (spriteHasLayerEffects(s)) {
                 for (const Region& rg : s.regions) {
@@ -4467,10 +4867,6 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                                 "shapes are not supported inline — the region is skipped",
                                 std::string(s.key).c_str(), std::string(rg.key).c_str());
                     for (const ScreenSpaceEffect& re : rg.effects) {
-                        if (re.kind == ScreenSpaceEffectKind::Custom && !effectIsBelowScope(re))
-                            SDL_Log("retropp: sprite '%s' region '%s' carries a Custom effect; a custom shader "
-                                    "runs whole-silhouette on a sprite, not confined to a region — skipped",
-                                    std::string(s.key).c_str(), std::string(rg.key).c_str());
                         if (re.kind == ScreenSpaceEffectKind::Glow && !effectIsBelowScope(re))
                             SDL_Log("retropp: sprite '%s' region '%s' carries a Glow effect; a glow's tint "
                                     "needs the record lanes a region's shape occupies, so a sprite Glow runs "
@@ -4486,19 +4882,19 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     }
                 }
                 std::vector<SpriteFxRecord> fx = buildSpriteFxRecords(s);
-                pipelineKey = resolveSpriteInlineCustom(s, fx);
+                std::vector<KeptCustom>     keptCustom;
+                pipelineKey = resolveSpriteInlineCustom(s, fx, keptCustom);
 
-                // A Layer-scope emission-consumer Custom chain step joins the emission grammar: it reads its
-                // own blurred silhouette back through sampleEmission(). A Custom step has no emission variant,
-                // so the field's content — the art brightpass at the effect's threshold (decision 3: the art
-                // path has no scene to hand the stage's emission() body) — is produced by a SYNTHETIC Bloom
-                // record appended PAST the sprite's chain slice, outside the art record's fxCount so the art
-                // fragment never walks it. The raster instance names that record and reaches it with an
-                // extended fxCount; the field row seats into the Custom record's gate lanes; the injected
-                // sampleEmission maps the body's quad uv to compose px to read it. Only the chosen inline
-                // shader runs, so only its steps ask, and the walk mirrors buildSpriteFxRecords' filter (None
-                // and Below-scope skipped) so chainIdx indexes the same chain record resolveSpriteInlineCustom
-                // packed.
+                // A Layer-scope Custom step of an emission-declared shader, in the chain or in a region, joins
+                // the emission grammar: it reads its own blurred silhouette back through sampleEmission(). A
+                // Custom step has no emission variant, so the field's content — the art brightpass at the
+                // effect's threshold (the art path has no scene to hand the stage's emission() body) — is
+                // produced by a SYNTHETIC Bloom record appended PAST the sprite's slice, outside the art record's
+                // fxCount so the art fragment never walks it. The raster instance names that record and reaches
+                // it with an extended fxCount; the field row seats into the Custom step's record (a chain step's
+                // gate lanes, a region step's param lanes); the injected sampleEmission maps the body's quad uv to
+                // compose px to read it. Only the chosen inline shader runs, so only its steps — `keptCustom` —
+                // ask.
                 const std::size_t realFxCount = fx.size();  // the art chain + regions; synthetics append past it
                 std::vector<SpriteRegionEmissionDemand> customAsked;
                 if (pipelineKey > 0) {
@@ -4507,22 +4903,13 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                         const PixelBox footprint =
                             spriteFootprint(records.back(), viewport_.width, viewport_.height);
                         const float linear = spriteLinearScale(s, layer.transform);
-                        std::size_t chainIdx = 0;
-                        for (const ScreenSpaceEffect& e : s.effects) {
-                            if (e.kind == ScreenSpaceEffectKind::None) continue;
-                            if (effectIsBelowScope(e)) continue;
-                            if (chainIdx >= realFxCount) break;
-                            if (e.kind == ScreenSpaceEffectKind::Custom &&
-                                static_cast<std::size_t>(e.customShader) == chosen &&
-                                fx[chainIdx].kind == static_cast<std::uint32_t>(ScreenSpaceEffectKind::Custom)) {
-                                const std::size_t synthIdx = fx.size();
-                                fx.push_back(syntheticLayerEmissionRecord(e));
-                                if (const std::optional<SpriteRegionEmissionDemand> d =
-                                        collectSpriteLayerCustomEmissionDemand(
-                                            e, linear, synthIdx, fxStore.size() + chainIdx, footprint))
-                                    customAsked.push_back(*d);
-                            }
-                            ++chainIdx;
+                        for (const KeptCustom& k : keptCustom) {
+                            const std::size_t synthIdx = fx.size();
+                            fx.push_back(syntheticLayerEmissionRecord(*k.effect));
+                            if (const std::optional<SpriteRegionEmissionDemand> d =
+                                    collectSpriteLayerCustomEmissionDemand(
+                                        *k.effect, linear, synthIdx, fxStore.size() + k.record, footprint))
+                                customAsked.push_back(*d);
                         }
                     }
                 }
@@ -4538,6 +4925,9 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     records.back().fxOffset = static_cast<std::uint32_t>(fxStore.size());
                     records.back().fxCount  = static_cast<std::uint32_t>(realFxCount);  // excludes the synthetics
                     fxStore.insert(fxStore.end(), fx.begin(), fx.end());
+                    askSpriteHistory(s, idx, pipelineKey, /*below=*/false, keptCustom, records.back().fxOffset,
+                                     records.back(),
+                                     spriteHistoryQuadMap(records.back(), viewport_.width, viewport_.height));
 
                     // One emission instance per demand: a copy of the sprite's art record naming that step
                     // in its flags word. Its light is read INSIDE the art fragment, which applies the layer
@@ -5003,6 +5393,210 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             }
         }
     }
+    // ── Sprite history: seat each step's retained row, pack the pending store, and build the fill instances ──
+    // Each step reads the row its key holds in the RETAINED half (seatSpriteHistoryRow), so every sprite pass reads
+    // what the last compose before the tick wrote. A compose that is not a capture then packs every ask's key into
+    // the PENDING half afresh, the way a layer's emission fields are packed — onto as many sheets as it takes — and
+    // writes its rect table; each layer's fill pass draws its asks' instances into their rects. A capture packs and
+    // fills nothing.
+    struct HistoryFillRun {
+        int            sheet  = 0;
+        std::uint32_t  stage  = 0;
+        bool           below  = false;
+        SDL_GPUBuffer* buffer = nullptr;
+        int            count  = 0;
+    };
+    std::vector<std::vector<HistoryFillRun>> layerHistoryFills(frame.layers.size());
+    std::vector<bool>                        historySheetFilled;
+    if (!historyAsks.empty()) {
+        std::vector<SpriteHistoryDemand> demands;
+        std::vector<SpriteHistoryKey>    demandKeys;
+        std::vector<std::size_t>         demandOf(historyAsks.size(), 0);
+        {
+            std::unordered_map<SpriteHistoryKey, std::size_t, SpriteHistoryKeyHash> demandAt;
+            for (std::size_t i = 0; i < historyAsks.size(); ++i) {
+                const SpriteHistoryAsk& ask = historyAsks[i];
+                const auto [it, fresh] = demandAt.try_emplace(ask.key, demands.size());
+                if (fresh) {
+                    demands.push_back(spriteHistoryDemand(ask.footprint, ask.map));
+                    demandKeys.push_back(ask.key);
+                }
+                demandOf[i] = it->second;
+            }
+        }
+        for (const SpriteHistoryAsk& ask : historyAsks) {
+            const auto r = spriteHistory_.retained.rowOf.find(ask.key);
+            const int row = r == spriteHistory_.retained.rowOf.end() ? 0 : r->second + 1;
+            if (ask.storeIndex < fxStore.size()) seatSpriteHistoryRow(fxStore[ask.storeIndex], row);
+        }
+
+        if (!capture) {
+            SpriteHistoryHalf& pend = spriteHistory_.pending;
+            pend.rowOf.clear();
+            std::vector<EmissionPlacement> placements(demands.size());
+            std::vector<int>               sheetOf(demands.size(), -1);
+            int wantW = 0, wantH = 0, wantSheets = 0;
+            std::vector<std::size_t> pendingIdx(demands.size());
+            for (std::size_t i = 0; i < pendingIdx.size(); ++i) pendingIdx[i] = i;
+            while (!pendingIdx.empty()) {
+                std::vector<EmissionDemand> fields;
+                fields.reserve(pendingIdx.size());
+                for (const std::size_t i : pendingIdx) fields.push_back(demands[i].field);
+                EmissionAtlasPlan plan;
+                for (int ceiling = 256;; ceiling <<= 1) {
+                    plan = planEmissionAtlas(std::span<const EmissionDemand>{fields}, ceiling);
+                    if (plan.dropped == 0 || ceiling >= kEmissionAtlasMaxSize) break;
+                }
+                std::vector<std::size_t> leftover;
+                for (std::size_t k = 0; k < pendingIdx.size(); ++k) {
+                    if (plan.placements[k].page < 0) { leftover.push_back(pendingIdx[k]); continue; }
+                    placements[pendingIdx[k]] = plan.placements[k];
+                    sheetOf[pendingIdx[k]]    = wantSheets;
+                }
+                if (leftover.size() == pendingIdx.size()) {
+                    // Larger on its own than a whole sheet, so no sheet would hold it. Reported by count, as the
+                    // emission fields are, so a scene in this state does not log every frame.
+                    if (static_cast<int>(leftover.size()) != spriteHistory_.dropReported) {
+                        spriteHistory_.dropReported = static_cast<int>(leftover.size());
+                        SDL_Log("retropp: %zu sprite history image(s) are larger than a %d-square sheet on their "
+                                "own; those stages retain nothing",
+                                leftover.size(), kEmissionAtlasMaxSize);
+                    }
+                    break;
+                }
+                ++wantSheets;
+                wantW      = std::max(wantW, plan.width);
+                wantH      = std::max(wantH, plan.height);
+                pendingIdx = std::move(leftover);
+            }
+            if (pendingIdx.empty()) spriteHistory_.dropReported = 0;
+
+            if (wantSheets > 0) {
+                // Demand-proportional, in both directions: grow to the pack at once, step back down after a
+                // sustained run of packs that fit in half of the store.
+                constexpr int kSpriteHistoryQuietFrames = 120;
+                const bool fitsInHalf = pend.width > 0 && wantW * 2 <= pend.width && wantH * 2 <= pend.height;
+                spriteHistory_.quiet  = fitsInHalf ? spriteHistory_.quiet + 1 : 0;
+                const bool shrink     = spriteHistory_.quiet >= kSpriteHistoryQuietFrames;
+                if (shrink) spriteHistory_.quiet = 0;
+                const int width  = shrink ? wantW : std::max(wantW, pend.width);
+                const int height = shrink ? wantH : std::max(wantH, pend.height);
+                const int sheets = shrink ? wantSheets : std::max(wantSheets, pend.sheets);
+                const int rows   = shrink ? static_cast<int>(demands.size())
+                                          : std::max(static_cast<int>(demands.size()), pend.rows);
+                const auto make = [&](SDL_GPUTextureType type, SDL_GPUTextureFormat format, int w, int h, int layers) {
+                    SDL_GPUTextureCreateInfo ti{};
+                    ti.type                 = type;
+                    ti.format               = format;
+                    ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+                    ti.width                = static_cast<Uint32>(w);
+                    ti.height               = static_cast<Uint32>(h);
+                    ti.layer_count_or_depth = static_cast<Uint32>(layers);
+                    ti.num_levels           = 1;
+                    ti.sample_count         = SDL_GPU_SAMPLECOUNT_1;
+                    SDL_GPUTexture* t = SDL_CreateGPUTexture(device_, &ti);
+                    if (!t) fail("SDL_CreateGPUTexture (sprite history store) failed");
+                    return t;
+                };
+                if (!pend.store || pend.width != width || pend.height != height || pend.sheets != sheets) {
+                    if (pend.store) SDL_ReleaseGPUTexture(device_, pend.store);
+                    if (pend.coverage) SDL_ReleaseGPUTexture(device_, pend.coverage);
+                    pend.store    = make(SDL_GPU_TEXTURETYPE_2D_ARRAY, kViewportColorFormat, width, height, sheets);
+                    pend.coverage = make(SDL_GPU_TEXTURETYPE_2D_ARRAY, kHistoryCoverageFormat, width, height, sheets);
+                    pend.width    = width;
+                    pend.height   = height;
+                    pend.sheets   = sheets;
+                }
+                if (!pend.rects || pend.rows != rows) {
+                    if (pend.rects) SDL_ReleaseGPUTexture(device_, pend.rects);
+                    pend.rects = make(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,
+                                      kHistoryRectTexels, rows, 1);
+                    pend.rows  = rows;
+                }
+
+                // The rect table: one row per demand, placed or not, so a row index is a demand index.
+                std::vector<Vec4> texels;
+                texels.reserve(demands.size() * kHistoryRectTexels);
+                for (std::size_t d = 0; d < demands.size(); ++d) {
+                    HistoryRectEntry e{};
+                    if (sheetOf[d] >= 0) {
+                        e = historyRectEntry(demands[d], placements[d], sheetOf[d]);
+                        pend.rowOf[demandKeys[d]] = static_cast<int>(d);
+                    }
+                    texels.push_back(Vec4{e.offsetX, e.offsetY, e.innerX, e.innerY});
+                    texels.push_back(Vec4{e.innerW, e.innerH, e.sheet, 0.0f});
+                    texels.push_back(Vec4{e.map.m00, e.map.m01, e.map.m02, 0.0f});
+                    texels.push_back(Vec4{e.map.m10, e.map.m11, e.map.m12, 0.0f});
+                    texels.push_back(Vec4{e.map.m20, e.map.m21, e.map.m22, 0.0f});
+                }
+                const Uint32 bytes = static_cast<Uint32>(texels.size()) * static_cast<Uint32>(sizeof(Vec4));
+                SDL_GPUTransferBufferCreateInfo tbInfo{};
+                tbInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+                tbInfo.size  = bytes;
+                SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(device_, &tbInfo);
+                if (!transfer) fail("SDL_CreateGPUTransferBuffer (sprite history rect table) failed");
+                void* mapped = SDL_MapGPUTransferBuffer(device_, transfer, false);
+                if (!mapped) fail("SDL_MapGPUTransferBuffer (sprite history rect table) failed");
+                std::memcpy(mapped, texels.data(), bytes);
+                SDL_UnmapGPUTransferBuffer(device_, transfer);
+                if (!copy) copy = SDL_BeginGPUCopyPass(cmd);
+                SDL_GPUTextureTransferInfo src{};
+                src.transfer_buffer = transfer;
+                src.offset          = 0;
+                src.pixels_per_row  = static_cast<Uint32>(kHistoryRectTexels);
+                src.rows_per_layer  = static_cast<Uint32>(demands.size());
+                SDL_GPUTextureRegion dst{};
+                dst.texture = pend.rects;
+                dst.w       = static_cast<Uint32>(kHistoryRectTexels);
+                dst.h       = static_cast<Uint32>(demands.size());
+                dst.d       = 1;
+                SDL_UploadToGPUTexture(copy, &src, &dst, false);
+                scratch.transfers.push_back(transfer);
+
+                // The fill instances, grouped by (layer, sheet, stage, scope) in ask order: each ask's record
+                // re-expressed for its rect, the rect's offset in its last two words. Two steps sharing a key draw
+                // into one rect in record order, so where they overlap the later one's value is retained.
+                struct FillGroup {
+                    std::size_t            layer = 0;
+                    HistoryFillRun         run{};
+                    std::vector<GpuSprite> instances;
+                };
+                std::vector<FillGroup> groups;
+                for (std::size_t i = 0; i < historyAsks.size(); ++i) {
+                    const SpriteHistoryAsk& ask = historyAsks[i];
+                    const std::size_t       d   = demandOf[i];
+                    if (sheetOf[d] < 0) continue;
+                    const HistoryRectEntry e  = historyRectEntry(demands[d], placements[d], sheetOf[d]);
+                    const int              dx = static_cast<int>(e.offsetX), dy = static_cast<int>(e.offsetY);
+                    GpuSprite instance = spriteAtlasInstance(ask.instance, viewport_.width, viewport_.height,
+                                                             pend.width, pend.height, dx, dy);
+                    instance.fxPad0 = static_cast<std::uint32_t>(static_cast<std::int32_t>(dx));
+                    instance.fxPad1 = static_cast<std::uint32_t>(static_cast<std::int32_t>(dy));
+                    auto it = std::find_if(groups.begin(), groups.end(), [&](const FillGroup& g) {
+                        return g.layer == ask.layer && g.run.sheet == sheetOf[d] && g.run.stage == ask.key.stage &&
+                               g.run.below == ask.key.below;
+                    });
+                    if (it == groups.end()) {
+                        groups.push_back(FillGroup{.layer = ask.layer,
+                                                   .run   = HistoryFillRun{.sheet = sheetOf[d],
+                                                                           .stage = ask.key.stage,
+                                                                           .below = ask.key.below}});
+                        it = std::prev(groups.end());
+                    }
+                    it->instances.push_back(instance);
+                }
+                for (FillGroup& g : groups) {
+                    g.run.count  = static_cast<int>(g.instances.size());
+                    g.run.buffer = uploadSpriteRun(spriteRunSlot++, g.instances.data(), g.run.count);
+                    layerHistoryFills[g.layer].push_back(g.run);
+                }
+                historySheetFilled.assign(static_cast<std::size_t>(pend.sheets), false);
+            }
+        }
+    }
+    if (!capture) spriteHistory_.pending.written = true;
+    if (!capture && historyAsks.empty()) spriteHistory_.pending.rowOf.clear();
+
     // ── Sprite-effect store: pack every sprite's flattened effect records into one storage texture ──
     // Ten RGBA32F texels per record, one record per ROW (10 wide) — the sprite fragment Loads a record's
     // texels by (chunk, fxOffset + i). The head chunk's four uint fields are stored as float-valued ints
@@ -5364,6 +5958,11 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         SDL_BindGPUVertexStorageBuffers(pass, 0, &buffer, 1);
         SDL_BindGPUFragmentSamplers(pass, 0, &fieldBind, 1);           // the emission atlas (t0/s0)
         SDL_BindGPUFragmentStorageTextures(pass, 0, fragStorage, 5);   // +fx (t4), +rects (t5)
+        if (spriteStageKeepsHistory(pipelineKey)) {
+            SDL_GPUTexture* history[3];
+            spriteHistoryReads(history);
+            SDL_BindGPUFragmentStorageTextures(pass, 5, history, 3);   // the retained store (t6..t8)
+        }
         SDL_PushGPUFragmentUniformData(cmd, 0, &fu, sizeof(fu));
         SDL_DrawGPUPrimitives(pass, 6, static_cast<Uint32>(count), 0, 0);
     };
@@ -5508,6 +6107,100 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         compositeEmission(dest, source, blurEmission(plan), glow, plan.downsample, blend, loadOp, scissor);
     };
 
+    // ── Custom-stage history ───────────────────────────────────────────────────────────────────────────
+    // A pass of a `// @retropp:history` stage writes two more color targets — its site's pending image and
+    // coverage — and reads two more storage textures — the retained image and coverage, or the 1×1 stand-ins
+    // when the slot retained no image. `HistoryBinding` is one pass's set: the slot's first write in this compose makes
+    // pending at the compose size when it differs and CLEARs it; every later write LOADs it. A layer whose key
+    // is degenerate, and every site during a capture, writes a pair made for the one pass and released with
+    // `scratch`; a capture reads the site's retained pair when it has one and makes no slot.
+    struct HistoryBinding {
+        SDL_GPUTexture* pending          = nullptr;
+        SDL_GPUTexture* pendingCoverage  = nullptr;
+        SDL_GPULoadOp   load             = SDL_GPU_LOADOP_CLEAR;
+        SDL_GPUTexture* retained         = nullptr;
+        SDL_GPUTexture* retainedCoverage = nullptr;
+    };
+    std::vector<HistoryKey> historyWrittenThisCompose;
+    const auto isHistoryStage = [&](std::size_t id) {
+        return id < customHistoryConsumer_.size() && customHistoryConsumer_[id] != 0;
+    };
+    const auto makeHistoryTexture = [&](SDL_GPUTextureFormat format) {
+        SDL_GPUTextureCreateInfo ti{};
+        ti.type                 = SDL_GPU_TEXTURETYPE_2D;
+        ti.format               = format;
+        ti.usage                = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+        ti.width                = static_cast<Uint32>(composeW_);
+        ti.height               = static_cast<Uint32>(composeH_);
+        ti.layer_count_or_depth = 1;
+        ti.num_levels           = 1;
+        ti.sample_count         = SDL_GPU_SAMPLECOUNT_1;
+        SDL_GPUTexture* t = SDL_CreateGPUTexture(device_, &ti);
+        if (!t) fail("SDL_CreateGPUTexture (custom-stage history) failed");
+        return t;
+    };
+    const auto historyBinding = [&](const HistorySite& site, std::size_t stage) {
+        HistoryBinding b;
+        HistoryKey key{.frame = site.frame, .layer = std::string(site.layer),
+                       .stage = static_cast<std::uint32_t>(stage)};
+        if (!site.keeps || capture) {
+            b.pending         = makeHistoryTexture(kViewportColorFormat);
+            b.pendingCoverage = makeHistoryTexture(kHistoryCoverageFormat);
+            scratch.textures.push_back(b.pending);
+            scratch.textures.push_back(b.pendingCoverage);
+            b.retained         = zeroRetained_;
+            b.retainedCoverage = zeroCoverage_;
+            if (site.keeps) {
+                const auto it = histories_.find(key);
+                if (it != histories_.end() && it->second.retained) {
+                    b.retained         = it->second.retained;
+                    b.retainedCoverage = it->second.retainedCoverage;
+                }
+            }
+            return b;
+        }
+        HistorySlot& slot = histories_[key];
+        const bool firstWrite = std::find_if(historyWrittenThisCompose.begin(), historyWrittenThisCompose.end(),
+                                             [&](const HistoryKey& k) { return !(k < key) && !(key < k); }) ==
+                                historyWrittenThisCompose.end();
+        if (firstWrite) {
+            historyWrittenThisCompose.push_back(key);
+            const PixelSize compose{composeW_, composeH_};
+            if (!slot.pending || slot.pendingSize.width != compose.width ||
+                slot.pendingSize.height != compose.height) {
+                if (slot.pending) SDL_ReleaseGPUTexture(device_, slot.pending);
+                if (slot.pendingCoverage) SDL_ReleaseGPUTexture(device_, slot.pendingCoverage);
+                slot.pending         = makeHistoryTexture(kViewportColorFormat);
+                slot.pendingCoverage = makeHistoryTexture(kHistoryCoverageFormat);
+                slot.pendingSize     = compose;
+            }
+        }
+        slot.written       = true;
+        b.pending          = slot.pending;
+        b.pendingCoverage  = slot.pendingCoverage;
+        b.load             = firstWrite ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+        b.retained         = slot.retained ? slot.retained : zeroRetained_;
+        b.retainedCoverage = slot.retainedCoverage ? slot.retainedCoverage : zeroCoverage_;
+        return b;
+    };
+    // Begin a history stage's pass: `dest` as color target 0, the binding's pending pair as targets 1 and 2.
+    const auto beginHistoryPass = [&](const SDL_GPUColorTargetInfo& dest, const HistoryBinding& h) {
+        SDL_GPUColorTargetInfo t[3]{dest, {}, {}};
+        t[1].texture = h.pending;
+        t[2].texture = h.pendingCoverage;
+        for (int i = 1; i < 3; ++i) {
+            t[i].clear_color = SDL_FColor{0.0f, 0.0f, 0.0f, 0.0f};
+            t[i].load_op     = h.load;
+            t[i].store_op    = SDL_GPU_STOREOP_STORE;
+        }
+        return SDL_BeginGPURenderPass(cmd, t, 3, nullptr);
+    };
+    // Bind a history stage's storage textures: the row-data store, then the retained image and its coverage.
+    const auto bindHistoryStorage = [&](SDL_GPURenderPass* pass, const HistoryBinding& h) {
+        SDL_GPUTexture* storage[3] = {rowDataStore_, h.retained, h.retainedCoverage};
+        SDL_BindGPUFragmentStorageTextures(pass, 0, storage, 3);
+    };
+
     // Push a custom stage's two uniform cbuffers for the CURRENTLY-bound pass: slot 0 the engine cbuffer
     // (edge mode + this effect's row-table location + the evaluation grid), slot 1 the shader's OWN reflected
     // params via its generated packer (nothing for a parameterless shader). The exact bytes the stock custom
@@ -5536,10 +6229,14 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // brightpass at `.threshold` (neutral: intensity 1, no tint — Bloom-shaped, so the brightpass carries the
     // scene's chroma). The final pass presents the SAME read/write/composite contract runEffect does, so every
     // caller — frame, layer, region — is unaffected.
+    // A history stage's extract binds its site's retained image and coverage, which its emission() body reads
+    // through sampleHistory, and its final pass writes the site's pending pair.
     auto runCustomEmissionChain = [&](SDL_GPUTexture* dest, SDL_GPUTexture* source,
                                       const ScreenSpaceEffect& effect, std::size_t id, bool blend,
-                                      SDL_GPULoadOp loadOp, const SDL_Rect* scissor) {
+                                      SDL_GPULoadOp loadOp, const SDL_Rect* scissor, const HistorySite& site) {
         const EmissionChainPlan plan = emissionChainPlanCustom(effect.radius);
+        const bool           history = isHistoryStage(id);
+        const HistoryBinding h       = history ? historyBinding(site, id) : HistoryBinding{};
 
         // The texture the stage samples at slot 1. Null when the device could not give us the scratch — the
         // stage still runs (it owes dest its output) with the persistent 1×1 transparent stand-in bound, so
@@ -5558,7 +6255,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const SDL_GPUTextureSamplerBinding sb{source, sampler_};
                 SDL_BindGPUGraphicsPipeline(ep, customEmission_[id]);
                 SDL_BindGPUFragmentSamplers(ep, 0, &sb, 1);
-                SDL_BindGPUFragmentStorageTextures(ep, 0, &rowDataStore_, 1);
+                if (history) bindHistoryStorage(ep, h);
+                else         SDL_BindGPUFragmentStorageTextures(ep, 0, &rowDataStore_, 1);
                 pushCustomStageUniforms(effect, id);
                 SDL_DrawGPUPrimitives(ep, 3, 1, 0, 0);
                 SDL_EndGPURenderPass(ep);
@@ -5581,14 +6279,15 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         t.clear_color = kBackdropClear;
         t.load_op     = loadOp;
         t.store_op    = SDL_GPU_STOREOP_STORE;
-        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+        SDL_GPURenderPass* pass = history ? beginHistoryPass(t, h) : SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
         if (scissor) SDL_SetGPUScissor(pass, scissor);
         SDL_BindGPUGraphicsPipeline(pass, blend ? customBlend_[id] : customReplace_[id]);
         const SDL_GPUTextureSamplerBinding binds[2] = {
             {source, sampler_},
             {emissionTex ? emissionTex : batchZeroSource_, (emissionTex && reduced) ? bilinear_ : sampler_}};
         SDL_BindGPUFragmentSamplers(pass, 0, binds, 2);
-        SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);
+        if (history) bindHistoryStorage(pass, h);
+        else         SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);
         pushCustomStageUniforms(effect, id);
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(pass);
@@ -5601,10 +6300,11 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // RowDisplacement → displace_/displaceBlend_ + DisplaceParams (`blankTransparent` controlling the
     // Blank-edge color), Ripple → ripple_/rippleBlend_ + RippleParams, ColorFill → colorFill_/
     // colorFillBlend_ + ColorFillParams; a Custom effect binds the registered pipeline pair + pushes the
-    // game's own uniform bytes. Same scope/compositing/ping-pong plumbing for every kind.
+    // game's own uniform bytes. Same scope/compositing/ping-pong plumbing for every kind. `site` is where the
+    // effect runs — the frame or the layer being realized — which a history stage's pass retains for.
     auto runEffect = [&](SDL_GPUTexture* dest, SDL_GPUTexture* source, const ScreenSpaceEffect& effect,
-                         bool blankTransparent, bool blend, SDL_GPULoadOp loadOp,
-                         const SDL_Rect* scissor = nullptr) {
+                         bool blankTransparent, bool blend, SDL_GPULoadOp loadOp, const SDL_Rect* scissor,
+                         const HistorySite& site) {
         // Bloom and Glow are neighborhood reads, so they realize as the multi-pass emission chain rather
         // than as one pass here. It presents this same contract, so every caller is unaffected.
         if (effect.kind == ScreenSpaceEffectKind::Bloom || effect.kind == ScreenSpaceEffectKind::Glow) {
@@ -5617,16 +6317,20 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         if (effectUsesCustomShader(effect)) {
             const auto cid = static_cast<std::size_t>(effect.customShader);
             if (cid < customEmissionConsumer_.size() && customEmissionConsumer_[cid]) {
-                runCustomEmissionChain(dest, source, effect, cid, blend, loadOp, scissor);
+                runCustomEmissionChain(dest, source, effect, cid, blend, loadOp, scissor, site);
                 return;
             }
         }
+        const bool history =
+            effectUsesCustomShader(effect) && isHistoryStage(static_cast<std::size_t>(effect.customShader));
+        const HistoryBinding h =
+            history ? historyBinding(site, static_cast<std::size_t>(effect.customShader)) : HistoryBinding{};
         SDL_GPUColorTargetInfo t{};
         t.texture     = dest;
         t.clear_color = kBackdropClear;
         t.load_op     = loadOp;
         t.store_op    = SDL_GPU_STOREOP_STORE;
-        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+        SDL_GPURenderPass* pass = history ? beginHistoryPass(t, h) : SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
         // Region-confined effect: shade only the shape's bounding box. The region gate that follows discards
         // everything outside the shape, so the effect result matters only inside — byte-identical output, far
         // fewer shaded pixels. nullptr (every whole-frame caller) leaves the pass at full frame.
@@ -5639,8 +6343,10 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
             // The row-data store — always bound (the pipeline declares one fragment storage texture; the
             // 1×1 default covers an effect with no table). This effect's table location rides the engine
-            // cbuffer so paramRow / paramRowAtUv read the right rows.
-            SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);
+            // cbuffer so paramRow / paramRowAtUv read the right rows. A history stage binds its site's retained
+            // image and coverage after it.
+            if (history) bindHistoryStorage(pass, h);
+            else         SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);
             const auto locIt = rowTableLocs.find(&effect);
             const RowTableLoc loc = locIt != rowTableLocs.end() ? locIt->second : RowTableLoc{};
             // Slot 0 — the engine cbuffer: the edge mode sampleSource() obeys, from the effect's `edge`
@@ -6079,23 +6785,27 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // Issue ONE batched additive pass: bind the stage's batched pipeline, the run's instance buffer (vertex
     // storage t0 space0), the zero source + row-data store (fragment t0/t1 space2) + the engine cbuffer
     // (rows 0) and the shader's own params, then draw 6 × count instances onto `dest`. `loadOp` LOADs the
-    // destination so the ADDITIVE blend accumulates each region's delta in place. No gate pass, no scissor.
-    auto runBatch = [&](SDL_GPUTexture* dest, SDL_GPULoadOp loadOp, const BatchRun& run) {
+    // destination so the ADDITIVE blend accumulates each region's delta in place. No gate pass, no scissor. A
+    // history stage's run, beside the delta, writes its site's pending pair over every region's box.
+    auto runBatch = [&](SDL_GPUTexture* dest, SDL_GPULoadOp loadOp, const BatchRun& run, const HistorySite& site) {
         if (run.count <= 0 || run.stage >= customBatched_.size() || customBatched_[run.stage] == nullptr) return;
         SDL_GPUBuffer* buf = run.slot < static_cast<int>(batchInstanceBufs_.size())
                                  ? batchInstanceBufs_[run.slot] : nullptr;
         if (!buf) return;
+        const bool           history = isHistoryStage(run.stage);
+        const HistoryBinding h       = history ? historyBinding(site, run.stage) : HistoryBinding{};
         SDL_GPUColorTargetInfo t{};
         t.texture     = dest;
         t.clear_color = kBackdropClear;
         t.load_op     = loadOp;
         t.store_op    = SDL_GPU_STOREOP_STORE;
-        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+        SDL_GPURenderPass* pass = history ? beginHistoryPass(t, h) : SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
         SDL_BindGPUGraphicsPipeline(pass, customBatched_[run.stage]);
         SDL_BindGPUVertexStorageBuffers(pass, 0, &buf, 1);
         const SDL_GPUTextureSamplerBinding binding{batchZeroSource_, sampler_};  // zero source ⇒ delta only
         SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
-        SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);  // bound but unread (rows = 0)
+        if (history) bindHistoryStorage(pass, h);
+        else         SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);  // bound but unread (rows = 0)
         // The engine cbuffer: no row table (rows 0; eligibility forbids a paramTable), the evaluation grid
         // + viewport dims the batched entry point's gate + snap use. Edge is irrelevant — the zero source
         // samples 0 in and out of bounds.
@@ -6116,11 +6826,15 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // record's gate (uv-bbox reject → n≤2 SDF, LAST region wins) and either passes the source through
     // (outside every shape, byte-exact) or evaluates the shader with the winning region's params loaded.
     // `blend`: false = replace (frame-level / Below / mid-chain); true = premultiplied-over composite onto
-    // target_ (a Normal layer's last step), with `loadOp` LOADing the accumulator beneath.
+    // target_ (a Normal layer's last step), with `loadOp` LOADing the accumulator beneath. A history stage's run
+    // is always a replace (its caller never composites it onto target_): its entry point leaves every pixel
+    // outside the records' boxes untouched, so the source is copied into the destination first, and it writes
+    // its site's pending pair over the boxes.
     auto runGather = [&](SDL_GPUTexture* dest, SDL_GPUTexture* source, const GatherRunGpu& run, bool blend,
-                         SDL_GPULoadOp loadOp) {
+                         SDL_GPULoadOp loadOp, const HistorySite& site) {
         if (run.count <= 0) return;
         const bool builtinColorFill = (run.stage == kColorFillGatherStage);
+        const bool history          = !builtinColorFill && isHistoryStage(run.stage);
         SDL_GPUGraphicsPipeline* pipe = nullptr;
         if (builtinColorFill) {
             pipe = blend ? colorFillGatherBlend_ : colorFillGather_;
@@ -6138,9 +6852,10 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // hold the source bytes exactly — the same value the pass-through arm writes, so output is
         // unchanged and the walk cost tracks the shapes' coverage, not the frame. The premultiplied-over
         // blend pass composites the whole isolated image onto its target, so it stays fullscreen.
-        const bool scissored = !blend &&
+        const bool scissored = history || (!blend &&
             !(run.unionBox.x == 0 && run.unionBox.y == 0 &&
-              run.unionBox.width >= composeW_ && run.unionBox.height >= composeH_);
+              run.unionBox.width >= composeW_ && run.unionBox.height >= composeH_));
+        const HistoryBinding h = history ? historyBinding(site, run.stage) : HistoryBinding{};
         if (scissored) {
             SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
             SDL_GPUTextureLocation csrc{};
@@ -6156,7 +6871,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         t.clear_color = kBackdropClear;
         t.load_op     = scissored ? SDL_GPU_LOADOP_LOAD : loadOp;
         t.store_op    = SDL_GPU_STOREOP_STORE;
-        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+        SDL_GPURenderPass* pass = history ? beginHistoryPass(t, h) : SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
         if (scissored) {
             const SDL_Rect sc{run.unionBox.x, run.unionBox.y, run.unionBox.width, run.unionBox.height};
             SDL_SetGPUScissor(pass, &sc);
@@ -6165,8 +6880,10 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         const SDL_GPUTextureSamplerBinding binding{source, sampler_};  // the real previous image (nearest CLAMP)
         SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
         // Both gather pipelines declare the row-data store for layout parity (unread — a custom run's
-        // eligibility forbids a paramTable, and ColorFill has none).
-        SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);
+        // eligibility forbids a paramTable, and ColorFill has none). A history stage's retained image and
+        // coverage follow it.
+        if (history) bindHistoryStorage(pass, h);
+        else         SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);
         SDL_BindGPUFragmentStorageBuffers(pass, 0, &buf, 1);            // the run's per-region records
         // The engine cbuffer (b0): the run's edge for sampleSource (0 for ColorFill, which never
         // resamples), no row table, the evaluation grid + viewport dims the entry point's gate + snap use.
@@ -6186,7 +6903,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // see-through) confined to the step's shape into layerScratch_, then swap it in — this layer's content
     // (already composited
     // into target_) AND everything beneath it. The single-step case is the plain whole-layer Below composite.
-    auto applyBelowStep = [&](const ConfinedStep& s) {
+    // `site` is the layer the step belongs to.
+    auto applyBelowStep = [&](const ConfinedStep& s, const HistorySite& site) {
         if (s.eff->kind == ScreenSpaceEffectKind::Transparency) {
             runStencil(layerScratch_, target_, s.shape, s.eff->stencil, s.eff->feather,
                        /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE);
@@ -6194,12 +6912,12 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             const IntRect  r = regionScissorRect(s.shape, composeScale_, composeW_, composeH_);
             const SDL_Rect sc{r.x, r.y, r.width, r.height};
             runEffect(post0_, target_, *s.eff, /*blankTransparent=*/false, /*blend=*/false,
-                      SDL_GPU_LOADOP_DONT_CARE, &sc);
+                      SDL_GPU_LOADOP_DONT_CARE, &sc, site);
             runRegionSelect(layerScratch_, post0_, target_, s.shape, s.alpha, s.blend, /*blend=*/false,
                             SDL_GPU_LOADOP_DONT_CARE);
         } else {
             runEffect(layerScratch_, target_, *s.eff, /*blankTransparent=*/false, /*blend=*/false,
-                      SDL_GPU_LOADOP_DONT_CARE);
+                      SDL_GPU_LOADOP_DONT_CARE, nullptr, site);
         }
         std::swap(target_, layerScratch_);
     };
@@ -6223,10 +6941,10 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // onto the accumulator with `layerBlend` (the programmable blend composite) — the accumulator must
     // already hold the layers beneath (the caller initializes target_ first). A single step is the plain
     // per-layer composite. The three-texture ping-pong pool is fixed {layerScratch_, post0_, post1_};
-    // `startTex` is always one of them, so `other()` still finds two free peers.
+    // `startTex` is always one of them, so `other()` still finds two free peers. `site` is the layer.
     auto applyLayerChain = [&](const std::vector<ConfinedStep>& steps, const SiteBatch& batch,
                                const SiteGather& gather, BlendMode layerBlend, SDL_GPULoadOp compositeLoad,
-                               SDL_GPUTexture* startTex) {
+                               SDL_GPUTexture* startTex, const HistorySite& site) {
         const bool blendComposite = (layerBlend != BlendMode::Normal);
         SDL_GPUTexture* pool[3] = {layerScratch_, post0_, post1_};
         auto other = [&](SDL_GPUTexture* a, SDL_GPUTexture* b) -> SDL_GPUTexture* {
@@ -6240,14 +6958,20 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // composite it straight onto target_). When the last step belongs to a additive batched run (which
         // blends in place onto `cur`, never to target_), no per-step composite runs, so a final
         // premultiplied-over composite of `cur` follows the loop (see below). `lastIsAdditiveRun` — the
-        // additive grouping's stepRun[n-1] ≥ 0 — is that one case; every other last step composites in-loop.
+        // additive grouping's stepRun[n-1] ≥ 0 — is one such case. A history stage's gather run is the other: it
+        // never composites onto target_ (its entry point leaves the pixels outside its boxes to the copied
+        // source), so as the last step it replaces into a scratch and the same post-loop composite follows.
         const bool lastIsAdditiveRun = (n > 0) && (batch.grouping.stepRun[n - 1] >= 0);
+        const int  lastGatherRun     = n > 0 ? gather.grouping.stepRun[n - 1] : -1;
+        const bool lastIsHistoryGather =
+            lastGatherRun >= 0 && isHistoryStage(gather.runs[static_cast<std::size_t>(lastGatherRun)].stage) &&
+            gather.runs[static_cast<std::size_t>(lastGatherRun)].stage != kColorFillGatherStage;
         SDL_GPUTexture* cur = startTex;
         for (std::size_t i = 0; i < n; ++i) {
             const int rn = batch.grouping.stepRun[i];
             if (rn >= 0) {  // additive batched run: additive in place onto cur (no ping-pong advance), once per run
                 if (i == batch.grouping.runs[rn].steps.front())
-                    runBatch(cur, SDL_GPU_LOADOP_LOAD, batch.runs[rn]);
+                    runBatch(cur, SDL_GPU_LOADOP_LOAD, batch.runs[rn], site);
                 continue;
             }
             const int rnG = gather.grouping.stepRun[i];
@@ -6255,12 +6979,13 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const std::vector<std::uint32_t>& runSteps = gather.grouping.runs[rnG].steps;
                 if (i == runSteps.front()) {
                     // The run occupies its member positions; it is the layer's last content iff its LAST
-                    // member is the last step. If so (and Normal), it composites premultiplied-over target_.
+                    // member is the last step. If so (and Normal), it composites premultiplied-over target_ —
+                    // unless it is a history stage's, which the post-loop composite carries.
                     const bool          runIsLast = (runSteps.back() == n - 1);
-                    const bool          toTarget  = runIsLast && !blendComposite;
+                    const bool          toTarget  = runIsLast && !blendComposite && !lastIsHistoryGather;
                     const SDL_GPULoadOp lop       = toTarget ? compositeLoad : SDL_GPU_LOADOP_DONT_CARE;
                     SDL_GPUTexture*     dest       = toTarget ? target_ : other(cur, cur);
-                    runGather(dest, cur, gather.runs[rnG], /*blend=*/toTarget, lop);
+                    runGather(dest, cur, gather.runs[rnG], /*blend=*/toTarget, lop, site);
                     if (!toTarget) cur = dest;
                 }
                 continue;
@@ -6281,12 +7006,12 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const IntRect  r = regionScissorRect(s.shape, composeScale_, composeW_, composeH_);
                 const SDL_Rect sc{r.x, r.y, r.width, r.height};
                 runEffect(tmp, cur, *s.eff, /*blankTransparent=*/true, /*blend=*/false,
-                          SDL_GPU_LOADOP_DONT_CARE, &sc);
+                          SDL_GPU_LOADOP_DONT_CARE, &sc, site);
                 runRegionSelect(dest, tmp, cur, s.shape, s.alpha, s.blend, /*blend=*/toTarget, lop);
                 if (!toTarget) cur = dest;
             } else {
                 SDL_GPUTexture* dest = toTarget ? target_ : other(cur, cur);
-                runEffect(dest, cur, *s.eff, /*blankTransparent=*/true, /*blend=*/toTarget, lop);
+                runEffect(dest, cur, *s.eff, /*blankTransparent=*/true, /*blend=*/toTarget, lop, nullptr, site);
                 if (!toTarget) cur = dest;
             }
         }
@@ -6295,13 +7020,13 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             SDL_GPUTexture* dest = other(cur, target_);  // a free scratch (target_ is not in the pool)
             runBlendComposite(dest, target_, cur, layerBlend, SDL_GPU_LOADOP_DONT_CARE);
             adoptAccumulator(dest);
-        } else if (lastIsAdditiveRun) {
-            // Normal layer whose LAST step is a additive batched run: nothing composited `cur` to target_, so do
-            // it now. The isolated content is PREMULTIPLIED, so this must be the premultiplied-over composite
-            // (ONE / ONE_MINUS_SRC_ALPHA), NOT runBlendComposite's straight alpha-over (which would double-
-            // darken translucent edges). An empty-region gate (count 0 ⇒ pass-through) on the blend pipeline
-            // IS that premultiplied-over composite. A gather last step does NOT reach here — it
-            // composited onto target_ within the loop (its blend branch). One O(1) pass, run-path-only.
+        } else if (lastIsAdditiveRun || lastIsHistoryGather) {
+            // Normal layer whose LAST step is an additive batched run or a history stage's gather run: nothing
+            // composited `cur` to target_, so do it now. The isolated content is PREMULTIPLIED, so this must be
+            // the premultiplied-over composite (ONE / ONE_MINUS_SRC_ALPHA), NOT runBlendComposite's straight
+            // alpha-over (which would double-darken translucent edges). An empty-region gate (count 0 ⇒
+            // pass-through) on the blend pipeline IS that premultiplied-over composite. Any other gather last step
+            // does NOT reach here — it composited onto target_ within the loop (its blend branch). One O(1) pass.
             runRegionSelect(target_, cur, cur, ShapePoints{}, 1.0f, BlendMode::Normal, /*blend=*/true,
                             compositeLoad);
         }
@@ -6450,6 +7175,11 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 SDL_BindGPUVertexStorageBuffers(pass, 0, &run.buf, 1);
                 SDL_BindGPUFragmentSamplers(pass, 0, &scene, 1);
                 SDL_BindGPUFragmentStorageTextures(pass, 0, &spriteFxStore_, 1);
+                if (spriteStageKeepsHistory(static_cast<int>(sid) + 1)) {
+                    SDL_GPUTexture* history[3];
+                    spriteHistoryReads(history);
+                    SDL_BindGPUFragmentStorageTextures(pass, 1, history, 3);   // the retained store (t2..t4)
+                }
                 SDL_PushGPUFragmentUniformData(cmd, 0, &eu, sizeof(eu));
                 SDL_DrawGPUPrimitives(pass, 6, static_cast<Uint32>(run.count), 0, 0);
             }
@@ -6589,6 +7319,74 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         }
     };
 
+    // Write this layer's history sprites' retained values into the pending sprite-history store: one pass per sheet
+    // their rects are on — CLEAR on the frame's first fill of that sheet, LOAD after — with one instanced draw per
+    // (stage, scope). A Layer-scope fill reads what the sprite pass reads (the art, the layer's emission fields)
+    // at compose scale 1, the store being a viewport-resolution image; a Below-scope fill reads the scene beneath
+    // this layer, which is why it runs before the lenses distort it. Both read the retained store for
+    // sampleHistory(), as the sprite passes do.
+    auto fillSpriteHistory = [&](std::size_t idx) {
+        const std::vector<HistoryFillRun>& runs = layerHistoryFills[idx];
+        if (runs.empty()) return;
+        if (!atlasStore_ || !paletteStore_ || !atlasRegionStore_ || !spriteFxStore_) return;
+        SpriteHistoryHalf& pend  = spriteHistory_.pending;
+        SDL_GPUTexture*    field = spriteArtFieldFor(idx);
+        SDL_GPUTexture*    rects = spriteArtRectsFor(idx);
+        if (!field || !rects || !pend.store || !pend.coverage) return;
+        closeBatch();
+        if (std::any_of(runs.begin(), runs.end(), [](const HistoryFillRun& r) { return r.below; }))
+            ensureTargetInitialized();   // target_ holds the scene beneath — what a lens's stage reads
+        SDL_GPUTexture* history[3];
+        spriteHistoryReads(history);
+        SDL_GPUTexture* storage[8] = {atlasStore_, paletteStore_, atlasRegionStore_, spriteFxStore_, rects,
+                                      history[0], history[1], history[2]};
+        SpriteFragUniforms fu{};
+        fu.tilePx        = static_cast<float>(kTilePx);
+        fu.alpha         = 1.0f;  // neutral: what a stage retains is its value, before any layer or sprite alpha
+        fu.paletteStoreW = static_cast<float>(kPaletteStoreWidth);
+        fu.evalSnap      = snapF;
+        std::vector<int> sheets;
+        for (const HistoryFillRun& r : runs)
+            if (std::find(sheets.begin(), sheets.end(), r.sheet) == sheets.end()) sheets.push_back(r.sheet);
+        for (const int sheet : sheets) {
+            const bool loaded = static_cast<std::size_t>(sheet) < historySheetFilled.size() &&
+                                historySheetFilled[static_cast<std::size_t>(sheet)];
+            SDL_GPUColorTargetInfo t[2]{};
+            t[0].texture = pend.store;
+            t[1].texture = pend.coverage;
+            for (SDL_GPUColorTargetInfo& c : t) {
+                c.layer_or_depth_plane = static_cast<Uint32>(sheet);
+                c.clear_color          = SDL_FColor{0.0f, 0.0f, 0.0f, 0.0f};
+                c.load_op              = loaded ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
+                c.store_op             = SDL_GPU_STOREOP_STORE;
+            }
+            if (static_cast<std::size_t>(sheet) < historySheetFilled.size())
+                historySheetFilled[static_cast<std::size_t>(sheet)] = true;
+            SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, t, 2, nullptr);
+            for (const HistoryFillRun& r : runs) {
+                if (r.sheet != sheet || !r.buffer || r.count <= 0) continue;
+                const std::vector<SDL_GPUGraphicsPipeline*>& pipes =
+                    r.below ? customHistoryRectBelow_ : customHistoryRect_;
+                if (r.stage >= pipes.size() || !pipes[r.stage]) continue;
+                SDL_BindGPUGraphicsPipeline(pass, pipes[r.stage]);
+                SDL_BindGPUVertexStorageBuffers(pass, 0, &r.buffer, 1);
+                if (r.below) {
+                    const SDL_GPUTextureSamplerBinding binds[2] = {{target_, sampler_}, {field, bilinear_}};
+                    SDL_BindGPUFragmentSamplers(pass, 0, binds, 2);
+                    fu.composeScale = static_cast<float>(composeScale_);
+                } else {
+                    const SDL_GPUTextureSamplerBinding bind{field, bilinear_};
+                    SDL_BindGPUFragmentSamplers(pass, 0, &bind, 1);
+                    fu.composeScale = 1.0f;
+                }
+                SDL_BindGPUFragmentStorageTextures(pass, 0, storage, 8);
+                SDL_PushGPUFragmentUniformData(cmd, 0, &fu, sizeof(fu));
+                SDL_DrawGPUPrimitives(pass, 6, static_cast<Uint32>(r.count), 0, 0);
+            }
+            SDL_EndGPURenderPass(pass);
+        }
+    };
+
     auto runBelowSprites = [&](std::size_t idx) {
         const std::vector<SpriteBelowRunGpu>& runs = spriteBelowRuns[idx];
         if (runs.empty()) return;
@@ -6630,6 +7428,11 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             SDL_BindGPUVertexStorageBuffers(pass, 0, &run.buffer, 1);
             SDL_BindGPUFragmentSamplers(pass, 0, sceneBinds, 2);
             SDL_BindGPUFragmentStorageTextures(pass, 0, fragStorage, 5);
+            if (spriteStageKeepsHistory(run.pipelineKey)) {
+                SDL_GPUTexture* history[3];
+                spriteHistoryReads(history);
+                SDL_BindGPUFragmentStorageTextures(pass, 5, history, 3);   // the retained store (t7..t9)
+            }
             SDL_PushGPUFragmentUniformData(cmd, 0, &fu, sizeof(fu));
             SDL_DrawGPUPrimitives(pass, 6, static_cast<Uint32>(run.count), 0, 0);
             SDL_EndGPURenderPass(pass);
@@ -6827,6 +7630,10 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // lenses distort it — which is exactly here.
         prepareEmissionFields(idx);
 
+        // This layer's history sprites write what their stages retain, from the same inputs the sprite passes
+        // below read: after the fields, before the lenses change the scene beneath.
+        fillSpriteHistory(idx);
+
         // Below-scope sprites distort the scene beneath this layer (confined to their silhouettes) BEFORE the
         // layer's own content composites — so the art rides on top of the distortion. A no-op unless the
         // layer carries Below sprites (spriteBelowRuns[idx] populated). It closes any open batch and
@@ -6879,7 +7686,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             if (layer.blend != BlendMode::Normal) ensureTargetInitialized();
             const SDL_GPULoadOp compositeLoad = targetInitialized ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
             targetInitialized = true;
-            applyLayerChain(plan.layerSteps, plan.layerBatch, plan.layerGather, layer.blend, compositeLoad, iso);
+            applyLayerChain(plan.layerSteps, plan.layerBatch, plan.layerGather, layer.blend, compositeLoad, iso,
+                            layerSite(layer));
         } else if (!spriteLayerRuns[idx].empty()) {
             // No Layer-scope step, but a mixed-blend sprite layer: grade its non-Normal runs straight onto
             // the accumulator (the container the Below-scope steps then adjust).
@@ -6907,15 +7715,15 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             const int rnG = plan.belowGather.grouping.stepRun[i];
             if (rn >= 0) {
                 if (i == plan.belowBatch.grouping.runs[rn].steps.front())
-                    runBatch(target_, SDL_GPU_LOADOP_LOAD, plan.belowBatch.runs[rn]);
+                    runBatch(target_, SDL_GPU_LOADOP_LOAD, plan.belowBatch.runs[rn], layerSite(layer));
             } else if (rnG >= 0) {
                 if (i == plan.belowGather.grouping.runs[rnG].steps.front()) {
                     runGather(layerScratch_, target_, plan.belowGather.runs[rnG], /*blend=*/false,
-                              SDL_GPU_LOADOP_DONT_CARE);
+                              SDL_GPU_LOADOP_DONT_CARE, layerSite(layer));
                     std::swap(target_, layerScratch_);
                 }
             } else {
-                applyBelowStep(plan.belowSteps[i]);
+                applyBelowStep(plan.belowSteps[i], layerSite(layer));
             }
         }
     }
@@ -6965,12 +7773,12 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 if (readTex == target_) {
                     runRegionSelect(writeTex, target_, target_, ShapePoints{}, 1.0f, BlendMode::Normal,
                                     /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE);  // pass-through copy
-                    runBatch(writeTex, SDL_GPU_LOADOP_LOAD, run);
+                    runBatch(writeTex, SDL_GPU_LOADOP_LOAD, run, frameSite);
                     blitSource = writeTex;
                     readTex    = writeTex;
                     ++applied;
                 } else {
-                    runBatch(readTex, SDL_GPU_LOADOP_LOAD, run);  // additive in place, no advance
+                    runBatch(readTex, SDL_GPU_LOADOP_LOAD, run, frameSite);  // additive in place, no advance
                     blitSource = readTex;
                 }
                 continue;
@@ -6984,7 +7792,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             const int rnG = frameGather.grouping.stepRun[i];
             if (rnG >= 0) {
                 if (i != frameGather.grouping.runs[rnG].steps.front()) continue;
-                runGather(writeTex, readTex, frameGather.runs[rnG], /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE);
+                runGather(writeTex, readTex, frameGather.runs[rnG], /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE,
+                          frameSite);
                 blitSource = writeTex;
                 readTex    = writeTex;
                 ++applied;
@@ -7005,18 +7814,20 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const IntRect  r = regionScissorRect(s.shape, composeScale_, composeW_, composeH_);
                 const SDL_Rect sc{r.x, r.y, r.width, r.height};
                 runEffect(layerScratch_, readTex, *s.eff,
-                          /*blankTransparent=*/false, /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE, &sc);
+                          /*blankTransparent=*/false, /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE, &sc, frameSite);
                 runRegionSelect(writeTex, layerScratch_, readTex, s.shape, s.alpha, s.blend,
                                 /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE);
             } else if (frame.blend == BlendMode::Normal) {
                 runEffect(writeTex, readTex, *s.eff,
-                          /*blankTransparent=*/false, /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE);
+                          /*blankTransparent=*/false, /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE, nullptr,
+                          frameSite);
             } else {
                 // The frame's whole-frame postEffect output combines over the composited image with the
                 // frame's blend mode: render the effect into a scratch (layerScratch_ is free here), then
                 // blend-composite it onto the running image.
                 runEffect(layerScratch_, readTex, *s.eff,
-                          /*blankTransparent=*/false, /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE);
+                          /*blankTransparent=*/false, /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE, nullptr,
+                          frameSite);
                 runBlendComposite(writeTex, readTex, layerScratch_, frame.blend, SDL_GPU_LOADOP_DONT_CARE);
             }
             blitSource = writeTex;
@@ -7061,12 +7872,13 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     // a committed tick, rotate the per-id mirror to this submission; every frame, composite each object
     // eased between its previous and current tick state by the sub-tick factor. Off (or no loop publishing
     // → the default (0, false)) composites the submission verbatim. Reconcile BEFORE the skip decision — a
-    // tick that introduces motion must flip allSettled() to false so this frame is not wrongly skipped.
-    const auto interpStart = Clock::now();
-    FrameTiming timing;         // interpolation off ⇒ the defaults, which ease nothing
-    bool        settled = true; // interpolation off ⇒ nothing eases ⇒ always settled
+    // tick that introduces motion must flip allSettled() to false so this frame is not wrongly skipped. The
+    // timing is read on every frame: its tick signal advances the custom-stage histories (composeViewport)
+    // whether or not interpolation is on, and with interpolation off nothing reads its factor.
+    const auto        interpStart = Clock::now();
+    const FrameTiming timing      = frameTiming();
+    bool              settled     = true;  // interpolation off ⇒ nothing eases ⇒ always settled
     if (interpolation_) {
-        timing = frameTiming();
         if (timing.tickAdvanced) interp_.reconcile(frame, timing);
         settled = interp_.allSettled();
     }
@@ -7090,15 +7902,17 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     // conditions must hold: the frame is settled (alpha is output-irrelevant); a retained output exists that
     // was itself composed settled (never re-blit a mid-ease frame as settled); no out-of-frame store upload
     // since (generation match); the structural fingerprint matches; and no tile layer declares itself dirty
-    // (the huge-map path whose cells the fingerprint does not read). Only settled frames pay the fingerprint
-    // cost — a moving frame short-circuits on `settled` before hashing.
+    // (the huge-map path whose cells the fingerprint does not read); and this is not a tick frame of a frame
+    // carrying a `// @retropp:history` stage, whose tick advances what the stage reads. Only settled frames pay
+    // the fingerprint cost — a moving frame short-circuits on `settled` before hashing.
     bool          skip = false;
     std::uint64_t fp   = 0;
     if (settled) {
         fp   = hashFrameStructure(frame);
         skip = lastComposed_ != nullptr && lastComposeSettled_ &&
                storeGeneration_ == lastComposeGeneration_ &&
-               fp == lastFingerprint_ && !frameDeclaredDirty(frame);
+               fp == lastFingerprint_ && !frameDeclaredDirty(frame) &&
+               !(timing.tickAdvanced && frameCarriesHistoryStage(frame));
     }
 
     // Compose the finished viewport image (copy pass → layer composite → post-process chain), then blit it
@@ -7190,7 +8004,7 @@ std::vector<Rgba8> Renderer::captureViewport(const FrameDrawState& frame, int co
     // from the renderer's evaluation grid (a no-op at scale 1, so the golden path is grid-independent).
     resizeComposeTargets(std::max(1, composeScale));
     FrameScratch scratch;
-    SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false);
+    SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false, /*capture=*/true);
 
     const int w = composeW_;
     const int h = composeH_;
@@ -7281,7 +8095,7 @@ std::vector<Rgba8> Renderer::captureOutput(const FrameDrawState& frame, PixelSiz
     // Compose at the scale a window of this size would compose at, with the submission as given.
     resizeComposeTargets(resolveComposeScale(output));
     FrameScratch    scratch;
-    SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false);
+    SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false, /*capture=*/true);
 
     // The target standing in for the window, cleared to the bars' color and blitted into as renderFrame blits.
     SDL_GPUTextureCreateInfo texInfo{};

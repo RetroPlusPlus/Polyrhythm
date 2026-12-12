@@ -42,7 +42,8 @@
 // Glow, RowDisplacement, Ripple —
 // plus Transparency (it scales the lens's output alpha, blending the grade back toward the untouched scene)
 // and region-confined effects (a region grades the scene over its quad-space shape ∩ the silhouette). A
-// Below-scope Custom effect routes through a generated scene-read variant instead (the #ifdef below).
+// Below-scope Custom step runs in the same effect loop through a generated scene-read variant of this shader
+// (the hook below), in list order with the built-in steps.
 
 Texture2D<float4>      SourceTexture   : register(t0, space2);   // the scene beneath (nearest, CLAMP)
 SamplerState           SourceSampler   : register(s0, space2);
@@ -193,20 +194,17 @@ float4 spriteArtSample(float2 uv, uint tile, uint atlasPalette, uint flags, uint
 
 // ── Custom (Below-scope) hook ───────────────────────────────────────────────────────────────
 //
-// A Below-scope Custom effect runs a game-registered shader inline to produce the whole graded scene (it
-// reads the scene through sampleSource() and its own params from the record lanes). The base pipeline carries
-// no game shader, so this is a sentinel — on the base pipeline the built-in kind path runs instead (the
-// #ifdef in main() compiles the built-in path, not this call). A generated <ns>_sprite_below variant
-// (gen_shader.cmake SPRITE_BELOW mode) replaces the marker below with the game body + its scene-reading
-// sampleSource (retropp_sprite_below_effect.hlsli) + a record-lane param loader, and #defines
-// RETROPP_SPRITE_BELOW_CUSTOM so the built-in path is compiled out and this call produces the lens color.
-// `sceneUv` is the fragment's screen uv, `viewportDim` the viewport size (the displacement quantization unit;
-// an emission-consumer variant maps a uv to a field read by `uv * viewportDim * uComposeScale`), `ri` the
-// sprite's single Below-custom record row in the sprite-effect store.
+// A Below-scope Custom step runs a game-registered shader inline over the scene (it reads the scene through
+// sampleSource() and its own params from the record lanes): a chain step replaces the running scene color with
+// the shader's, a region step grades the shader's over it inside the region. The base pipeline carries no game
+// shader and compiles neither branch. A generated <ns>_sprite_below variant (gen_shader.cmake SPRITE_BELOW
+// mode) replaces the marker below with the game body + its scene-reading sampleSource
+// (retropp_sprite_below_effect.hlsli) + a record-lane param loader, and #defines RETROPP_SPRITE_BELOW_CUSTOM so
+// the effect loop's two Custom branches compile. `sceneUv` is the fragment's screen uv, `viewportDim` the
+// viewport size (the displacement quantization unit; an emission-consumer variant maps a uv to a field read by
+// `uv * viewportDim * uComposeScale`), `ri` the step's record row in the sprite-effect store, and `paramsRi` the
+// row its parameters are on: `ri` for a chain step, `ri + 1` (the carrier) for a region step.
 // @retropp:sprite-below-custom-hook
-#ifndef RETROPP_SPRITE_BELOW_CUSTOM
-float4 retroppSpriteBelowCustom(float2 sceneUv, float2 viewportDim, int ri) { return float4(0.0f, 0.0f, 0.0f, 0.0f); }
-#endif
 
 float4 main(float2 spriteUV : TEXCOORD0,
             nointerpolation uint tile         : TEXCOORD1,
@@ -252,11 +250,6 @@ float4 main(float2 spriteUV : TEXCOORD0,
     float2 sceneUv     = pos.xy / composeDim;
     float2 viewportDim = composeDim / uComposeScale;
 
-#ifdef RETROPP_SPRITE_BELOW_CUSTOM
-    // Custom-Below: a game shader produces the graded scene wholesale. It reads the scene through sampleSource
-    // and its own params (the record's idle lanes at fxOffset); the built-in kind path below is compiled out.
-    float3 c = retroppSpriteBelowCustom(sceneUv, viewportDim, int(fxOffset)).rgb;
-#else
     // Displacement pre-pass — compose the Below run's displacing effects (RowDisplacement / Ripple / Swirl)
     // into the scene READ coordinate before the scene is sampled. Color kinds then apply to the read color.
     float2 readUv = sceneUv;
@@ -316,6 +309,10 @@ float4 main(float2 spriteUV : TEXCOORD0,
                           * float3(gate.y, gate.z, gate.w);
             }
             else if (kind == 4u) outCoverage *= stencilSurvival((uint)params.x, 1.0f);  // Transparency — lens strength
+#ifdef RETROPP_SPRITE_BELOW_CUSTOM
+            else if (kind == 3u) c = retroppSpriteBelowCustom(sceneUv, viewportDim, ri, ri).rgb;  // Custom — the
+                                                                            //   game shader's scene color
+#endif
             continue;                                                       // displacing kinds moved the read above
         }
         // Region step: gate on the quad-space shape (perspective-correct inverse), ∩ silhouette is implicit.
@@ -340,6 +337,15 @@ float4 main(float2 spriteUV : TEXCOORD0,
         bool invert = (fl & 2u) != 0u;
         bool inside = (sd <= 0.0f) != invert;
         if (!inside) continue;
+#ifdef RETROPP_SPRITE_BELOW_CUSTOM
+        if (kind == 3u) {   // Custom — the game shader's scene color, its parameters on the carrier row after this
+                            // one, graded over the scene under the region's alpha (gate.x) and blend (head.z)
+            float4 body = retroppSpriteBelowCustom(sceneUv, viewportDim, ri, ri + 1);
+            c = (uint)head.z == 0u ? lerp(float4(c, 1.0f), body, gate.x).rgb                       // Normal
+                                   : applyBlendMode(float4(c, 1.0f), float4(body.rgb, gate.x), (uint)head.z).rgb;
+            continue;
+        }
+#endif
         float4 src = float4(params.xyz, gate.x);                            // ColorFill: the fill; gate.x = region alpha
         if (kind == 6u) src = float4(applyGleam(c, sceneUv.x, sceneUv.y, params), gate.x);
         else if (kind == 7u) src = float4(applySaturation(c, params.x), gate.x);
@@ -348,7 +354,6 @@ float4 main(float2 spriteUV : TEXCOORD0,
                          gate.x);
         c = applyBlendMode(float4(c, 1.0f), src, (uint)head.z).rgb;         // head.z = region blend; grade the scene
     }
-#endif
     if (outCoverage == 0.0f) discard;
 
     // Output the graded scene, opacity = the lens strength × layer α × per-sprite α. The renderer composites

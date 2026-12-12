@@ -7,8 +7,9 @@
 //      the authored pipeline mix, never the sprite count.
 //
 //   2. Record packing (device-free). buildSpriteBelowRecords packs a whole-silhouette Transparency (a built-in
-//      below kind) and a Below-scope region's color/transparency effects; a region's displacing / Custom kinds
-//      and a curve boundary are excluded.
+//      below kind) and a Below-scope region's color/transparency effects; a region's Custom step packs as its
+//      region record and the carrier its parameters are written into; a region's displacing kinds and a curve
+//      boundary are excluded.
 //
 //   3. Compositing (device-backed, via captureViewport). A whole-silhouette Below Transparency
 //      (TransparentInside) scales the lens strength to zero, revealing the untouched scene through the
@@ -102,16 +103,19 @@ TEST(BelowCloseoutRecords, ARegionPacksItsColourAndTransparencyEffectsAfterTheCh
     EXPECT_EQ(static_cast<ScreenSpaceEffectKind>(recs[2].kind), ScreenSpaceEffectKind::Transparency);
 }
 
-TEST(BelowCloseoutRecords, ARegionsDisplacingAndCustomKindsAreExcluded) {
+TEST(BelowCloseoutRecords, ARegionsDisplacingKindIsExcludedAndItsCustomPacksWithItsCarrier) {
     Sprite s{.key = "s"};
     Region rg{.key = "r", .shape = ShapePoints::circle(Point{4, 4}, 3)};
     rg.effects = {below(ScreenSpaceEffectKind::Ripple), below(ScreenSpaceEffectKind::Custom),
-                  below(ScreenSpaceEffectKind::ColorFill)};   // only the ColorFill is region-confinable
+                  below(ScreenSpaceEffectKind::ColorFill)};   // the Ripple re-reads the whole silhouette only
     s.regions = {rg};
     const std::vector<SpriteFxRecord> recs = buildSpriteBelowRecords(s);
-    ASSERT_EQ(recs.size(), 1u);
-    EXPECT_EQ(static_cast<ScreenSpaceEffectKind>(recs[0].kind), ScreenSpaceEffectKind::ColorFill);
-    EXPECT_NE(recs[0].flags & kSpriteFxIsRegion, 0u);
+    ASSERT_EQ(recs.size(), 3u);   // the Custom's region record, its carrier, the ColorFill
+    EXPECT_EQ(static_cast<ScreenSpaceEffectKind>(recs[0].kind), ScreenSpaceEffectKind::Custom);
+    EXPECT_EQ(recs[0].flags & (kSpriteFxIsRegion | kSpriteFxParamsFollow), kSpriteFxIsRegion | kSpriteFxParamsFollow);
+    EXPECT_EQ(static_cast<ScreenSpaceEffectKind>(recs[1].kind), ScreenSpaceEffectKind::None);
+    EXPECT_EQ(static_cast<ScreenSpaceEffectKind>(recs[2].kind), ScreenSpaceEffectKind::ColorFill);
+    EXPECT_NE(recs[2].flags & kSpriteFxIsRegion, 0u);
 }
 
 // ── Part 3: compositing (device-backed) ─────────────────────────────────────────────────────────

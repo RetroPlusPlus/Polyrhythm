@@ -830,16 +830,7 @@ frame.postEffects.push_back(ScreenSpaceEffect{
     .center = {0.5f, 0.5f}, .angle = 0.3f});  // mutate live off the frame counter
 ```
 
-`amplitude`/`frequency`/`phase`/`axis` are **not** read for a `Custom` effect — your shader + its own
-params define its behavior. `edge` and `scope` still apply: `edge` governs how your shader's
-`sampleSource()` treats the frame border (`Blank` vs `Stretch`), and `scope` makes a per-layer `Custom`
-effect `Layer`-isolated or a `Below` adjustment, exactly like a built-in — both are compositing
-decisions the platform makes, not the shader. Order is purely list order: a `Custom` entry and a built-in `RowDisplacement` in the same
-`postEffects` run in whatever order you push them. The build reflects each shader's cbuffer into the
-effect's inline fields and fills it per frame via a generated packer — so there is nothing to keep alive
-across `renderFrame()` and no size to match by hand. The `custom_stage_test` exercises the reflection +
-packing device-free; the custom path is for effects the built-in library doesn't cover (the useful
-ones — ripple, the wave — are built-ins).
+`amplitude`/`frequency`/`phase`/`axis` are **not** read for a `Custom` effect — your shader + its own params define its behavior. `edge` and `scope` still apply: `edge` governs how your shader's `sampleSource()` treats the frame border (`Blank` vs `Stretch`), and `scope` makes a per-layer `Custom` effect `Layer`-isolated or a `Below` adjustment, exactly like a built-in — both are compositing decisions the platform makes, not the shader. A stage that declares `// @retropp:history` reads what it wrote on the previous frame through `sampleHistory(uv)` — see [rendering.md](rendering.md#history-a-custom-stages-previous-frame). Order is purely list order: a `Custom` entry and a built-in `RowDisplacement` in the same `postEffects` run in whatever order you push them. The build reflects each shader's cbuffer into the effect's inline fields and fills it per frame via a generated packer — so there is nothing to keep alive across `renderFrame()` and no size to match by hand. The `custom_stage_test` exercises the reflection + packing device-free; the custom path is for effects the built-in library doesn't cover (the useful ones — ripple, the wave — are built-ins).
 
 ### Per-row data table — an array input for an effect (`paramTable`)
 

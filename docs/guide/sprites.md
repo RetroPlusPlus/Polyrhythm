@@ -384,9 +384,7 @@ Sprite-specific semantics of the shared grammar:
   widening `radius` makes the halo fainter and more diffuse instead of larger. Raise `intensity` when a
   confined halo should read stronger. An unconfined halo (a frame or layer effect, or a sprite's own chain)
   behaves the other way, because there the spill is exactly what `radius` buys.
-- **One `Custom` shader per chain.** A `Custom` chain effect runs a game-registered shader inline, its
-  `sampleSource()` reading the sprite's own art (whole-silhouette, float params). See
-  [blend-modes.md](blend-modes.md#a-custom-shader-as-a-lens) for registration.
+- **One `Custom` shader per sprite.** A `Custom` effect runs a game-registered shader inline, its `sampleSource()` reading the sprite's own art (float params) — over the whole silhouette in the `effects` chain, or inside the region's shape ∩ the silhouette in a `regions` entry. See [blend-modes.md](blend-modes.md#a-custom-shader-as-a-lens) for registration.
 - **Region keys are required** like every drawable's, but a sprite-carried region is **not interpolated**
   (uniform with layer / frame regions).
 
@@ -405,7 +403,7 @@ Every effect kind is first-class at Below scope:
   displacement's `amplitude` / `center` are **viewport** px — it distorts the scene — where a Layer
   displacement reads them as art px; a Below `Glow` makes the scene's content radiate the authored tint
   through the silhouette).
-- `Custom` runs a game shader over the scene through the silhouette (its `sampleSource()` reads the scene).
+- `Custom` runs a game shader over the scene through the silhouette (its `sampleSource()` reads the scene), in list order with the other Below steps, or inside a region's shape.
 - `Transparency` scales the lens strength — whole-silhouette it is a binary reveal, region-confined it
   feathers a soft porthole of untouched scene.
 - A Below-scope **region** confines the scene grade to its shape ∩ the silhouette.

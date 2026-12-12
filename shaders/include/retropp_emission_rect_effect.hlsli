@@ -48,7 +48,16 @@ float2 retroppSnapToCellCenter(float2 uv) {
 // THE sample function — the SCENE at `uv` under the step's edge, quantizing a requested displacement to whole
 // viewport px on the Viewport grid (the exact op order of retropp_effect.hlsli's sampleSource). SourceTexture /
 // SourceSampler come from emission_extract_rect.frag. CPU mirror: customSampleSourceUv (postprocess.h).
+#if defined(RETROPP_SPRITE_CUSTOM_HISTORY) && defined(RETROPP_ADDITIVE)
+// Set by the pass that writes the retained value of a stage declaring both `// @retropp:additive` and
+// `// @retropp:history` while it evaluates that value. While it is set, sampleSource() answers zero, so the stage
+// retains its delta, as its fullscreen passes do.
+static bool retroppZeroSource = false;
+#endif
 float4 sampleSource(float2 uv) {
+#if defined(RETROPP_SPRITE_CUSTOM_HISTORY) && defined(RETROPP_ADDITIVE)
+    if (retroppZeroSource) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+#endif
     if (uSnap != 0u && uViewportW > 0.0f && uViewportH > 0.0f) {
         float2 offPx = (uv - retroppEvalUv) * float2(uViewportW, uViewportH);
         float2 qPx   = float2(floor(offPx.x + 0.5f), floor(offPx.y + 0.5f));
@@ -62,3 +71,14 @@ float4 sampleSource(float2 uv) {
 // No per-row data table on this path.
 float4 paramRow(uint i) { return float4(0.0f, 0.0f, 0.0f, 0.0f); }
 float4 paramRowAtUv(float2 uv) { return float4(0.0f, 0.0f, 0.0f, 0.0f); }
+
+// History consumer (a sprite-path variant of an `// @retropp:history` stage, compiled with
+// `#define RETROPP_SPRITE_CUSTOM_HISTORY`): the sprite-history store holding what the stage retained for each
+// sprite on the previous tick, the coverage of the pixels it wrote, and the rect table that finds a sprite's
+// image there — the three storage textures after the sprite-effect records, t2..t4.
+// sampleHistory() reads them.
+#ifdef RETROPP_SPRITE_CUSTOM_HISTORY
+Texture2DArray<float4> uHistoryStore    : register(t2, space2);
+Texture2DArray<float>  uHistoryCoverage : register(t3, space2);
+Texture2D<float4>      uHistoryRects    : register(t4, space2);
+#endif
