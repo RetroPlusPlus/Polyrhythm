@@ -282,10 +282,8 @@ hero.effects = {custom, {.kind = ScreenSpaceEffectKind::Gleam, .gain = 1.5f}};  
 
 The rules of the sprite path:
 
-- **One custom shader per sprite chain.** The sprite draws through its first Custom effect's pipeline; a second,
-  different custom shader in the same chain is skipped (with a log line). The same shader used twice is fine.
-- **Whole-silhouette only.** A Custom effect inside a `Sprite::regions` entry is skipped — a custom shader runs
-  over the whole silhouette, not confined to a region.
+- **One custom shader per sprite.** The sprite draws through the pipeline of its first Custom effect, in its chain and then in its regions; a second, different custom shader, in its chain or in a region, is skipped (with a log line). The same shader used twice is fine.
+- **A Custom effect in a region** runs the shader inside the region's shape ∩ the silhouette and grades its result over the pixel under the region's alpha and blend, as every region effect does.
 - **Float params, up to 128 bytes.** A shader whose cbuffer carries an `int` / `uint` field, or is declared
   `// @retropp:no-sprite`, has no sprite variant and can't run on a sprite (its layer / Below use is unaffected);
   a sprite carrying it skips the effect.
@@ -325,28 +323,14 @@ The rules of the below-scope path:
   never the sprite count).
 - **A lens draws no art.** For a sprite that shows art AND lenses the scene, use two sprites. `Layer`-scope
   effects on a lens are skipped (its art does not draw).
-- **Every effect kind is first-class at `Below` scope.** `ColorFill`, `Gleam`, `ColorSaturation`, `Bloom`, `Glow`, `RowDisplacement`, `Ripple`, `Swirl`,
-  and `Custom` grade or distort the scene whole-silhouette; `Transparency` scales the lens strength (below);
-  a `Bloom` / `Glow` lens radiates the SCENE's light through the silhouette, its `radius` in **viewport**
-  pixels (like a Below displacement's `amplitude`, unlike a `Layer` glow's art pixels) — see
-  [sprites.md](sprites.md#below-scope--the-sprite-as-a-refraction-lens);
-  and the color kinds can be confined to a `Sprite::regions` entry (below). What **cannot** be confined — a
-  displacing kind (`RowDisplacement` / `Ripple` / `Swirl`), a `Custom` kind, a `Glow` (its tint occupies the record
-  lanes a region's shape needs), or a curve-boundary region — is **skipped
-  with a log line** when placed inside a region (it does *not* fall back to running whole-silhouette; only the
-  whole-silhouette `effects` chain runs it).
+- **Every effect kind is first-class at `Below` scope.** `ColorFill`, `Gleam`, `ColorSaturation`, `Bloom`, `Glow`, `RowDisplacement`, `Ripple`, `Swirl`, and `Custom` grade or distort the scene whole-silhouette; `Transparency` scales the lens strength (below); a `Bloom` / `Glow` lens radiates the SCENE's light through the silhouette, its `radius` in **viewport** pixels (like a Below displacement's `amplitude`, unlike a `Layer` glow's art pixels) — see [sprites.md](sprites.md#below-scope--the-sprite-as-a-refraction-lens); and the color kinds and `Custom` can be confined to a `Sprite::regions` entry (below). What **cannot** be confined — a displacing kind (`RowDisplacement` / `Ripple` / `Swirl`), a `Glow` (its tint occupies the record lanes a region's shape needs), or a curve-boundary region — is **skipped with a log line** when placed inside a region (it does *not* fall back to running whole-silhouette; only the whole-silhouette `effects` chain runs it).
 - **A Below-scope displaced scene read clamps at the frame edge** (`sprite_below.frag.hlsl`), smearing the
   border — there is no `Blank` option here, unlike the `DisplacementEdge::Blank` / `Stretch` choice a
   `Layer`-scope sprite displacement has (it re-reads the sprite's own art, so `Blank` can reveal through it).
 
 ### A custom shader as a lens
 
-A `Custom` effect at `Below` scope runs a registered game shader over the **scene** through the silhouette:
-its `sampleSource(uv)` reads the composited scene beneath the layer (not the sprite's art), so a shader written
-as a frame post-process works unchanged as a silhouette-confined lens. This is the same shader and the same
-registration as a `Layer`-scope custom effect — only `.scope` differs (the platform builds a scene-reading
-variant automatically; a `// @retropp:no-sprite` or int/uint-param shader has none, and the effect is skipped
-with a log line).
+A `Custom` effect at `Below` scope runs a registered game shader over the **scene** through the silhouette: its `sampleSource(uv)` reads the composited scene beneath the layer (not the sprite's art), so a shader written as a frame post-process works unchanged as a silhouette-confined lens. This is the same shader and the same registration as a `Layer`-scope custom effect — only `.scope` differs (the platform builds a scene-reading variant automatically; a `// @retropp:no-sprite` or int/uint-param shader has none, and the effect is skipped with a log line). A custom lens composes with the built-in Below steps in list order, and a `Custom` effect inside a lens's region grades the scene over that region.
 
 ```cpp
 // The SAME shader you'd register for a Layer-scope custom effect — its sampleSource() now reads the scene.
@@ -371,11 +355,7 @@ A `Transparency` effect at `Below` scope scales the lens's **output alpha** — 
 replaces the untouched scene. It is the "how much" dial for the rest of the below chain, and it behaves
 differently whole-silhouette versus inside a region:
 
-- **Whole-silhouette** it is a binary switch. `TransparentInside` drops the lens strength to zero — the
-  silhouette reveals the untouched scene, dialing out a co-resident `ColorFill` / `Gleam` / `ColorSaturation` / `Bloom` / `Glow` grade;
-  `TransparentOutside` leaves it at full. A whole-silhouette `Transparency` *alone* is a visual no-op: the
-  lens color IS the scene, so revealing it changes nothing — it earns its keep dialing the OTHER below kinds
-  in the chain.
+- **Whole-silhouette** it is a binary switch. `TransparentInside` drops the lens strength to zero — the silhouette reveals the untouched scene, dialing out a co-resident `ColorFill` / `Gleam` / `ColorSaturation` / `Bloom` / `Glow` / `Custom` grade; `TransparentOutside` leaves it at full. A whole-silhouette `Transparency` *alone* is a visual no-op: the lens color IS the scene, so revealing it changes nothing — it earns its keep dialing the OTHER below kinds in the chain.
 - **Inside a region** it feathers. `stencilCoverage` ramps over the region's `feather` (shape-local px), so a
   circle punches a soft porthole of untouched scene through an otherwise-graded lens.
 
@@ -394,14 +374,7 @@ lens.regions = {Region{.key = "porthole", .shape = ShapePoints::circle({40, 40},
 
 ### Confining a lens to a region
 
-A `Below`-scope effect inside a `Sprite::regions` entry grades the scene only where the region's shape,
-intersected with the silhouette, covers — the below counterpart of a layer region. The shape is read in the
-sprite's **quad space** (art-pixel units, like a `Layer`-scope sprite region), so it rides the sprite's
-transform with the art. `regions` applies after the whole-silhouette `effects`, in list order. The color
-kinds (`ColorFill`, `Gleam`, `ColorSaturation`, `Bloom`, `Transparency`) confine; a displacing kind (`RowDisplacement` / `Ripple` / `Swirl`), a
-`Custom`, or a `Glow` cannot — placed inside a region it is **skipped with a log line** (such an effect only
-runs whole-silhouette, through the `effects` chain, never confined to a region shape; a `Glow`'s tint
-occupies the record lanes the region's shape needs).
+A `Below`-scope effect inside a `Sprite::regions` entry grades the scene only where the region's shape, intersected with the silhouette, covers — the below counterpart of a layer region. The shape is read in the sprite's **quad space** (art-pixel units, like a `Layer`-scope sprite region), so it rides the sprite's transform with the art. `regions` applies after the whole-silhouette `effects`, in list order. The color kinds (`ColorFill`, `Gleam`, `ColorSaturation`, `Bloom`, `Transparency`) and `Custom` confine; a displacing kind (`RowDisplacement` / `Ripple` / `Swirl`) or a `Glow` cannot — placed inside a region it is **skipped with a log line** (such an effect only runs whole-silhouette, through the `effects` chain, never confined to a region shape; a `Glow`'s tint occupies the record lanes the region's shape needs).
 
 ```cpp
 // Recolor the scene only inside a centered circle of the lens — the outer ring shows the untouched scene.

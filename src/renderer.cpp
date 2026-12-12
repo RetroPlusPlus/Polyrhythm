@@ -4378,89 +4378,168 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         return uploadRunBytes(slot, data, static_cast<std::size_t>(count) * sizeof(GpuSprite));
     };
 
-    // Resolve a sprite's inline Custom effects: pack each chosen-shader Custom chain step's params into its
-    // record, neutralize every other Custom step (a different shader, an unroutable one, or an over-budget
-    // cbuffer) to a no-op with a visible warning, and return the sprite's pipeline key — handle+1 for the
-    // first routable custom shader, 0 for none. `fx` is buildSpriteFxRecords(s); its leading records are the
-    // chain steps in `s.effects` order, so the walk pairs each non-None chain effect with its record.
-    auto resolveSpriteInlineCustom = [&](const Sprite& s, std::vector<SpriteFxRecord>& fx) -> int {
-        std::optional<PostProcessStageId> chosen;   // the first routable custom — the sprite's one pipeline
-        for (const ScreenSpaceEffect& e : s.effects) {
-            if (e.kind != ScreenSpaceEffectKind::Custom) continue;
-            const std::size_t hid = static_cast<std::size_t>(e.customShader);
-            if (hid < customSprite_.size() && customSprite_[hid]) { chosen = e.customShader; break; }
+    // A region effect a sprite path packs: realized, at the path's scope, and not a displacing kind or a Glow
+    // (those run whole-silhouette only — buildSpriteFxRecords / buildSpriteBelowRecords skip them). The walks
+    // below pair each packed region effect with its record by this test.
+    auto regionStepPacks = [](const ScreenSpaceEffect& e, bool below) {
+        return e.kind != ScreenSpaceEffectKind::None && effectIsBelowScope(e) == below &&
+               e.kind != ScreenSpaceEffectKind::RowDisplacement && e.kind != ScreenSpaceEffectKind::Ripple &&
+               e.kind != ScreenSpaceEffectKind::Swirl && e.kind != ScreenSpaceEffectKind::Glow;
+    };
+
+    // A Custom step a sprite runs: its record's index in the sprite's slice, and the effect it came from.
+    struct KeptCustom {
+        std::size_t              record = 0;
+        const ScreenSpaceEffect* effect = nullptr;
+    };
+
+    // Write a Custom step's packed cbuffer into `into` — the step's own record for a chain step, the carrier
+    // after it for a region step. False, with a warning, when the cbuffer exceeds the inline budget.
+    auto writeSpriteCustomParams = [&](const Sprite& s, const ScreenSpaceEffect& e, SpriteFxRecord& into) {
+        const std::size_t hid = static_cast<std::size_t>(e.customShader);
+        std::byte buf[kSpriteFxCustomParamBytes];
+        const std::uint32_t n = customPackers_[hid] ? customPackers_[hid](e, buf) : 0u;
+        if (n > kSpriteFxCustomParamBytes) {
+            SDL_Log("retropp: sprite '%s' custom effect cbuffer (%u bytes) exceeds the sprite inline budget (%zu "
+                    "bytes) — the effect is skipped",
+                    std::string(s.key).c_str(), n, kSpriteFxCustomParamBytes);
+            return false;
         }
-        std::size_t chainIdx = 0;   // fx's leading records are the non-None chain effects, in order
+        writeSpriteFxCustomParams(into, std::span<const std::byte>(buf, n));
+        return true;
+    };
+
+    // A Custom step the sprite cannot run becomes a chain None record, which every loop passes over (a region
+    // record of kind None would still grade its params over the pixel).
+    auto neutralizeSpriteStep = [](SpriteFxRecord& r) {
+        r.kind  = static_cast<std::uint32_t>(ScreenSpaceEffectKind::None);
+        r.flags = 0u;
+    };
+
+    // Resolve a sprite's inline Custom effects: the sprite draws through ONE custom shader, the first routable one
+    // in its chain, then in its regions. Each of that shader's steps gets its params (a chain step in its own
+    // record, a region step in the carrier after its region record) and is listed in `kept`; every other Custom
+    // step (a different shader, an unroutable one, or an over-budget cbuffer) is neutralized with a visible
+    // warning. Returns the sprite's pipeline key — handle+1 for the shader, 0 for none. `fx` is
+    // buildSpriteFxRecords(s): the chain steps in `s.effects` order, then each region's steps, so the walk pairs
+    // each packed effect with its record.
+    auto resolveSpriteInlineCustom = [&](const Sprite& s, std::vector<SpriteFxRecord>& fx,
+                                         std::vector<KeptCustom>& kept) -> int {
+        const auto routable = [&](const ScreenSpaceEffect& e) {
+            const std::size_t hid = static_cast<std::size_t>(e.customShader);
+            return hid < customSprite_.size() && customSprite_[hid] != nullptr;
+        };
+        std::optional<PostProcessStageId> chosen;   // the first routable custom — the sprite's one pipeline
+        for (const ScreenSpaceEffect& e : s.effects)
+            if (!chosen && e.kind == ScreenSpaceEffectKind::Custom && !effectIsBelowScope(e) && routable(e))
+                chosen = e.customShader;
+        for (const Region& rg : s.regions) {
+            if (!spriteRegionShapeSupported(rg.shape)) continue;
+            for (const ScreenSpaceEffect& e : rg.effects)
+                if (!chosen && e.kind == ScreenSpaceEffectKind::Custom && !effectIsBelowScope(e) && routable(e))
+                    chosen = e.customShader;
+        }
+        const auto keep = [&](const ScreenSpaceEffect& e, SpriteFxRecord& into) {
+            if (chosen && e.customShader == *chosen) return writeSpriteCustomParams(s, e, into);
+            SDL_Log("retropp: sprite '%s' carries a Custom effect it can't run inline (a second distinct custom "
+                    "shader, or one with no sprite variant) — the effect is skipped",
+                    std::string(s.key).c_str());
+            return false;
+        };
+        std::size_t i = 0;   // fx's leading records are the non-None Layer-scope chain effects, in order
         for (const ScreenSpaceEffect& e : s.effects) {
-            if (e.kind == ScreenSpaceEffectKind::None) continue;
-            if (chainIdx >= fx.size()) break;
+            if (e.kind == ScreenSpaceEffectKind::None || effectIsBelowScope(e)) continue;
+            if (i >= fx.size()) break;
             if (e.kind == ScreenSpaceEffectKind::Custom) {
-                bool kept = false;
-                if (chosen && e.customShader == *chosen) {
-                    const std::size_t hid = static_cast<std::size_t>(e.customShader);
-                    std::byte buf[kSpriteFxCustomParamBytes];
-                    const std::uint32_t n = customPackers_[hid] ? customPackers_[hid](e, buf) : 0u;
-                    if (n <= kSpriteFxCustomParamBytes) {
-                        writeSpriteFxCustomParams(fx[chainIdx], std::span<const std::byte>(buf, n));
-                        kept = true;
-                    } else {
-                        SDL_Log("retropp: sprite '%s' custom effect cbuffer (%u bytes) exceeds the sprite "
-                                "inline budget (%zu bytes) — the effect is skipped",
-                                std::string(s.key).c_str(), n, kSpriteFxCustomParamBytes);
-                    }
-                } else {
-                    SDL_Log("retropp: sprite '%s' carries a Custom effect it can't run inline (a second distinct "
-                            "custom shader, or one with no sprite variant) — the effect is skipped",
-                            std::string(s.key).c_str());
-                }
-                if (!kept) fx[chainIdx].kind = static_cast<std::uint32_t>(ScreenSpaceEffectKind::None);
+                if (keep(e, fx[i])) kept.push_back(KeptCustom{.record = i, .effect = &e});
+                else neutralizeSpriteStep(fx[i]);
             }
-            ++chainIdx;
+            ++i;
+        }
+        for (const Region& rg : s.regions) {
+            if (!spriteRegionShapeSupported(rg.shape)) continue;
+            for (const ScreenSpaceEffect& e : rg.effects) {
+                if (!regionStepPacks(e, /*below=*/false)) continue;
+                if (e.kind != ScreenSpaceEffectKind::Custom) { ++i; continue; }
+                if (i + 1 >= fx.size()) break;
+                if (keep(e, fx[i + 1])) kept.push_back(KeptCustom{.record = i, .effect = &e});
+                else neutralizeSpriteStep(fx[i]);
+                i += 2;   // the region record and its carrier
+            }
         }
         return chosen ? static_cast<int>(static_cast<std::size_t>(*chosen)) + 1 : 0;
     };
 
-    // Resolve a Below-scope sprite's records + pipeline key. A Below-scope Custom effect routes through a
-    // scene-read variant (customSpriteBelow_[handle]) if the handle has one: the sprite's below record is that
-    // one custom step (its params packed into the idle lanes), and the returned key is handle+1. The custom
-    // body produces the whole graded scene, so any co-resident built-in Below steps are ignored (a visible
-    // warning). With no routable Custom, the built-in path (key 0) packs the built-in Below kinds (the
-    // whole-silhouette chain plus any region records). static kNoShape: a whole-silhouette custom step carries no shape.
-    auto resolveSpriteBelowCustom = [&](const Sprite& s) -> std::pair<std::vector<SpriteFxRecord>, int> {
+    // Resolve a lens's Below-scope records and pipeline key. A Below-scope Custom step routes through a
+    // scene-read variant (customSpriteBelow_[handle]): the lens draws through ONE custom shader, the first
+    // routable one in its chain, then in its regions, and each of that shader's steps runs in the effect loop in
+    // list order with the built-in steps — a chain step packed in place with its params, a region step as its
+    // region record and the carrier after it. Every other Custom step is skipped with a visible warning. The
+    // key is handle+1 for the shader, 0 for the built-in pipeline; `kept` lists the shader's steps.
+    struct BelowResolution {
+        std::vector<SpriteFxRecord> records;
+        int                         key = 0;
+        std::vector<KeptCustom>     kept;
+    };
+    auto resolveSpriteBelowCustom = [&](const Sprite& s) -> BelowResolution {
         static const ShapePoints kNoShape{};
-        if (const std::optional<PostProcessStageId> cs = spriteBelowInlineCustomShader(s)) {
-            const std::size_t hid = static_cast<std::size_t>(*cs);
-            if (hid < customSpriteBelow_.size() && customSpriteBelow_[hid]) {
-                const ScreenSpaceEffect* custom = nullptr;
-                for (const ScreenSpaceEffect& e : s.effects)
-                    if (e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e) && e.customShader == *cs) {
-                        custom = &e;
-                        break;
-                    }
-                if (custom) {
-                    std::byte buf[kSpriteFxCustomParamBytes];
-                    const std::uint32_t n = customPackers_[hid] ? customPackers_[hid](*custom, buf) : 0u;
-                    if (n <= kSpriteFxCustomParamBytes) {
-                        SpriteFxRecord rec =
-                            packSpriteFxRecord(*custom, /*isRegion=*/false, kNoShape, 1.0f, BlendMode::Normal);
-                        writeSpriteFxCustomParams(rec, std::span<const std::byte>(buf, n));
-                        if (!buildSpriteBelowRecords(s).empty())
-                            SDL_Log("retropp: sprite '%s' Below-scope lens runs a custom shader (it produces the "
-                                    "whole scene) — its co-resident built-in Below effects are ignored",
-                                    std::string(s.key).c_str());
-                        return {std::vector<SpriteFxRecord>{rec}, static_cast<int>(hid) + 1};
-                    }
-                    SDL_Log("retropp: sprite '%s' Below-scope custom effect cbuffer (%u bytes) exceeds the sprite "
-                            "inline budget (%zu bytes) — the effect is skipped",
-                            std::string(s.key).c_str(), n, kSpriteFxCustomParamBytes);
+        const auto routable = [&](const ScreenSpaceEffect& e) {
+            const std::size_t hid = static_cast<std::size_t>(e.customShader);
+            return hid < customSpriteBelow_.size() && customSpriteBelow_[hid] != nullptr;
+        };
+        std::optional<PostProcessStageId> chosen;
+        for (const ScreenSpaceEffect& e : s.effects)
+            if (!chosen && e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e) && routable(e))
+                chosen = e.customShader;
+        for (const Region& rg : s.regions) {
+            if (!spriteRegionShapeSupported(rg.shape)) continue;
+            for (const ScreenSpaceEffect& e : rg.effects)
+                if (!chosen && e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e) && routable(e))
+                    chosen = e.customShader;
+        }
+        const auto keep = [&](const ScreenSpaceEffect& e, SpriteFxRecord& into) {
+            if (chosen && e.customShader == *chosen) return writeSpriteCustomParams(s, e, into);
+            SDL_Log("retropp: sprite '%s' carries a Below-scope Custom effect it can't run (a second distinct "
+                    "custom shader, or one with no scene-read variant: // @retropp:no-sprite or an int / uint "
+                    "param) — the effect is skipped",
+                    std::string(s.key).c_str());
+            return false;
+        };
+        BelowResolution out;
+        // The chain, in list order: the built-in kinds buildSpriteBelowRecords packs, and the Custom steps.
+        std::size_t builtInChain = 0;
+        for (const ScreenSpaceEffect& e : s.effects) {
+            if (e.kind == ScreenSpaceEffectKind::None || !effectIsBelowScope(e)) continue;
+            if (e.kind == ScreenSpaceEffectKind::Custom) {
+                SpriteFxRecord rec = packSpriteFxRecord(e, /*isRegion=*/false, kNoShape, 1.0f, BlendMode::Normal);
+                if (keep(e, rec)) {
+                    out.kept.push_back(KeptCustom{.record = out.records.size(), .effect = &e});
+                    out.records.push_back(rec);
                 }
-            } else {
-                SDL_Log("retropp: sprite '%s' carries a Below-scope Custom effect with no scene-read variant "
-                        "(the shader is // @retropp:no-sprite or carries an int / uint param) — the effect is skipped",
-                        std::string(s.key).c_str());
+                continue;
+            }
+            if (!belowSpriteKindSupported(e.kind)) continue;
+            out.records.push_back(packSpriteFxRecord(e, /*isRegion=*/false, kNoShape, 1.0f, BlendMode::Normal));
+            ++builtInChain;
+        }
+        // The regions: buildSpriteBelowRecords' records past its built-in chain steps.
+        std::vector<SpriteFxRecord> all = buildSpriteBelowRecords(s);
+        const std::size_t           base = out.records.size();
+        out.records.insert(out.records.end(), all.begin() + static_cast<std::ptrdiff_t>(builtInChain), all.end());
+        std::size_t i = base;
+        for (const Region& rg : s.regions) {
+            if (!spriteRegionShapeSupported(rg.shape)) continue;
+            for (const ScreenSpaceEffect& e : rg.effects) {
+                if (!regionStepPacks(e, /*below=*/true)) continue;
+                if (e.kind != ScreenSpaceEffectKind::Custom) { ++i; continue; }
+                if (i + 1 >= out.records.size()) break;
+                if (keep(e, out.records[i + 1])) out.kept.push_back(KeptCustom{.record = i, .effect = &e});
+                else neutralizeSpriteStep(out.records[i]);
+                i += 2;   // the region record and its carrier
             }
         }
-        return {buildSpriteBelowRecords(s), 0};
+        out.key = chosen ? static_cast<int>(static_cast<std::size_t>(*chosen)) + 1 : 0;
+        return out;
     };
 
     // Build + upload each SPRITES layer's GpuSprite storage buffer (each sprite carries its own atlas +
@@ -4541,7 +4620,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             // effects warns (its art doesn't draw, so those are ignored — use a separate sprite for visible art).
             if (spriteHasBelowEffects(s)) {
                 // No-silent-skip for the below-region cases buildSpriteBelowRecords drops: a curve boundary
-                // (unsupported), and a displacing / Custom kind inside a region (each runs whole-silhouette).
+                // (unsupported), and a displacing or Glow kind inside a region (each runs whole-silhouette).
                 for (const Region& rg : s.regions) {
                     bool anyBelow = false;
                     for (const ScreenSpaceEffect& re : rg.effects)
@@ -4553,20 +4632,21 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                                 std::string(s.key).c_str(), std::string(rg.key).c_str());
                     for (const ScreenSpaceEffect& re : rg.effects)
                         if (effectIsBelowScope(re) &&
-                            (re.kind == ScreenSpaceEffectKind::Custom ||
-                             re.kind == ScreenSpaceEffectKind::RowDisplacement ||
+                            (re.kind == ScreenSpaceEffectKind::RowDisplacement ||
                              re.kind == ScreenSpaceEffectKind::Ripple ||
                              re.kind == ScreenSpaceEffectKind::Swirl ||
                              re.kind == ScreenSpaceEffectKind::Glow))
-                            SDL_Log("retropp: sprite '%s' Below region '%s' carries a displacing, custom, or "
-                                    "glow effect; those run whole-silhouette, not confined to a region — skipped",
+                            SDL_Log("retropp: sprite '%s' Below region '%s' carries a displacing or glow "
+                                    "effect; those run whole-silhouette, not confined to a region — skipped",
                                     std::string(s.key).c_str(), std::string(rg.key).c_str());
                 }
                 if (spriteHasLayerEffects(s))
                     SDL_Log("retropp: sprite '%s' is a Below-scope lens (its art is the coverage mask, not "
                             "drawn); its Layer-scope effects are ignored — use a separate sprite for art",
                             std::string(s.key).c_str());
-                auto [bfx, belowKey] = resolveSpriteBelowCustom(s);
+                BelowResolution below = resolveSpriteBelowCustom(s);
+                std::vector<SpriteFxRecord>& bfx      = below.records;
+                const int                    belowKey = below.key;
                 if (!bfx.empty()) {
                     // A Bloom / Glow lens reads a halo the renderer extracts from the scene, and it reads it
                     // inside its own silhouette — so the field it needs is this lens's drawn footprint.
@@ -4578,29 +4658,22 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                         collectSpriteBelowEmissionDemands(bfx, fxStore.size(), footprint);
                     pending.belowDemands.insert(pending.belowDemands.end(), askedBelow.begin(),
                                                 askedBelow.end());
-                    // An emission-declared Below-scope Custom lens (routed through its scene-read variant,
-                    // belowKey = handle + 1) contributes its own demand — always engaged (the declaration IS the
-                    // demand). The record's own param lanes ARE its cbuffer, so the demand carries the reach and
-                    // threshold from the EFFECT, and the seat writes the field row into the record's gate lanes.
+                    // Each step of an emission-declared Below-scope Custom shader (routed through its scene-read
+                    // variant, belowKey = handle + 1), in the chain or in a region, contributes its own demand —
+                    // always engaged (the declaration IS the demand). The cbuffer is not readable as a reach, so
+                    // the demand carries the reach and threshold from the EFFECT, and the seat writes the field
+                    // row into the step's record (a chain step's gate lanes, a region step's param lanes).
                     if (belowKey > 0) {
                         const std::size_t cid = static_cast<std::size_t>(belowKey - 1);
                         if (cid < customEmissionConsumer_.size() && customEmissionConsumer_[cid]) {
-                            const ScreenSpaceEffect* ce = nullptr;
-                            for (const ScreenSpaceEffect& e : s.effects)
-                                if (e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e) &&
-                                    static_cast<std::size_t>(e.customShader) == cid) {
-                                    ce = &e;
-                                    break;
-                                }
-                            if (ce) {
-                                const bool hasBody =
-                                    cid < customEmissionRect_.size() && customEmissionRect_[cid] != nullptr;
+                            const bool hasBody =
+                                cid < customEmissionRect_.size() && customEmissionRect_[cid] != nullptr;
+                            for (const KeptCustom& k : below.kept)
                                 if (const std::optional<SpriteBelowEmissionDemand> d =
                                         collectSpriteBelowCustomEmissionDemand(
-                                            *ce, static_cast<std::uint32_t>(cid), hasBody, fxStore.size(),
-                                            footprint))
+                                            *k.effect, static_cast<std::uint32_t>(cid), hasBody,
+                                            fxStore.size() + k.record, footprint))
                                     pending.belowDemands.push_back(*d);
-                            }
                         }
                     }
                     GpuSprite bs = gs;
@@ -4615,9 +4688,9 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
 
             records.push_back(gs);
             // Flatten this sprite's LAYER-scope effects chain + regions into the frame-wide store and point
-            // the record at its slice. A curve-boundary sprite region, and a region-confined Custom effect,
-            // have no inline evaluation on the sprite path — they are skipped with a warning (visible, not
-            // silent).
+            // the record at its slice. A curve-boundary sprite region has no inline evaluation on the sprite
+            // path, and a region-confined Glow or displacing effect runs whole-silhouette only — each is
+            // skipped with a warning (visible, not silent).
             int pipelineKey = 0;
             if (spriteHasLayerEffects(s)) {
                 for (const Region& rg : s.regions) {
@@ -4626,10 +4699,6 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                                 "shapes are not supported inline — the region is skipped",
                                 std::string(s.key).c_str(), std::string(rg.key).c_str());
                     for (const ScreenSpaceEffect& re : rg.effects) {
-                        if (re.kind == ScreenSpaceEffectKind::Custom && !effectIsBelowScope(re))
-                            SDL_Log("retropp: sprite '%s' region '%s' carries a Custom effect; a custom shader "
-                                    "runs whole-silhouette on a sprite, not confined to a region — skipped",
-                                    std::string(s.key).c_str(), std::string(rg.key).c_str());
                         if (re.kind == ScreenSpaceEffectKind::Glow && !effectIsBelowScope(re))
                             SDL_Log("retropp: sprite '%s' region '%s' carries a Glow effect; a glow's tint "
                                     "needs the record lanes a region's shape occupies, so a sprite Glow runs "
@@ -4645,19 +4714,19 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     }
                 }
                 std::vector<SpriteFxRecord> fx = buildSpriteFxRecords(s);
-                pipelineKey = resolveSpriteInlineCustom(s, fx);
+                std::vector<KeptCustom>     keptCustom;
+                pipelineKey = resolveSpriteInlineCustom(s, fx, keptCustom);
 
-                // A Layer-scope emission-consumer Custom chain step joins the emission grammar: it reads its
-                // own blurred silhouette back through sampleEmission(). A Custom step has no emission variant,
-                // so the field's content — the art brightpass at the effect's threshold (decision 3: the art
-                // path has no scene to hand the stage's emission() body) — is produced by a SYNTHETIC Bloom
-                // record appended PAST the sprite's chain slice, outside the art record's fxCount so the art
-                // fragment never walks it. The raster instance names that record and reaches it with an
-                // extended fxCount; the field row seats into the Custom record's gate lanes; the injected
-                // sampleEmission maps the body's quad uv to compose px to read it. Only the chosen inline
-                // shader runs, so only its steps ask, and the walk mirrors buildSpriteFxRecords' filter (None
-                // and Below-scope skipped) so chainIdx indexes the same chain record resolveSpriteInlineCustom
-                // packed.
+                // A Layer-scope Custom step of an emission-declared shader, in the chain or in a region, joins
+                // the emission grammar: it reads its own blurred silhouette back through sampleEmission(). A
+                // Custom step has no emission variant, so the field's content — the art brightpass at the
+                // effect's threshold (the art path has no scene to hand the stage's emission() body) — is
+                // produced by a SYNTHETIC Bloom record appended PAST the sprite's slice, outside the art record's
+                // fxCount so the art fragment never walks it. The raster instance names that record and reaches
+                // it with an extended fxCount; the field row seats into the Custom step's record (a chain step's
+                // gate lanes, a region step's param lanes); the injected sampleEmission maps the body's quad uv to
+                // compose px to read it. Only the chosen inline shader runs, so only its steps — `keptCustom` —
+                // ask.
                 const std::size_t realFxCount = fx.size();  // the art chain + regions; synthetics append past it
                 std::vector<SpriteRegionEmissionDemand> customAsked;
                 if (pipelineKey > 0) {
@@ -4666,22 +4735,13 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                         const PixelBox footprint =
                             spriteFootprint(records.back(), viewport_.width, viewport_.height);
                         const float linear = spriteLinearScale(s, layer.transform);
-                        std::size_t chainIdx = 0;
-                        for (const ScreenSpaceEffect& e : s.effects) {
-                            if (e.kind == ScreenSpaceEffectKind::None) continue;
-                            if (effectIsBelowScope(e)) continue;
-                            if (chainIdx >= realFxCount) break;
-                            if (e.kind == ScreenSpaceEffectKind::Custom &&
-                                static_cast<std::size_t>(e.customShader) == chosen &&
-                                fx[chainIdx].kind == static_cast<std::uint32_t>(ScreenSpaceEffectKind::Custom)) {
-                                const std::size_t synthIdx = fx.size();
-                                fx.push_back(syntheticLayerEmissionRecord(e));
-                                if (const std::optional<SpriteRegionEmissionDemand> d =
-                                        collectSpriteLayerCustomEmissionDemand(
-                                            e, linear, synthIdx, fxStore.size() + chainIdx, footprint))
-                                    customAsked.push_back(*d);
-                            }
-                            ++chainIdx;
+                        for (const KeptCustom& k : keptCustom) {
+                            const std::size_t synthIdx = fx.size();
+                            fx.push_back(syntheticLayerEmissionRecord(*k.effect));
+                            if (const std::optional<SpriteRegionEmissionDemand> d =
+                                    collectSpriteLayerCustomEmissionDemand(
+                                        *k.effect, linear, synthIdx, fxStore.size() + k.record, footprint))
+                                customAsked.push_back(*d);
                         }
                     }
                 }

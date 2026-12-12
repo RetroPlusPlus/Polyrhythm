@@ -64,7 +64,8 @@ Texture2D<uint4>  uAtlasRegions : register(t3, space2);
 // (kSpriteFxEdgeStretch) picks the out-of-art edge (set = clamp, clear = transparent). A Bloom step's
 // params = (radius art px, threshold, intensity, field index) — the index names the emission field a REGION
 // Bloom reads, through the rect table; a chain Bloom resolves outside this shader and reads none of these
-// lanes here.
+// lanes here. A Custom step's lanes 2..9 hold the shader's packed cbuffer; a region Custom step's hold its
+// shape, so its cbuffer is on the next row, a kind-None carrier (flags bit3, kSpriteFxParamsFollow).
 Texture2D<float4> uFxStore      : register(t4, space2);
 // Where each field sits: two texels per field, one field per ROW (mirrors retropp::EmissionRectEntry).
 //   texel 0 : (offsetX, offsetY, innerX, innerY) — viewport position + offset = atlas position
@@ -122,19 +123,20 @@ float4 spriteBloomApply(float4 c, float4 glow, float intensity) {
 
 // ── Custom effect hook ─────────────────────────────────────────────────────────────────────
 //
-// A Custom chain step runs a game-registered shader inline. The base sprite pipeline carries no game
-// shader, so the step is a no-op here (returns the running color unchanged). A generated sprite-custom
-// variant (gen_shader.cmake SPRITE mode) replaces the marker below with the game body + its sampleSource
-// (over retroppSpriteArtSample) + a record-lane param loader, and #defines RETROPP_SPRITE_CUSTOM so the
-// real retroppSpriteCustom wins. `c` is the running pixel color, `uv` the within-sprite quad coordinate,
-// `ri` the step's record row in the sprite-effect store.
+// A Custom step runs a game-registered shader inline. The base sprite pipeline carries no game shader, so a
+// chain step is a no-op here (returns the running color unchanged). A generated sprite-custom variant
+// (gen_shader.cmake SPRITE mode) replaces the marker below with the game body + its sampleSource (over
+// retroppSpriteArtSample) + a record-lane param loader, and #defines RETROPP_SPRITE_CUSTOM so the real
+// retroppSpriteCustom wins and the region loop's Custom branch compiles. `c` is the running pixel color, `uv`
+// the within-sprite quad coordinate, `ri` the step's record row in the sprite-effect store, and `paramsRi` the
+// row its parameters are on: `ri` for a chain step, `ri + 1` (the carrier) for a region step.
 // An emission-consumer sprite-custom variant reads its own blurred silhouette back through sampleEmission(),
 // mapping the body's within-sprite quad uv to the field's compose position — which needs this fragment's
 // placement (inv0..inv2). Such a variant defines RETROPP_SPRITE_CUSTOM_EMISSION and takes the wider signature;
-// every other variant (and the base pipeline) keeps the three-argument form, so their bytecode is unchanged.
+// every other variant (and the base pipeline) takes the four-argument form.
 // @retropp:sprite-custom-hook
 #ifndef RETROPP_SPRITE_CUSTOM
-float4 retroppSpriteCustom(float4 c, float2 uv, int ri) { return c; }
+float4 retroppSpriteCustom(float4 c, float2 uv, int ri, int paramsRi) { return c; }
 #endif
 
 float4 main(float2 spriteUV : TEXCOORD0,
@@ -250,9 +252,9 @@ float4 main(float2 spriteUV : TEXCOORD0,
                 c.a *= surv;
             } else if (kind == 3u) {              // Custom — a game shader inlined by the sprite-custom variant
 #ifdef RETROPP_SPRITE_CUSTOM_EMISSION
-                c = retroppSpriteCustom(c, fxUv, ri, inv0, inv1, inv2);  // emission variant reads its own field
+                c = retroppSpriteCustom(c, fxUv, ri, ri, inv0, inv1, inv2);  // emission variant reads its own field
 #else
-                c = retroppSpriteCustom(c, fxUv, ri);   // no-op on the base pipeline (returns c)
+                c = retroppSpriteCustom(c, fxUv, ri, ri);   // no-op on the base pipeline (returns c)
 #endif
             }
             continue;                             // None / displacing / Bloom / Glow: no color transform here
@@ -281,6 +283,20 @@ float4 main(float2 spriteUV : TEXCOORD0,
         bool invert = (flags & 2u) != 0u;         // kSpriteFxInvert
         bool inside = (sd <= 0.0f) != invert;
         if (!inside) continue;
+#ifdef RETROPP_SPRITE_CUSTOM
+        if (kind == 3u) {                         // Custom — the game shader at fxUv, its parameters on the carrier
+                                                  // row after this one, graded over the pixel under the region's
+                                                  // alpha (gate.x) and blend (head.z)
+#ifdef RETROPP_SPRITE_CUSTOM_EMISSION
+            float4 body = retroppSpriteCustom(c, fxUv, ri, ri + 1, inv0, inv1, inv2);
+#else
+            float4 body = retroppSpriteCustom(c, fxUv, ri, ri + 1);
+#endif
+            c = (uint)head.z == 0u ? lerp(c, body, gate.x)                              // Normal
+                                   : applyBlendMode(c, float4(body.rgb, gate.x), (uint)head.z);
+            continue;
+        }
+#endif
         float4 src = float4(params.xyz, gate.x);       // ColorFill: the fill; gate.x = region alpha
         if (kind == 6u) src = float4(applyGleam(c.rgb, fxUv.x, fxUv.y, params), gate.x);
         else if (kind == 7u) src = float4(applySaturation(c.rgb, params.x), gate.x);

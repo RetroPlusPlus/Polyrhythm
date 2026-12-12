@@ -1766,6 +1766,7 @@ if(RETROPP_BUILD_TESTS)
         tests/custom_stage_test.cpp
         tests/custom_emission_test.cpp
         tests/custom_history_test.cpp
+        tests/sprite_region_custom_test.cpp
         tests/custom_below_emission_test.cpp
         tests/custom_layer_emission_test.cpp
         tests/image_test.cpp
@@ -1952,6 +1953,8 @@ if(RETROPP_BUILD_TESTS)
     # whether or not the device tests run. history_probe retains its own output, history_probe_input carries a
     # history() body retaining its source, history_emission_probe declares both emission and history, and
     # history_additive_probe declares both additive and history.
+    # sprite_region_custom_test drives recolor_probe's generated packer directly (device-free), and
+    # emission_below_gain_probe is a lens stage whose emission() body reads one of its own parameters.
     retropp_autocompile_shaders(retroppengine-tests
         tests/shaders/effect_probe.frag.hlsl
         tests/shaders/emission_probe.frag.hlsl
@@ -1963,7 +1966,9 @@ if(RETROPP_BUILD_TESTS)
         tests/shaders/history_probe.frag.hlsl
         tests/shaders/history_probe_input.frag.hlsl
         tests/shaders/history_emission_probe.frag.hlsl
-        tests/shaders/history_additive_probe.frag.hlsl)
+        tests/shaders/history_additive_probe.frag.hlsl
+        tests/shaders/recolor_probe.frag.hlsl
+        tests/shaders/emission_below_gain_probe.frag.hlsl)
     # The region-batching equivalence twins (tests/shaders/additive_glow{,_plain}.frag.hlsl) need no entry
     # here — they carry registerPostProcessStage("…") calls in golden_readback_test.cpp, which the call scan
     # discovers and compiles (the DECLARED twin additionally emits its batched variant from its pragma).

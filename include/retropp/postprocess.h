@@ -1798,7 +1798,8 @@ struct CurveStencilParams {
 // re-read / halo space), not viewport pixels as on a layer. Region
 // shapes use the polygon path (circle / capsule / polygon + radius / stroke / invert / transform); a
 // curve-boundary sprite region is unsupported here and skipped by the packer, as is a displacing kind placed
-// inside a region (chain-only).
+// inside a region (chain-only). A Custom step inside a region packs as two records: the region record, then a
+// kind-None carrier holding the shader's parameters (kSpriteFxParamsFollow).
 
 // Whether a sprite carries any realized effect (a non-None chain effect, or a region holding one). A sprite
 // with none takes the fragment's no-effect early-out — the byte-identity path.
@@ -1901,10 +1902,13 @@ struct CurveStencilParams {
             break;
         }
         case ScreenSpaceEffectKind::Custom:
-            // A whole-silhouette custom step: the shader body runs inline (through the sprite-inline variant),
-            // and its cbuffer params ride the idle chain lanes (writeSpriteFxCustomParams, filled by the
-            // renderer from the shader's packer). Only the edge rides the record here — the wrapper reads it.
+            // The shader body runs inline (through the sprite-inline variant). A chain step's cbuffer params
+            // ride its own idle lanes; a region step's lanes carry its shape, so its params ride the next
+            // record, the carrier the packers append (kSpriteFxParamsFollow). Either way the renderer fills
+            // them from the shader's packer (writeSpriteFxCustomParams). The edge rides this record — the
+            // wrapper reads it.
             if (e.edge == DisplacementEdge::Stretch) r.flags |= kSpriteFxEdgeStretch;
+            if (isRegion) r.flags |= kSpriteFxParamsFollow;
             break;
         default: break;  // None carries no params
     }
@@ -1930,8 +1934,9 @@ struct CurveStencilParams {
 
 // Flatten a sprite's effects chain (whole-silhouette steps) followed by its regions (each region's effects,
 // sharing the region's shape / alpha / blend) into the contiguous record run the fragment reads. None-kind
-// effects and curve-boundary regions are skipped (the latter is unsupported inline). Empty when the sprite
-// carries no realized effect.
+// effects and curve-boundary regions are skipped (the latter is unsupported inline). A region's Custom step is
+// two records: the region record, then the carrier its parameters are written into (a kind-None record every
+// loop passes over). Empty when the sprite carries no realized effect.
 [[nodiscard]] inline std::vector<SpriteFxRecord> buildSpriteFxRecords(const Sprite& s) {
     std::vector<SpriteFxRecord> recs;
     static const ShapePoints kNoShape{};
@@ -1946,14 +1951,13 @@ struct CurveStencilParams {
             if (e.kind == ScreenSpaceEffectKind::None) continue;
             if (effectIsBelowScope(e)) continue;  // a region-confined Below step is packed by the below pass, not inline
             // A displacing kind re-reads the whole silhouette; it has no confined-region meaning (and its packed
-            // center/decay would collide with the region's shape lanes) — skip it inside a region. A Custom kind
-            // runs whole-silhouette (its cbuffer params fill the same lanes the region shape needs) — skip it
-            // inside a region too. A Glow's tint fills those same shape lanes — skip it too (the renderer warns).
+            // center/decay would collide with the region's shape lanes) — skip it inside a region. A Glow's tint
+            // fills those same shape lanes — skip it too (the renderer warns).
             if (e.kind == ScreenSpaceEffectKind::RowDisplacement || e.kind == ScreenSpaceEffectKind::Ripple ||
-                e.kind == ScreenSpaceEffectKind::Swirl ||
-                e.kind == ScreenSpaceEffectKind::Custom || e.kind == ScreenSpaceEffectKind::Glow)
+                e.kind == ScreenSpaceEffectKind::Swirl || e.kind == ScreenSpaceEffectKind::Glow)
                 continue;
             recs.push_back(packSpriteFxRecord(e, /*isRegion=*/true, r.shape, clampAlpha(r.alpha), r.blend));
+            if (e.kind == ScreenSpaceEffectKind::Custom) recs.push_back(SpriteFxRecord{});  // its parameters' carrier
         }
     }
     return recs;
@@ -2189,12 +2193,13 @@ collectSpriteRegionEmissionDemands(std::span<SpriteFxRecord> recs, float linearS
     return demands;
 }
 
-// A Layer-scope Custom chain step (an emission-declared game stage) contributes its own field, like a region
-// Bloom but whole-silhouette and with two records rather than one. A Custom step has no emission variant, so
+// A Layer-scope Custom step of an emission-declared game stage, in the chain or in a region, contributes its own
+// field, like a region Bloom but with two records rather than one. A Custom step has no emission variant, so
 // the field's CONTENT is the sprite's own art brightpass at the effect's threshold — produced by a SYNTHETIC
-// Bloom record the raster names (decision 3: the art path has no scene to hand an emission() body). And a
-// Custom record's param lanes ARE the shader's cbuffer, so its field row cannot ride params[3]; it seats into
-// the gate lanes instead (`.custom = true`), the same convention the Below path uses.
+// Bloom record the raster names (the art path has no scene to hand an emission() body). A chain Custom
+// record's param lanes ARE the shader's cbuffer, so its field row seats into the gate lanes; a region Custom
+// record's gate lanes hold its shape, so its row seats into params[3] (`.custom = true` for both, the record
+// deciding which), the same convention the Below path uses.
 //
 // `synthRecordIndex` is the synthetic Bloom record's position in the sprite's slice (the raster's emission
 // index); `customStoreIndex` is the Custom record's absolute row in the layer store (where the seat writes).
@@ -2343,24 +2348,26 @@ inline constexpr float kEmissionSampleSteps = 256.0f;
         if (demands[i].storeIndex >= store.size()) continue;
         SpriteFxRecord& r        = store[demands[i].storeIndex];
         const bool      isCustom = demands[i].custom;
+        const bool      inGate   = isCustom && (r.flags & kSpriteFxIsRegion) == 0u;  // a chain Custom
         const bool      placed   = i < sheetOf.size() && sheetOf[i] >= 0;
         if (!placed) {
-            if (isCustom) {
+            if (inGate) {
                 r.radius      = 0.0f;   // gate.y / gate.z — the injected sampleEmission reads engaged == 0
                 r.strokeWidth = 0.0f;
             } else {
-                r.params[2] = 0.0f;
+                r.params[2] = 0.0f;     // a built-in's strength, or a region Custom's engaged lane
                 r.params[3] = 0.0f;
             }
             ++dropped;
             continue;
         }
         const float row = static_cast<float>(fieldBase + static_cast<int>(i));
-        if (isCustom) {
+        if (inGate) {
             r.radius      = row;        // gate.y = the field's absolute rect-table row
             r.strokeWidth = 1.0f;       // gate.z = engaged
         } else {
             r.params[3] = row;
+            if (isCustom) r.params[2] = 1.0f;   // a region Custom's engaged lane (its gate lanes hold its shape)
         }
     }
     return dropped;
@@ -2577,21 +2584,27 @@ static_assert(sizeof(GpuHaloComposite) == 32, "GpuHaloComposite must match halo_
 }
 
 // The custom shader a sprite's BELOW pass runs through — the FIRST Below-scope Custom effect in its `effects`
-// chain (the scene-facing counterpart to spriteInlineCustomShader). nullopt when the sprite carries no
-// Below-scope Custom effect. Routability (does a below-custom variant exist for the handle) is the renderer's
-// call, exactly as on the Layer path.
+// chain, then in its regions in order (the scene-facing counterpart to spriteInlineCustomShader). nullopt when
+// the sprite carries no Below-scope Custom effect. Routability (does a below-custom variant exist for the
+// handle) is the renderer's call, exactly as on the Layer path.
 [[nodiscard]] inline std::optional<PostProcessStageId> spriteBelowInlineCustomShader(const Sprite& s) noexcept {
     for (const ScreenSpaceEffect& e : s.effects)
         if (e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e)) return e.customShader;
+    for (const Region& r : s.regions) {
+        if (!spriteRegionShapeSupported(r.shape)) continue;
+        for (const ScreenSpaceEffect& e : r.effects)
+            if (e.kind == ScreenSpaceEffectKind::Custom && effectIsBelowScope(e)) return e.customShader;
+    }
     return std::nullopt;
 }
 
 // Flatten a sprite's Below-scope effects into the record run the below-sprite fragment reads (the scene-facing
-// counterpart to buildSpriteFxRecords): the whole-silhouette chain steps first (built-in kinds — a Custom
-// routes through its own pipeline, not here), then each Below-scope region's effects sharing that region's
-// shape / alpha / blend. None-kind effects, curve-boundary regions, and a region's displacing / Custom kinds
-// are excluded (a displacing kind re-reads the whole silhouette; a Custom runs whole-silhouette). Empty when
-// the sprite carries no realized Below-scope effect.
+// counterpart to buildSpriteFxRecords): the whole-silhouette built-in chain steps first (a chain Custom is
+// packed by the renderer, which writes its parameters), then each Below-scope region's effects sharing that
+// region's shape / alpha / blend, a region's Custom step as two records — the region record, then the carrier
+// its parameters are written into. None-kind effects, curve-boundary regions, and a region's displacing / Glow
+// kinds are excluded (a displacing kind re-reads the whole silhouette). Empty when the sprite carries no
+// realized Below-scope effect.
 [[nodiscard]] inline std::vector<SpriteFxRecord> buildSpriteBelowRecords(const Sprite& s) {
     std::vector<SpriteFxRecord> recs;
     static const ShapePoints kNoShape{};
@@ -2607,14 +2620,13 @@ static_assert(sizeof(GpuHaloComposite) == 32, "GpuHaloComposite must match halo_
             if (e.kind == ScreenSpaceEffectKind::None) continue;
             if (!effectIsBelowScope(e)) continue;
             // A displacing kind re-reads the whole silhouette (no confined-region meaning, and its packed
-            // center / decay would collide with the region's shape lanes); a Custom runs whole-silhouette (its
-            // cbuffer params fill the same lanes the region shape needs); a Glow's tint fills those same lanes —
-            // none is a region-confined below step.
+            // center / decay would collide with the region's shape lanes); a Glow's tint fills those same
+            // lanes — neither is a region-confined below step.
             if (e.kind == ScreenSpaceEffectKind::RowDisplacement || e.kind == ScreenSpaceEffectKind::Ripple ||
-                e.kind == ScreenSpaceEffectKind::Swirl ||
-                e.kind == ScreenSpaceEffectKind::Custom || e.kind == ScreenSpaceEffectKind::Glow)
+                e.kind == ScreenSpaceEffectKind::Swirl || e.kind == ScreenSpaceEffectKind::Glow)
                 continue;
             recs.push_back(packSpriteFxRecord(e, /*isRegion=*/true, r.shape, clampAlpha(r.alpha), r.blend));
+            if (e.kind == ScreenSpaceEffectKind::Custom) recs.push_back(SpriteFxRecord{});  // its parameters' carrier
         }
     }
     return recs;
@@ -2750,12 +2762,14 @@ collectSpriteBelowCustomEmissionDemand(const ScreenSpaceEffect& e, std::uint32_t
 // rect table spans the frame. `sheetOf[i] < 0` marks a demand nothing could place — the store spans sheets, so
 // only a field larger than a whole sheet ends up there.
 //
-// The write site depends on the record's kind. A Bloom / Glow carries its field index in params[3] (params[2]
-// is its strength, which the fragment reads); a CUSTOM record's param lanes ARE the shader's cbuffer, so it
+// The write site depends on the record. A Bloom / Glow carries its field index in params[3] (params[2] is its
+// strength, which the fragment reads). A chain CUSTOM record's param lanes ARE the shader's cbuffer, so it
 // cannot spare them — its field row lands in the GATE lanes instead (texel 1: radius = the absolute row, and
-// strokeWidth = 1 engaged), which are idle on a whole-silhouette Custom record. One convention seats both
-// sprite paths (Layer-scope and Below); the injected sampleEmission reads the gate on a Custom, params.w on a
-// built-in. A dropped demand zeroes whichever lanes it would have written, so its fragment samples nothing.
+// strokeWidth = 1 engaged), which are idle on a whole-silhouette Custom record. A region Custom record's gate
+// lanes hold its shape and its cbuffer is in the carrier after it, so its row lands in params[3] and its
+// engaged flag in params[2]. One convention seats both sprite paths (Layer-scope and Below); the injected
+// sampleEmission reads the gate on a chain Custom and params.w / params.z on a region Custom. A dropped demand
+// zeroes whichever lanes it would have written, so its fragment samples nothing.
 [[nodiscard]] inline int seatPlacedBelowEmissionFields(std::span<SpriteFxRecord> store,
                                                        std::span<const SpriteBelowEmissionDemand> demands,
                                                        std::span<const int> sheetOf, int fieldBase = 0) {
@@ -2764,9 +2778,10 @@ collectSpriteBelowCustomEmissionDemand(const ScreenSpaceEffect& e, std::uint32_t
         if (demands[i].storeIndex >= store.size()) continue;
         SpriteFxRecord& r        = store[demands[i].storeIndex];
         const bool      isCustom = demands[i].extract == EmissionExtract::Custom;
+        const bool      inGate   = isCustom && (r.flags & kSpriteFxIsRegion) == 0u;  // a chain Custom
         const bool      placed   = i < sheetOf.size() && sheetOf[i] >= 0;
         if (!placed) {
-            if (isCustom) {
+            if (inGate) {
                 r.radius      = 0.0f;   // no field — the injected sampleEmission reads engaged == 0 and returns 0
                 r.strokeWidth = 0.0f;
             } else {
@@ -2777,11 +2792,12 @@ collectSpriteBelowCustomEmissionDemand(const ScreenSpaceEffect& e, std::uint32_t
             continue;
         }
         const float row = static_cast<float>(fieldBase + static_cast<int>(i));
-        if (isCustom) {
+        if (inGate) {
             r.radius      = row;        // gate.y = the field's absolute rect-table row
             r.strokeWidth = 1.0f;       // gate.z = engaged
         } else {
             r.params[3] = row;
+            if (isCustom) r.params[2] = 1.0f;   // a region Custom's engaged lane (its gate lanes hold its shape)
         }
     }
     return dropped;
@@ -2890,13 +2906,18 @@ inline void writeSpriteFxCustomParams(SpriteFxRecord& r, std::span<const std::by
     return v;
 }
 
-// The custom shader a sprite renders through on the inline path — the FIRST Custom effect in its `effects`
-// chain (region-confined customs are not inline; a chain custom is the pipeline the whole sprite draws
-// through). nullopt when the sprite carries no inline custom effect. A second, DIFFERENT custom in the chain
-// is neutralized by the renderer (a visible skip), so the sprite's one pipeline is this first shader's.
+// The custom shader a sprite renders through on the inline path — the FIRST Layer-scope Custom effect in its
+// `effects` chain, then in its regions in order; the whole sprite draws through that shader's pipeline. nullopt
+// when the sprite carries no inline custom effect. A second, DIFFERENT custom shader, in the chain or in a
+// region, is neutralized by the renderer (a visible skip), so the sprite's one pipeline is this first shader's.
 [[nodiscard]] inline std::optional<PostProcessStageId> spriteInlineCustomShader(const Sprite& s) noexcept {
     for (const ScreenSpaceEffect& e : s.effects)
         if (e.kind == ScreenSpaceEffectKind::Custom && !effectIsBelowScope(e)) return e.customShader;
+    for (const Region& r : s.regions) {
+        if (!spriteRegionShapeSupported(r.shape)) continue;
+        for (const ScreenSpaceEffect& e : r.effects)
+            if (e.kind == ScreenSpaceEffectKind::Custom && !effectIsBelowScope(e)) return e.customShader;
+    }
     return std::nullopt;
 }
 
@@ -2972,6 +2993,7 @@ evalSpriteFxRecords(Vec4 base, float u, float v, int w, int h,
         if (!inside) continue;
         if (kind == ScreenSpaceEffectKind::Bloom) continue;  // the fragment's in-loop art sum — its params
                                                              // are kernel knobs, never a fill color
+        if (kind == ScreenSpaceEffectKind::Custom) continue; // a game shader the oracle cannot run
         Vec4 src{r.params[0], r.params[1], r.params[2], r.alpha};  // ColorFill: the fill
         if (kind == ScreenSpaceEffectKind::Gleam) {
             const ColorFillRgb g = applyGleam(ColorFillRgb{c.x, c.y, c.z}, u, v,

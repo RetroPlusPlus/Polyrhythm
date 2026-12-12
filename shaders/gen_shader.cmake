@@ -187,14 +187,15 @@ if(DEFINED SPRITE)
     # EMISSION_CONSUMER: an emission-declared stage's Layer-scope sprite variant reads its own blurred
     # silhouette field back through sampleEmission(uv). A Custom step has no emission variant, so the field's
     # content is the art brightpass produced by a synthetic Bloom record (renderer side); the field row + engaged
-    # flag ride this record's GATE lanes (texel 1: y = absolute rect-table row, z = engaged), which the seat
-    # writes (seatPlacedRegionEmissionFields, custom branch). The read maps the body's within-sprite quad uv to
+    # flag ride a chain step's GATE lanes (texel 1: y = absolute rect-table row, z = engaged) and a region step's
+    # param lanes (texel 2: w = row, z = engaged), which the seat writes (seatPlacedRegionEmissionFields, custom
+    # branch); the wrapper picks by the head's region bit. The read maps the body's within-sprite quad uv to
     # the field's compose position by forward-applying THIS sprite's placement — the adjugate of the screen->quad
     # inverse the fragment carries in inv0..inv2 (the perspective divide cancels the adjugate's scale), then
     # uComposeScale lifts viewport px to the compose px sampleEmissionField reads. So the wrapper takes inv0..inv2
     # and the variant defines RETROPP_SPRITE_CUSTOM_EMISSION (the base call site passes them). sampleEmissionField
-    # is already in scope at the hook. A non-consumer sprite variant declares none of this, keeps the
-    # three-argument wrapper, and is byte-identical to before.
+    # is already in scope at the hook. A non-consumer sprite variant declares none of this and keeps the
+    # four-argument wrapper the base pipeline declares.
     set(_sprite_emission_define "")
     set(_sprite_emission_decls "")
     set(_sprite_wrap_params "")
@@ -220,9 +221,11 @@ float4 sampleEmission(float2 uv) {
 }
 ")
         set(_sprite_wrap_params ", float3 inv0, float3 inv1, float3 inv2")
-        set(_sprite_emission_wrap "    float4 rpGate = uFxStore.Load(int3(1, ri, 0));  // alpha, field row, engaged, _
-    retroppEmissionIndex   = rpGate.y;
-    retroppEmissionEngaged = rpGate.z;
+        set(_sprite_emission_wrap "    float4 rpGate = uFxStore.Load(int3(1, ri, 0));  // chain: alpha, row, engaged, _
+    float4 rpSeat = uFxStore.Load(int3(2, ri, 0));  // region: _, _, engaged, row
+    bool   rpRegion = ((uint)rpHead.y & 1u) != 0u;
+    retroppEmissionIndex   = rpRegion ? rpSeat.w : rpGate.y;
+    retroppEmissionEngaged = rpRegion ? rpSeat.z : rpGate.z;
     retroppEmInv0 = inv0;
     retroppEmInv1 = inv1;
     retroppEmInv2 = inv2;
@@ -231,17 +234,18 @@ float4 sampleEmission(float2 uv) {
     # The injected block: define RETROPP_SPRITE_CUSTOM (skips the base no-op), the emission define (consumers
     # only), the sprite preamble (sampleSource over the art), the emission read (consumers only), the param
     # statics + record-lane loader, the custom body, then the wrapper the sprite loop calls (reads the step's
-    # edge off the record head, seats the emission gate for consumers, loads the params, runs the body).
+    # edge off the record head, seats the emission field for consumers, loads the params from `paramsRi` — the
+    # step's own row for a chain step, the carrier after it for a region step — and runs the body).
     set(_sprite_inject "
 #define RETROPP_SPRITE_CUSTOM
 ${_sprite_emission_define}${_sprite_preamble_text}
 ${_sprite_emission_decls}${_history_consumer_decl}${_sp_statics}void retroppLoadSpriteParams(int ri) {
 ${_sp_loader}}
 ${_body_text}
-float4 retroppSpriteCustom(float4 c, float2 uv, int ri${_sprite_wrap_params}) {
+float4 retroppSpriteCustom(float4 c, float2 uv, int ri, int paramsRi${_sprite_wrap_params}) {
     float4 rpHead = uFxStore.Load(int3(0, ri, 0));                       // kind, flags, blend, pointCount
     retroppSpriteEdgeStretch = (((uint)rpHead.y & 4u) != 0u) ? 1u : 0u;  // the step's edge (Stretch)
-${_sprite_emission_wrap}    retroppLoadSpriteParams(ri);
+${_sprite_emission_wrap}    retroppLoadSpriteParams(paramsRi);
     retroppTrueUv = uv;
     retroppEvalUv = uv;
     return retroppCustomMain(uv);
@@ -318,15 +322,16 @@ elseif(DEFINED SPRITE_BELOW)
     string(REGEX REPLACE "cbuffer[^{]*{[^}]*}[ \t\r\n]*;?" "" _sb_body_text "${_sb_body_text}")
     # EMISSION_CONSUMER: an emission-declared stage's below variant reads its blurred field through
     # sampleEmission(uv) — the atlas read (sampleEmissionField, already in scope at the hook) at the field row
-    # the seat wrote into the record's GATE lanes (texel 1: radius = row, strokeWidth = engaged). The game body
+    # the seat wrote: a chain step's GATE lanes (texel 1: radius = row, strokeWidth = engaged), a region step's
+    # param lanes (texel 2: w = row, z = engaged), picked by the head's region bit. The game body
     # calls sampleEmission in its OWN sampling space (screen uv); the injected function maps uv -> compose px
-    # (uv * composeDim). A non-consumer below variant declares none of this and is byte-identical to before.
+    # (uv * composeDim). A non-consumer below variant declares none of this.
     set(_sb_emission_decls "")
     set(_sb_emission_wrap "")
     if(DEFINED EMISSION_CONSUMER)
         # composeDim is computed from the viewport statics (set below) × uComposeScale (the below fragment's
-        # cbuffer field, in scope at the hook), so the wrapper signature is unchanged and every non-consumer
-        # below variant stays byte-identical.
+        # cbuffer field, in scope at the hook), so a consumer's wrapper has the signature every below variant
+        # has.
         set(_sb_emission_decls "
 static float  retroppEmissionIndex;
 static float  retroppEmissionEngaged;
@@ -336,28 +341,31 @@ float4 sampleEmission(float2 uv) {
         : float4(0.0f, 0.0f, 0.0f, 0.0f);
 }
 ")
-        set(_sb_emission_wrap "    float4 rpGate = uFxStore.Load(int3(1, ri, 0));  // alpha, field row, engaged, _
-    retroppEmissionIndex   = rpGate.y;
-    retroppEmissionEngaged = rpGate.z;
+        set(_sb_emission_wrap "    float4 rpGate = uFxStore.Load(int3(1, ri, 0));  // chain: alpha, row, engaged, _
+    float4 rpSeat = uFxStore.Load(int3(2, ri, 0));  // region: _, _, engaged, row
+    bool   rpRegion = ((uint)rpHead.y & 1u) != 0u;
+    retroppEmissionIndex   = rpRegion ? rpSeat.w : rpGate.y;
+    retroppEmissionEngaged = rpRegion ? rpSeat.z : rpGate.z;
 ")
     endif()
     # The injected block: define RETROPP_SPRITE_BELOW_CUSTOM (compiles out the built-in path + skips the base
     # no-op), the below preamble (sampleSource over the scene), the emission read (consumers only), the param
     # statics + record-lane loader, the custom body, then the wrapper the below fragment calls (reads the step's
-    # edge + viewport dims, seats the emission field row, loads the params, evaluates the body at the snapped
-    # screen uv).
+    # edge + viewport dims, seats the emission field row, loads the params from `paramsRi` — the step's own row
+    # for a chain step, the carrier after it for a region step — and evaluates the body at the snapped screen
+    # uv).
     set(_sb_inject "
 #define RETROPP_SPRITE_BELOW_CUSTOM
 ${_sb_preamble_text}
 ${_sb_emission_decls}${_history_consumer_decl}${_sb_statics}void retroppLoadSpriteParams(int ri) {
 ${_sb_loader}}
 ${_sb_body_text}
-float4 retroppSpriteBelowCustom(float2 sceneUv, float2 viewportDim, int ri) {
+float4 retroppSpriteBelowCustom(float2 sceneUv, float2 viewportDim, int ri, int paramsRi) {
     float4 rpHead = uFxStore.Load(int3(0, ri, 0));                       // kind, flags, blend, pointCount
     uEdgeClamp = (((uint)rpHead.y & 4u) != 0u) ? 1u : 0u;               // the step's edge (Blank / Stretch)
     uViewportW = viewportDim.x;
     uViewportH = viewportDim.y;
-${_sb_emission_wrap}    retroppLoadSpriteParams(ri);
+${_sb_emission_wrap}    retroppLoadSpriteParams(paramsRi);
     retroppTrueUv = sceneUv;
     retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(sceneUv) : sceneUv;
     return retroppCustomMain(retroppEvalUv);
@@ -374,8 +382,9 @@ elseif(DEFINED EMISSION_RECT)
     # the game's own emission() over the field's rect — the SAME body the frame-class EMISSION_EXTRACT runs,
     # here reading the scene through the rect preamble's sampleSource (EMISSION_RECT_PREAMBLE). The shader's
     # cbuffer is rewritten to file-scope statics fed from the fx record lanes (register k at texel 2 + k, the
-    # SPRITE loader). Float params only. An extract cannot read emission (circular), so a sampleEmission() STUB
-    # is supplied for the dead renamed main() that may reference it.
+    # SPRITE loader) — the step's own record for a chain step, the carrier after it for a region step (the
+    # head's kSpriteFxParamsFollow bit). Float params only. An extract cannot read emission (circular), so a
+    # sampleEmission() STUB is supplied for the dead renamed main() that may reference it.
     file(READ "${EMISSION_RECT_PREAMBLE}" _er_preamble_text)
     file(READ "${SRC}" _er_body_text)
     # main → retroppCustomMain (dead here — emission() is the entry — but its parameter / return semantics are
@@ -445,7 +454,7 @@ float4 retroppEmissionRect(float2 sceneUv, float2 viewportDim, int ri) {
     uEdgeClamp = (((uint)rpHead.y & 4u) != 0u) ? 1u : 0u;               // the step's edge (Blank / Stretch)
     uViewportW = viewportDim.x;
     uViewportH = viewportDim.y;
-    retroppLoadSpriteParams(ri);
+    retroppLoadSpriteParams((((uint)rpHead.y & 8u) != 0u) ? ri + 1 : ri);   // kSpriteFxParamsFollow: the carrier
     retroppTrueUv = sceneUv;
     retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(sceneUv) : sceneUv;
     return emission(retroppEvalUv);

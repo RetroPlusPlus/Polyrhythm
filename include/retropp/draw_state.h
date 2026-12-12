@@ -1001,7 +1001,7 @@ inline constexpr std::size_t kSpriteRegionMaxPoints = 8;
 // the sprite fragment mirror this layout exactly (the packTileCell / makeGpuSprite discipline).
 struct SpriteFxRecord {
     std::uint32_t kind;        // ScreenSpaceEffectKind
-    std::uint32_t flags;       // bit0 isRegion | bit1 invert (region shape outside) | bit2 hasShapeTransform
+    std::uint32_t flags;       // the kSpriteFx* bits below
     std::uint32_t blend;       // BlendMode of the owning region (Normal for a chain step)
     std::uint32_t pointCount;  // region shape vertex count (0 = whole silhouette: a chain step, or an empty-shape region)
     float alpha;               // owning region's container alpha (1.0 for a chain step)
@@ -1027,7 +1027,10 @@ static_assert(sizeof(SpriteFxRecord) == 160);
 // SpriteFxRecord::flags bits (shared by the packer and the sprite fragment).
 inline constexpr std::uint32_t kSpriteFxIsRegion   = 1u;  // this step is a confined region effect (else a chain effect)
 inline constexpr std::uint32_t kSpriteFxInvert     = 2u;  // region shape is inverted (the OUTSIDE is the region)
-inline constexpr std::uint32_t kSpriteFxEdgeStretch = 4u; // displacing chain step: out-of-art read clamps (else transparent)
+inline constexpr std::uint32_t kSpriteFxEdgeStretch = 4u; // displacing or Custom step: out-of-art read clamps
+                                                          //   (else transparent)
+inline constexpr std::uint32_t kSpriteFxParamsFollow = 8u; // region Custom step: the shader's packed cbuffer is in the
+                                                           //   parameter lanes of the next record, a kind-None carrier
 
 // The analytic (crisp-coverage) flag — bit 4 of GpuSprite::flags. Set when the sprite renders through
 // the fragment's viewport-cell coverage branch (a transformed sprite on the Viewport grid, or any sprite
