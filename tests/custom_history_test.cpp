@@ -12,7 +12,8 @@
 //     none for a layer whose key is degenerate), what a region keeps (its box), the first frame and a pixel
 //     nothing was written to (the source, or zero on an additive stage), what an additive stage retains (its
 //     delta, on the batched and the per-region path alike), a stage absent for a compose, a compose-grid change,
-//     a capture (it reads the history and writes nothing to it), the gathered and batched region paths, a
+//     a capture (it reads the history and writes nothing to it), a frame composed between two ticks (the next
+//     tick reads what it wrote), the gathered and batched region paths, a
 //     gathered run as a layer's last step, the emission extract's read, and the compose skip on tick and
 //     between-tick frames.
 //
@@ -577,6 +578,29 @@ TEST_F(CustomHistory, ALayerWithADegenerateKeyRetainsNothing) {
     tick(r, frameA);
     tick(r, frameB);
     EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), kB));
+}
+
+TEST_F(CustomHistory, AFrameComposedBetweenTicksIsWhatTheNextTickReads) {
+    Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
+    const Colors c = uploadColors(r);
+    const ScreenSpaceEffect stage = historyStage(id, 0.5f);
+
+    // Frame C differs from frame A, so the frame between the two ticks composes rather than skips. It reads
+    // nothing retained (the first tick's A is retained only at the next tick) and writes C, which is what the
+    // next tick reads.
+    std::vector<TileCell> cellsA, cellsB, cellsC;
+    const FrameDrawState frameA = solidFrame(c.a, cellsA, &stage);
+    const FrameDrawState frameB = solidFrame(c.b, cellsB, &stage);
+    const FrameDrawState frameC = solidFrame(c.c, cellsC, &stage);
+    tick(r, frameA);
+    const std::uint64_t composedBefore = r.renderStats().composePasses;
+    hold(r, frameC);
+    EXPECT_EQ(r.renderStats().composePasses, composedBefore + 1) << "the frame between the ticks composes";
+    tick(r, frameB);
+    EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), Rgba8{0, 120, 120, 255}))
+        << "the B of this tick over the C composed before it";
 }
 
 }  // namespace

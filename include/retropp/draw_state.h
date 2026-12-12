@@ -981,8 +981,8 @@ struct GpuSprite {
     std::uint32_t fxCount;        // number of SpriteFxRecords for this sprite (its effects chain + its regions,
                                   // flattened). 0 (the default) ⇒ the fragment takes the no-effect early-out and
                                   // the sprite composites exactly as a plain sprite — the byte-identity guarantee.
-    std::uint32_t fxPad0;         // pad to a 16-byte (float4) step so the record is 128 bytes
-    std::uint32_t fxPad1;
+    std::uint32_t fxPad0;         // pad to a 16-byte (float4) step so the record is 128 bytes; the copy a
+    std::uint32_t fxPad1;         //   sprite-history fill draws carries its rect's offset here, x then y, signed
 };
 static_assert(sizeof(GpuSprite) == 128);
 

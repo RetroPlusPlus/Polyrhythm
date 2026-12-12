@@ -49,6 +49,7 @@
 #include "shaders/generated/sprite_below_frag.h"
 #include "shaders/generated/sprite_emission_frag.h"
 #include "shaders/generated/sprite_frag.h"
+#include "shaders/generated/sprite_history_vert.h"
 #include "shaders/generated/sprite_vert.h"
 #include "shaders/generated/tile_frag.h"
 #include "shaders/generated/tile_vert.h"
@@ -1151,6 +1152,43 @@ Renderer::Renderer(SDL_GPUDevice* device, SDL_Window* window, ViewportResolution
             }
             SDL_GPURenderPass* p = SDL_BeginGPURenderPass(cmd, t, 2, nullptr);
             SDL_EndGPURenderPass(p);
+            SDL_SubmitGPUCommandBuffer(cmd);
+        }
+    }
+
+    // What a sprite pass binds for a sprite-history half that does not exist yet (spriteHistoryIdleStore_,
+    // spriteHistoryIdleCoverage_, spriteHistoryIdleRects_): a 1×1 store and coverage of one sheet and a one-row
+    // rect table, cleared once here. Storage-readable for the sprite passes, color targets for the clear.
+    {
+        SDL_GPUTextureCreateInfo hi{};
+        hi.type                 = SDL_GPU_TEXTURETYPE_2D_ARRAY;
+        hi.usage                = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+        hi.width                = 1;
+        hi.height               = 1;
+        hi.layer_count_or_depth = 1;
+        hi.num_levels           = 1;
+        hi.sample_count         = SDL_GPU_SAMPLECOUNT_1;
+        hi.format               = kViewportColorFormat;
+        spriteHistoryIdleStore_ = SDL_CreateGPUTexture(device_, &hi);
+        if (!spriteHistoryIdleStore_) fail("SDL_CreateGPUTexture (sprite-history stand-in) failed");
+        hi.format                  = kHistoryCoverageFormat;
+        spriteHistoryIdleCoverage_ = SDL_CreateGPUTexture(device_, &hi);
+        if (!spriteHistoryIdleCoverage_) fail("SDL_CreateGPUTexture (sprite-history coverage stand-in) failed");
+        hi.type                 = SDL_GPU_TEXTURETYPE_2D;
+        hi.format               = SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT;
+        hi.width                = static_cast<Uint32>(kHistoryRectTexels);
+        spriteHistoryIdleRects_ = SDL_CreateGPUTexture(device_, &hi);
+        if (!spriteHistoryIdleRects_) fail("SDL_CreateGPUTexture (sprite-history rect stand-in) failed");
+        if (SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_)) {
+            for (SDL_GPUTexture* tex : {spriteHistoryIdleStore_, spriteHistoryIdleCoverage_, spriteHistoryIdleRects_}) {
+                SDL_GPUColorTargetInfo t{};
+                t.texture     = tex;
+                t.clear_color = SDL_FColor{0.0f, 0.0f, 0.0f, 0.0f};
+                t.load_op     = SDL_GPU_LOADOP_CLEAR;
+                t.store_op    = SDL_GPU_STOREOP_STORE;
+                SDL_GPURenderPass* p = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+                SDL_EndGPURenderPass(p);
+            }
             SDL_SubmitGPUCommandBuffer(cmd);
         }
     }
@@ -2557,6 +2595,8 @@ Renderer::~Renderer() {
     releaseHistories();
     if (zeroCoverage_) SDL_ReleaseGPUTexture(device_, zeroCoverage_);
     if (zeroRetained_) SDL_ReleaseGPUTexture(device_, zeroRetained_);
+    for (SDL_GPUTexture* t : {spriteHistoryIdleStore_, spriteHistoryIdleCoverage_, spriteHistoryIdleRects_})
+        if (t) SDL_ReleaseGPUTexture(device_, t);
     if (rowDataStore_) SDL_ReleaseGPUTexture(device_, rowDataStore_);
     if (paletteStore_) SDL_ReleaseGPUTexture(device_, paletteStore_);
     if (blitFractionalOutput_) SDL_ReleaseGPUGraphicsPipeline(device_, blitFractionalOutput_);
@@ -2707,6 +2747,14 @@ void Renderer::releaseCustomStages() {
     customEmission_.clear();
     customEmissionRect_.clear();
     customHistoryConsumer_.clear();
+    for (SDL_GPUGraphicsPipeline* p : customHistoryRect_) {
+        if (p) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+    }
+    for (SDL_GPUGraphicsPipeline* p : customHistoryRectBelow_) {
+        if (p) SDL_ReleaseGPUGraphicsPipeline(device_, p);
+    }
+    customHistoryRect_.clear();
+    customHistoryRectBelow_.clear();
 }
 
 void Renderer::releaseHistories() {
@@ -2715,6 +2763,11 @@ void Renderer::releaseHistories() {
             if (t) SDL_ReleaseGPUTexture(device_, t);
     }
     histories_.clear();
+    for (SpriteHistoryHalf* half : {&spriteHistory_.retained, &spriteHistory_.pending}) {
+        for (SDL_GPUTexture* t : {half->store, half->coverage, half->rects})
+            if (t) SDL_ReleaseGPUTexture(device_, t);
+        *half = SpriteHistoryHalf{};
+    }
 }
 
 void Renderer::advanceHistories() {
@@ -2732,6 +2785,10 @@ void Renderer::advanceHistories() {
         slot.written = false;
         ++it;
     }
+    // The sprite-history store swaps whole: what the last compose packed becomes what every sprite pass reads.
+    if (!spriteHistory_.pending.written) spriteHistory_.pending.rowOf.clear();
+    std::swap(spriteHistory_.retained, spriteHistory_.pending);
+    spriteHistory_.pending.written = false;
 }
 
 bool Renderer::frameCarriesHistoryStage(const FrameDrawState& frame) const {
@@ -2854,6 +2911,8 @@ PostProcessStageId Renderer::registerCustomStagePipelines(const ShaderVariants& 
     customEmission_.push_back(nullptr);     // set by the path overload iff the shader has an emission() body
     customEmissionRect_.push_back(nullptr); // set by the path overload iff the shader has an emission() body
     customHistoryConsumer_.push_back(historyConsumer ? 1 : 0);
+    customHistoryRect_.push_back(nullptr);       // set by the path overload iff the stage has history + sprite
+    customHistoryRectBelow_.push_back(nullptr);  //   variants (the Below-scope peer)
     return id;
 }
 
@@ -2901,13 +2960,20 @@ PostProcessStageId Renderer::registerPostProcessStage(LiteralPath shaderPath) {
     // its sprite-inline pipeline so a sprite can carry this custom effect (Layer-scope, inline in the sprite
     // fragment). Absent the variant this stays null and the sprite skips the effect (a visible warning).
     if (const ShaderVariants* sprite = detail::findSpriteShaderVariants(path)) {
-        customSprite_[static_cast<std::size_t>(id)] = buildSpriteStagePipeline(*sprite);
+        customSprite_[static_cast<std::size_t>(id)] = buildSpriteStagePipeline(*sprite, historyConsumer);
     }
     // If the shader has a SPRITE-BELOW variant (same eligibility as the sprite variant), build its scene-facing
     // below-custom pipeline so a sprite can carry this custom effect at Below scope (distort / grade the scene
     // through the silhouette). Absent the variant this stays null and a Below-scope Custom effect is skipped.
     if (const ShaderVariants* below = detail::findSpriteBelowShaderVariants(path)) {
-        customSpriteBelow_[static_cast<std::size_t>(id)] = buildSpriteBelowStagePipeline(*below);
+        customSpriteBelow_[static_cast<std::size_t>(id)] = buildSpriteBelowStagePipeline(*below, historyConsumer);
+    }
+    // A history stage on a sprite writes what it retains there through its fill pipelines, one per scope.
+    if (const ShaderVariants* rect = detail::findHistoryRectShaderVariants(path)) {
+        customHistoryRect_[static_cast<std::size_t>(id)] = buildHistoryRectPipeline(*rect, /*below=*/false);
+    }
+    if (const ShaderVariants* rect = detail::findHistoryRectBelowShaderVariants(path)) {
+        customHistoryRectBelow_[static_cast<std::size_t>(id)] = buildHistoryRectPipeline(*rect, /*below=*/true);
     }
     // Emission consumer: record the dispatch flag (the pipelines above were already built at the 2-sampler
     // layout for it), and build its own EXTRACT pipeline if the shader defines an `emission()` body. Absent
@@ -2922,7 +2988,8 @@ PostProcessStageId Renderer::registerPostProcessStage(LiteralPath shaderPath) {
         // Below-scope Custom lens's field is scene-authored. Non-null iff the frame-class extract is (both key
         // off the same emission() body). Absent it, a below Custom lens fills its field through the stock rect.
         if (const ShaderVariants* rect = detail::findEmissionRectShaderVariants(path)) {
-            customEmissionRect_[static_cast<std::size_t>(id)] = buildCustomEmissionRectPipeline(*rect);
+            customEmissionRect_[static_cast<std::size_t>(id)] =
+                buildCustomEmissionRectPipeline(*rect, historyConsumer);
         }
     }
     return id;
@@ -2961,15 +3028,18 @@ SDL_GPUGraphicsPipeline* Renderer::buildCustomEmissionExtractPipeline(const Shad
     return built;
 }
 
-SDL_GPUGraphicsPipeline* Renderer::buildCustomEmissionRectPipeline(const ShaderVariants& rectFragment) {
+SDL_GPUGraphicsPipeline* Renderer::buildCustomEmissionRectPipeline(const ShaderVariants& rectFragment,
+                                                                    bool historyConsumer) {
     // The rect-instanced below extract vertex stage (one storage buffer of GpuEmissionExtract records, no
     // uniform — the sprite-path idiom that dodges Metal's vertex storage+uniform [[buffer]] collision) + the
     // shader's `<ns>_emission_rect` fragment. Resource contract: 1 sampled scene + sampler, 1 storage texture
     // (the sprite-effect records, for the stage's own params), 1 uniform (the compose scale). No blend: each
-    // field owns its rect and the extract writes it outright. Target format matches emission0_.
+    // field owns its rect and the extract writes it outright. Target format matches emission0_. A history stage's
+    // reads the sprite-history store, its coverage and its rect table as three more storage textures.
     SDL_GPUShader* vertex =
         createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::emission_extract_rect_vert, 0, 0, 0, 1);
-    SDL_GPUShader* fragShader = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, rectFragment, 1, 1, 1);
+    SDL_GPUShader* fragShader =
+        createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, rectFragment, 1, historyConsumer ? 4u : 1u, 1);
 
     SDL_GPUColorTargetDescription colorTarget{};
     colorTarget.format = kViewportColorFormat;
@@ -3095,15 +3165,18 @@ SDL_GPUGraphicsPipeline* Renderer::buildGatherStagePipeline(const ShaderVariants
     return built;
 }
 
-SDL_GPUGraphicsPipeline* Renderer::buildSpriteStagePipeline(const ShaderVariants& spriteFragment) {
+SDL_GPUGraphicsPipeline* Renderer::buildSpriteStagePipeline(const ShaderVariants& spriteFragment,
+                                                             bool historyConsumer) {
     // The engine's sprite VERTEX stage (one storage buffer of GpuSprite records, no uniform) + the shader's
     // SPRITE fragment variant — the sprite fragment with this shader's body injected at its Custom step. The
     // resource contract and alpha blend match the stock sprite pipeline exactly (1 sampler + 5 storage
     // textures + 1 uniform), so a run draws through this pipeline identically to the stock one. The emission
     // atlas, its sampler and its rect table are part of that contract whether or not a given custom body sits
-    // beside a region Bloom — one layout, every variant.
+    // beside a region Bloom — one layout, every variant. A history stage's reads the sprite-history store, its
+    // coverage and its rect table as three more storage textures.
     SDL_GPUShader* vertex   = createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::sprite_vert, 0, 0, 0, 1);
-    SDL_GPUShader* fragment = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, spriteFragment, 1, 5, 1);
+    SDL_GPUShader* fragment =
+        createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, spriteFragment, 1, historyConsumer ? 8u : 5u, 1);
 
     SDL_GPUColorTargetDescription colorTarget{};
     colorTarget.format                            = kViewportColorFormat;
@@ -3133,16 +3206,19 @@ SDL_GPUGraphicsPipeline* Renderer::buildSpriteStagePipeline(const ShaderVariants
     return built;
 }
 
-SDL_GPUGraphicsPipeline* Renderer::buildSpriteBelowStagePipeline(const ShaderVariants& belowFragment) {
+SDL_GPUGraphicsPipeline* Renderer::buildSpriteBelowStagePipeline(const ShaderVariants& belowFragment,
+                                                                  bool historyConsumer) {
     // The engine's sprite VERTEX stage (one storage buffer of GpuSprite records, no uniform) + the shader's
     // SPRITE_BELOW fragment variant — the below sprite fragment (scene sampler + emission atlas + coverage
     // stores + effect records + the rect table) with this shader's body injected at its Below-custom hook
     // (sampleSource reads the scene). The resource contract (2 samplers + 5 storage textures + 1 uniform) and
     // blend (premultiplied-into-a-transparent-scratch) match the stock spriteBelow_ pipeline exactly, so a
     // below run draws through this pipeline identically to the built-in one. Both emission bindings are part
-    // of that contract whether or not a given custom body glows — one layout, every variant.
+    // of that contract whether or not a given custom body glows — one layout, every variant. A history stage's
+    // reads the sprite-history store, its coverage and its rect table as three more storage textures.
     SDL_GPUShader* vertex   = createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::sprite_vert, 0, 0, 0, 1);
-    SDL_GPUShader* fragment = createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, belowFragment, 2, 5, 1);
+    SDL_GPUShader* fragment =
+        createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, belowFragment, 2, historyConsumer ? 8u : 5u, 1);
 
     SDL_GPUColorTargetDescription colorTarget{};
     colorTarget.format                            = kViewportColorFormat;
@@ -3169,6 +3245,39 @@ SDL_GPUGraphicsPipeline* Renderer::buildSpriteBelowStagePipeline(const ShaderVar
     SDL_ReleaseGPUShader(device_, vertex);
     SDL_ReleaseGPUShader(device_, fragment);
     if (!built) fail("SDL_CreateGPUGraphicsPipeline (sprite below-custom) failed");
+    return built;
+}
+
+SDL_GPUGraphicsPipeline* Renderer::buildHistoryRectPipeline(const ShaderVariants& rectFragment, bool below) {
+    // The sprite_history vertex stage (one storage buffer of GpuSprite records re-expressed for the store, no
+    // uniform) + the stage's fill fragment, at the bindings of the sprite pass it mirrors: the sprite fragment's
+    // (one sampler) at Layer scope, the lens fragment's (two samplers) at Below scope, each with the retained
+    // store's three storage textures after its own five. Two targets, neither blended: the store slice and its
+    // coverage slice hold exactly what the pass writes.
+    SDL_GPUShader* vertex =
+        createShader(device_, SDL_GPU_SHADERSTAGE_VERTEX, shaders::sprite_history_vert, 0, 0, 0, 1);
+    SDL_GPUShader* fragment =
+        createShader(device_, SDL_GPU_SHADERSTAGE_FRAGMENT, rectFragment, below ? 2u : 1u, 8, 1);
+
+    SDL_GPUColorTargetDescription targets[2]{};
+    targets[0].format = kViewportColorFormat;
+    targets[1].format = kHistoryCoverageFormat;
+
+    SDL_GPUGraphicsPipelineCreateInfo pipeline{};
+    pipeline.vertex_shader                         = vertex;
+    pipeline.fragment_shader                       = fragment;
+    pipeline.primitive_type                        = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pipeline.rasterizer_state.fill_mode            = SDL_GPU_FILLMODE_FILL;
+    pipeline.rasterizer_state.cull_mode            = SDL_GPU_CULLMODE_NONE;
+    pipeline.rasterizer_state.front_face           = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+    pipeline.multisample_state.sample_count        = SDL_GPU_SAMPLECOUNT_1;
+    pipeline.target_info.color_target_descriptions = targets;
+    pipeline.target_info.num_color_targets         = 2;
+    SDL_GPUGraphicsPipeline* built = SDL_CreateGPUGraphicsPipeline(device_, &pipeline);
+
+    SDL_ReleaseGPUShader(device_, vertex);
+    SDL_ReleaseGPUShader(device_, fragment);
+    if (!built) fail("SDL_CreateGPUGraphicsPipeline (sprite history fill) failed");
     return built;
 }
 
@@ -4145,6 +4254,18 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         if (spriteArtHasField[idx] && emissionRects_) return emissionRects_;
         return ensureIdleEmissionAtlas() ? emissionRectsIdle_ : nullptr;
     };
+    // What a history stage's sprite passes read for sampleHistory(): the retained half of the sprite-history store
+    // — its store, coverage and rect table — or the stand-ins where that half has none.
+    auto spriteHistoryReads = [&](SDL_GPUTexture* (&out)[3]) {
+        const SpriteHistoryHalf& h = spriteHistory_.retained;
+        out[0] = h.store ? h.store : spriteHistoryIdleStore_;
+        out[1] = h.coverage ? h.coverage : spriteHistoryIdleCoverage_;
+        out[2] = h.rects ? h.rects : spriteHistoryIdleRects_;
+    };
+    const auto spriteStageKeepsHistory = [&](int pipelineKey) {
+        const std::size_t cid = static_cast<std::size_t>(pipelineKey - 1);
+        return pipelineKey > 0 && cid < customHistoryConsumer_.size() && customHistoryConsumer_[cid] != 0;
+    };
     // Every sprite's flattened effect run, accumulated frame-wide into one storage buffer (spriteFxBuf_).
     // Each GpuSprite carries its absolute fxOffset/fxCount into this, so the single buffer bound on every
     // sprite draw serves all layers and runs regardless of which per-layer buffer the GpuSprite lives in.
@@ -4542,6 +4663,51 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         return out;
     };
 
+    // A history stage on a sprite asks the sprite-history store for a rect: one ask per step of the stage the
+    // sprite runs, at either scope, each naming the step's record (where its retained row seats) and carrying the
+    // sprite's record with the step's index in its flags word, as an emission raster's copy does (the fill pass
+    // draws it). Steps of one stage at one scope on one sprite share a key and so a rect. A sprite whose key is
+    // empty or shared frame-wide retains nothing: it asks for no rect, and its steps read the source.
+    struct SpriteHistoryAsk {
+        SpriteHistoryKey key;
+        std::size_t      layer      = 0;
+        std::size_t      storeIndex = 0;
+        GpuSprite        instance{};
+        PixelBox         footprint{};
+        Transform        map{};
+    };
+    std::vector<SpriteHistoryAsk> historyAsks;
+    std::unordered_map<std::string_view, int> spriteKeyUses;
+    for (const DrawLayer& l : frame.layers)
+        if (const auto* sprites = std::get_if<SpriteContent>(&l.content))
+            for (const Sprite& sp : sprites->sprites) ++spriteKeyUses[std::string_view(sp.key)];
+    const auto spriteRetains = [&](const Sprite& sp) {
+        const std::string_view key = sp.key;
+        return !key.empty() && spriteKeyUses[key] == 1;
+    };
+    const auto askSpriteHistory = [&](const Sprite& sp, std::size_t layerIdx, int pipelineKey, bool below,
+                                      const std::vector<KeptCustom>& kept, std::size_t sliceBase,
+                                      const GpuSprite& record, const Transform& map) {
+        if (!spriteStageKeepsHistory(pipelineKey) || !spriteRetains(sp)) return;
+        const std::size_t cid = static_cast<std::size_t>(pipelineKey - 1);
+        const PixelBox footprint = spriteFootprint(record, viewport_.width, viewport_.height);
+        for (const KeptCustom& k : kept) {
+            GpuSprite instance = record;
+            instance.flags |= (static_cast<std::uint32_t>(k.record) & kSpriteEmissionIndexMask)
+                              << kSpriteEmissionIndexShift;
+            instance.row0[3] = 1.0f;
+            historyAsks.push_back(SpriteHistoryAsk{
+                .key        = SpriteHistoryKey{.sprite = std::string(std::string_view(sp.key)),
+                                               .stage  = static_cast<std::uint32_t>(cid),
+                                               .below  = below},
+                .layer      = layerIdx,
+                .storeIndex = sliceBase + k.record,
+                .instance   = instance,
+                .footprint  = footprint,
+                .map        = map});
+        }
+    };
+
     // Build + upload each SPRITES layer's GpuSprite storage buffer (each sprite carries its own atlas +
     // palette handle, baked into the record). Grow-only: the buffer is recreated only when this frame's
     // sprite count exceeds the slot's capacity; otherwise it is reused and overwritten in place.
@@ -4680,6 +4846,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     bs.fxOffset  = static_cast<std::uint32_t>(fxStore.size());
                     bs.fxCount   = static_cast<std::uint32_t>(bfx.size());
                     fxStore.insert(fxStore.end(), bfx.begin(), bfx.end());
+                    askSpriteHistory(s, idx, belowKey, /*below=*/true, below.kept, bs.fxOffset, bs,
+                                     spriteHistoryScreenMap(viewport_.width, viewport_.height));
                     belowSprites.push_back(bs);
                     belowKeys.push_back(belowKey);
                 }
@@ -4757,6 +4925,9 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     records.back().fxOffset = static_cast<std::uint32_t>(fxStore.size());
                     records.back().fxCount  = static_cast<std::uint32_t>(realFxCount);  // excludes the synthetics
                     fxStore.insert(fxStore.end(), fx.begin(), fx.end());
+                    askSpriteHistory(s, idx, pipelineKey, /*below=*/false, keptCustom, records.back().fxOffset,
+                                     records.back(),
+                                     spriteHistoryQuadMap(records.back(), viewport_.width, viewport_.height));
 
                     // One emission instance per demand: a copy of the sprite's art record naming that step
                     // in its flags word. Its light is read INSIDE the art fragment, which applies the layer
@@ -5222,6 +5393,210 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             }
         }
     }
+    // ── Sprite history: seat each step's retained row, pack the pending store, and build the fill instances ──
+    // Each step reads the row its key holds in the RETAINED half (seatSpriteHistoryRow), so every sprite pass reads
+    // what the last compose before the tick wrote. A compose that is not a capture then packs every ask's key into
+    // the PENDING half afresh, the way a layer's emission fields are packed — onto as many sheets as it takes — and
+    // writes its rect table; each layer's fill pass draws its asks' instances into their rects. A capture packs and
+    // fills nothing.
+    struct HistoryFillRun {
+        int            sheet  = 0;
+        std::uint32_t  stage  = 0;
+        bool           below  = false;
+        SDL_GPUBuffer* buffer = nullptr;
+        int            count  = 0;
+    };
+    std::vector<std::vector<HistoryFillRun>> layerHistoryFills(frame.layers.size());
+    std::vector<bool>                        historySheetFilled;
+    if (!historyAsks.empty()) {
+        std::vector<SpriteHistoryDemand> demands;
+        std::vector<SpriteHistoryKey>    demandKeys;
+        std::vector<std::size_t>         demandOf(historyAsks.size(), 0);
+        {
+            std::unordered_map<SpriteHistoryKey, std::size_t, SpriteHistoryKeyHash> demandAt;
+            for (std::size_t i = 0; i < historyAsks.size(); ++i) {
+                const SpriteHistoryAsk& ask = historyAsks[i];
+                const auto [it, fresh] = demandAt.try_emplace(ask.key, demands.size());
+                if (fresh) {
+                    demands.push_back(spriteHistoryDemand(ask.footprint, ask.map));
+                    demandKeys.push_back(ask.key);
+                }
+                demandOf[i] = it->second;
+            }
+        }
+        for (const SpriteHistoryAsk& ask : historyAsks) {
+            const auto r = spriteHistory_.retained.rowOf.find(ask.key);
+            const int row = r == spriteHistory_.retained.rowOf.end() ? 0 : r->second + 1;
+            if (ask.storeIndex < fxStore.size()) seatSpriteHistoryRow(fxStore[ask.storeIndex], row);
+        }
+
+        if (!capture) {
+            SpriteHistoryHalf& pend = spriteHistory_.pending;
+            pend.rowOf.clear();
+            std::vector<EmissionPlacement> placements(demands.size());
+            std::vector<int>               sheetOf(demands.size(), -1);
+            int wantW = 0, wantH = 0, wantSheets = 0;
+            std::vector<std::size_t> pendingIdx(demands.size());
+            for (std::size_t i = 0; i < pendingIdx.size(); ++i) pendingIdx[i] = i;
+            while (!pendingIdx.empty()) {
+                std::vector<EmissionDemand> fields;
+                fields.reserve(pendingIdx.size());
+                for (const std::size_t i : pendingIdx) fields.push_back(demands[i].field);
+                EmissionAtlasPlan plan;
+                for (int ceiling = 256;; ceiling <<= 1) {
+                    plan = planEmissionAtlas(std::span<const EmissionDemand>{fields}, ceiling);
+                    if (plan.dropped == 0 || ceiling >= kEmissionAtlasMaxSize) break;
+                }
+                std::vector<std::size_t> leftover;
+                for (std::size_t k = 0; k < pendingIdx.size(); ++k) {
+                    if (plan.placements[k].page < 0) { leftover.push_back(pendingIdx[k]); continue; }
+                    placements[pendingIdx[k]] = plan.placements[k];
+                    sheetOf[pendingIdx[k]]    = wantSheets;
+                }
+                if (leftover.size() == pendingIdx.size()) {
+                    // Larger on its own than a whole sheet, so no sheet would hold it. Reported by count, as the
+                    // emission fields are, so a scene in this state does not log every frame.
+                    if (static_cast<int>(leftover.size()) != spriteHistory_.dropReported) {
+                        spriteHistory_.dropReported = static_cast<int>(leftover.size());
+                        SDL_Log("retropp: %zu sprite history image(s) are larger than a %d-square sheet on their "
+                                "own; those stages retain nothing",
+                                leftover.size(), kEmissionAtlasMaxSize);
+                    }
+                    break;
+                }
+                ++wantSheets;
+                wantW      = std::max(wantW, plan.width);
+                wantH      = std::max(wantH, plan.height);
+                pendingIdx = std::move(leftover);
+            }
+            if (pendingIdx.empty()) spriteHistory_.dropReported = 0;
+
+            if (wantSheets > 0) {
+                // Demand-proportional, in both directions: grow to the pack at once, step back down after a
+                // sustained run of packs that fit in half of the store.
+                constexpr int kSpriteHistoryQuietFrames = 120;
+                const bool fitsInHalf = pend.width > 0 && wantW * 2 <= pend.width && wantH * 2 <= pend.height;
+                spriteHistory_.quiet  = fitsInHalf ? spriteHistory_.quiet + 1 : 0;
+                const bool shrink     = spriteHistory_.quiet >= kSpriteHistoryQuietFrames;
+                if (shrink) spriteHistory_.quiet = 0;
+                const int width  = shrink ? wantW : std::max(wantW, pend.width);
+                const int height = shrink ? wantH : std::max(wantH, pend.height);
+                const int sheets = shrink ? wantSheets : std::max(wantSheets, pend.sheets);
+                const int rows   = shrink ? static_cast<int>(demands.size())
+                                          : std::max(static_cast<int>(demands.size()), pend.rows);
+                const auto make = [&](SDL_GPUTextureType type, SDL_GPUTextureFormat format, int w, int h, int layers) {
+                    SDL_GPUTextureCreateInfo ti{};
+                    ti.type                 = type;
+                    ti.format               = format;
+                    ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_GRAPHICS_STORAGE_READ;
+                    ti.width                = static_cast<Uint32>(w);
+                    ti.height               = static_cast<Uint32>(h);
+                    ti.layer_count_or_depth = static_cast<Uint32>(layers);
+                    ti.num_levels           = 1;
+                    ti.sample_count         = SDL_GPU_SAMPLECOUNT_1;
+                    SDL_GPUTexture* t = SDL_CreateGPUTexture(device_, &ti);
+                    if (!t) fail("SDL_CreateGPUTexture (sprite history store) failed");
+                    return t;
+                };
+                if (!pend.store || pend.width != width || pend.height != height || pend.sheets != sheets) {
+                    if (pend.store) SDL_ReleaseGPUTexture(device_, pend.store);
+                    if (pend.coverage) SDL_ReleaseGPUTexture(device_, pend.coverage);
+                    pend.store    = make(SDL_GPU_TEXTURETYPE_2D_ARRAY, kViewportColorFormat, width, height, sheets);
+                    pend.coverage = make(SDL_GPU_TEXTURETYPE_2D_ARRAY, kHistoryCoverageFormat, width, height, sheets);
+                    pend.width    = width;
+                    pend.height   = height;
+                    pend.sheets   = sheets;
+                }
+                if (!pend.rects || pend.rows != rows) {
+                    if (pend.rects) SDL_ReleaseGPUTexture(device_, pend.rects);
+                    pend.rects = make(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,
+                                      kHistoryRectTexels, rows, 1);
+                    pend.rows  = rows;
+                }
+
+                // The rect table: one row per demand, placed or not, so a row index is a demand index.
+                std::vector<Vec4> texels;
+                texels.reserve(demands.size() * kHistoryRectTexels);
+                for (std::size_t d = 0; d < demands.size(); ++d) {
+                    HistoryRectEntry e{};
+                    if (sheetOf[d] >= 0) {
+                        e = historyRectEntry(demands[d], placements[d], sheetOf[d]);
+                        pend.rowOf[demandKeys[d]] = static_cast<int>(d);
+                    }
+                    texels.push_back(Vec4{e.offsetX, e.offsetY, e.innerX, e.innerY});
+                    texels.push_back(Vec4{e.innerW, e.innerH, e.sheet, 0.0f});
+                    texels.push_back(Vec4{e.map.m00, e.map.m01, e.map.m02, 0.0f});
+                    texels.push_back(Vec4{e.map.m10, e.map.m11, e.map.m12, 0.0f});
+                    texels.push_back(Vec4{e.map.m20, e.map.m21, e.map.m22, 0.0f});
+                }
+                const Uint32 bytes = static_cast<Uint32>(texels.size()) * static_cast<Uint32>(sizeof(Vec4));
+                SDL_GPUTransferBufferCreateInfo tbInfo{};
+                tbInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+                tbInfo.size  = bytes;
+                SDL_GPUTransferBuffer* transfer = SDL_CreateGPUTransferBuffer(device_, &tbInfo);
+                if (!transfer) fail("SDL_CreateGPUTransferBuffer (sprite history rect table) failed");
+                void* mapped = SDL_MapGPUTransferBuffer(device_, transfer, false);
+                if (!mapped) fail("SDL_MapGPUTransferBuffer (sprite history rect table) failed");
+                std::memcpy(mapped, texels.data(), bytes);
+                SDL_UnmapGPUTransferBuffer(device_, transfer);
+                if (!copy) copy = SDL_BeginGPUCopyPass(cmd);
+                SDL_GPUTextureTransferInfo src{};
+                src.transfer_buffer = transfer;
+                src.offset          = 0;
+                src.pixels_per_row  = static_cast<Uint32>(kHistoryRectTexels);
+                src.rows_per_layer  = static_cast<Uint32>(demands.size());
+                SDL_GPUTextureRegion dst{};
+                dst.texture = pend.rects;
+                dst.w       = static_cast<Uint32>(kHistoryRectTexels);
+                dst.h       = static_cast<Uint32>(demands.size());
+                dst.d       = 1;
+                SDL_UploadToGPUTexture(copy, &src, &dst, false);
+                scratch.transfers.push_back(transfer);
+
+                // The fill instances, grouped by (layer, sheet, stage, scope) in ask order: each ask's record
+                // re-expressed for its rect, the rect's offset in its last two words. Two steps sharing a key draw
+                // into one rect in record order, so where they overlap the later one's value is retained.
+                struct FillGroup {
+                    std::size_t            layer = 0;
+                    HistoryFillRun         run{};
+                    std::vector<GpuSprite> instances;
+                };
+                std::vector<FillGroup> groups;
+                for (std::size_t i = 0; i < historyAsks.size(); ++i) {
+                    const SpriteHistoryAsk& ask = historyAsks[i];
+                    const std::size_t       d   = demandOf[i];
+                    if (sheetOf[d] < 0) continue;
+                    const HistoryRectEntry e  = historyRectEntry(demands[d], placements[d], sheetOf[d]);
+                    const int              dx = static_cast<int>(e.offsetX), dy = static_cast<int>(e.offsetY);
+                    GpuSprite instance = spriteAtlasInstance(ask.instance, viewport_.width, viewport_.height,
+                                                             pend.width, pend.height, dx, dy);
+                    instance.fxPad0 = static_cast<std::uint32_t>(static_cast<std::int32_t>(dx));
+                    instance.fxPad1 = static_cast<std::uint32_t>(static_cast<std::int32_t>(dy));
+                    auto it = std::find_if(groups.begin(), groups.end(), [&](const FillGroup& g) {
+                        return g.layer == ask.layer && g.run.sheet == sheetOf[d] && g.run.stage == ask.key.stage &&
+                               g.run.below == ask.key.below;
+                    });
+                    if (it == groups.end()) {
+                        groups.push_back(FillGroup{.layer = ask.layer,
+                                                   .run   = HistoryFillRun{.sheet = sheetOf[d],
+                                                                           .stage = ask.key.stage,
+                                                                           .below = ask.key.below}});
+                        it = std::prev(groups.end());
+                    }
+                    it->instances.push_back(instance);
+                }
+                for (FillGroup& g : groups) {
+                    g.run.count  = static_cast<int>(g.instances.size());
+                    g.run.buffer = uploadSpriteRun(spriteRunSlot++, g.instances.data(), g.run.count);
+                    layerHistoryFills[g.layer].push_back(g.run);
+                }
+                historySheetFilled.assign(static_cast<std::size_t>(pend.sheets), false);
+            }
+        }
+    }
+    if (!capture) spriteHistory_.pending.written = true;
+    if (!capture && historyAsks.empty()) spriteHistory_.pending.rowOf.clear();
+
     // ── Sprite-effect store: pack every sprite's flattened effect records into one storage texture ──
     // Ten RGBA32F texels per record, one record per ROW (10 wide) — the sprite fragment Loads a record's
     // texels by (chunk, fxOffset + i). The head chunk's four uint fields are stored as float-valued ints
@@ -5583,6 +5958,11 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         SDL_BindGPUVertexStorageBuffers(pass, 0, &buffer, 1);
         SDL_BindGPUFragmentSamplers(pass, 0, &fieldBind, 1);           // the emission atlas (t0/s0)
         SDL_BindGPUFragmentStorageTextures(pass, 0, fragStorage, 5);   // +fx (t4), +rects (t5)
+        if (spriteStageKeepsHistory(pipelineKey)) {
+            SDL_GPUTexture* history[3];
+            spriteHistoryReads(history);
+            SDL_BindGPUFragmentStorageTextures(pass, 5, history, 3);   // the retained store (t6..t8)
+        }
         SDL_PushGPUFragmentUniformData(cmd, 0, &fu, sizeof(fu));
         SDL_DrawGPUPrimitives(pass, 6, static_cast<Uint32>(count), 0, 0);
     };
@@ -6795,6 +7175,11 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 SDL_BindGPUVertexStorageBuffers(pass, 0, &run.buf, 1);
                 SDL_BindGPUFragmentSamplers(pass, 0, &scene, 1);
                 SDL_BindGPUFragmentStorageTextures(pass, 0, &spriteFxStore_, 1);
+                if (spriteStageKeepsHistory(static_cast<int>(sid) + 1)) {
+                    SDL_GPUTexture* history[3];
+                    spriteHistoryReads(history);
+                    SDL_BindGPUFragmentStorageTextures(pass, 1, history, 3);   // the retained store (t2..t4)
+                }
                 SDL_PushGPUFragmentUniformData(cmd, 0, &eu, sizeof(eu));
                 SDL_DrawGPUPrimitives(pass, 6, static_cast<Uint32>(run.count), 0, 0);
             }
@@ -6934,6 +7319,74 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         }
     };
 
+    // Write this layer's history sprites' retained values into the pending sprite-history store: one pass per sheet
+    // their rects are on — CLEAR on the frame's first fill of that sheet, LOAD after — with one instanced draw per
+    // (stage, scope). A Layer-scope fill reads what the sprite pass reads (the art, the layer's emission fields)
+    // at compose scale 1, the store being a viewport-resolution image; a Below-scope fill reads the scene beneath
+    // this layer, which is why it runs before the lenses distort it. Both read the retained store for
+    // sampleHistory(), as the sprite passes do.
+    auto fillSpriteHistory = [&](std::size_t idx) {
+        const std::vector<HistoryFillRun>& runs = layerHistoryFills[idx];
+        if (runs.empty()) return;
+        if (!atlasStore_ || !paletteStore_ || !atlasRegionStore_ || !spriteFxStore_) return;
+        SpriteHistoryHalf& pend  = spriteHistory_.pending;
+        SDL_GPUTexture*    field = spriteArtFieldFor(idx);
+        SDL_GPUTexture*    rects = spriteArtRectsFor(idx);
+        if (!field || !rects || !pend.store || !pend.coverage) return;
+        closeBatch();
+        if (std::any_of(runs.begin(), runs.end(), [](const HistoryFillRun& r) { return r.below; }))
+            ensureTargetInitialized();   // target_ holds the scene beneath — what a lens's stage reads
+        SDL_GPUTexture* history[3];
+        spriteHistoryReads(history);
+        SDL_GPUTexture* storage[8] = {atlasStore_, paletteStore_, atlasRegionStore_, spriteFxStore_, rects,
+                                      history[0], history[1], history[2]};
+        SpriteFragUniforms fu{};
+        fu.tilePx        = static_cast<float>(kTilePx);
+        fu.alpha         = 1.0f;  // neutral: what a stage retains is its value, before any layer or sprite alpha
+        fu.paletteStoreW = static_cast<float>(kPaletteStoreWidth);
+        fu.evalSnap      = snapF;
+        std::vector<int> sheets;
+        for (const HistoryFillRun& r : runs)
+            if (std::find(sheets.begin(), sheets.end(), r.sheet) == sheets.end()) sheets.push_back(r.sheet);
+        for (const int sheet : sheets) {
+            const bool loaded = static_cast<std::size_t>(sheet) < historySheetFilled.size() &&
+                                historySheetFilled[static_cast<std::size_t>(sheet)];
+            SDL_GPUColorTargetInfo t[2]{};
+            t[0].texture = pend.store;
+            t[1].texture = pend.coverage;
+            for (SDL_GPUColorTargetInfo& c : t) {
+                c.layer_or_depth_plane = static_cast<Uint32>(sheet);
+                c.clear_color          = SDL_FColor{0.0f, 0.0f, 0.0f, 0.0f};
+                c.load_op              = loaded ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR;
+                c.store_op             = SDL_GPU_STOREOP_STORE;
+            }
+            if (static_cast<std::size_t>(sheet) < historySheetFilled.size())
+                historySheetFilled[static_cast<std::size_t>(sheet)] = true;
+            SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, t, 2, nullptr);
+            for (const HistoryFillRun& r : runs) {
+                if (r.sheet != sheet || !r.buffer || r.count <= 0) continue;
+                const std::vector<SDL_GPUGraphicsPipeline*>& pipes =
+                    r.below ? customHistoryRectBelow_ : customHistoryRect_;
+                if (r.stage >= pipes.size() || !pipes[r.stage]) continue;
+                SDL_BindGPUGraphicsPipeline(pass, pipes[r.stage]);
+                SDL_BindGPUVertexStorageBuffers(pass, 0, &r.buffer, 1);
+                if (r.below) {
+                    const SDL_GPUTextureSamplerBinding binds[2] = {{target_, sampler_}, {field, bilinear_}};
+                    SDL_BindGPUFragmentSamplers(pass, 0, binds, 2);
+                    fu.composeScale = static_cast<float>(composeScale_);
+                } else {
+                    const SDL_GPUTextureSamplerBinding bind{field, bilinear_};
+                    SDL_BindGPUFragmentSamplers(pass, 0, &bind, 1);
+                    fu.composeScale = 1.0f;
+                }
+                SDL_BindGPUFragmentStorageTextures(pass, 0, storage, 8);
+                SDL_PushGPUFragmentUniformData(cmd, 0, &fu, sizeof(fu));
+                SDL_DrawGPUPrimitives(pass, 6, static_cast<Uint32>(r.count), 0, 0);
+            }
+            SDL_EndGPURenderPass(pass);
+        }
+    };
+
     auto runBelowSprites = [&](std::size_t idx) {
         const std::vector<SpriteBelowRunGpu>& runs = spriteBelowRuns[idx];
         if (runs.empty()) return;
@@ -6975,6 +7428,11 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             SDL_BindGPUVertexStorageBuffers(pass, 0, &run.buffer, 1);
             SDL_BindGPUFragmentSamplers(pass, 0, sceneBinds, 2);
             SDL_BindGPUFragmentStorageTextures(pass, 0, fragStorage, 5);
+            if (spriteStageKeepsHistory(run.pipelineKey)) {
+                SDL_GPUTexture* history[3];
+                spriteHistoryReads(history);
+                SDL_BindGPUFragmentStorageTextures(pass, 5, history, 3);   // the retained store (t7..t9)
+            }
             SDL_PushGPUFragmentUniformData(cmd, 0, &fu, sizeof(fu));
             SDL_DrawGPUPrimitives(pass, 6, static_cast<Uint32>(run.count), 0, 0);
             SDL_EndGPURenderPass(pass);
@@ -7171,6 +7629,10 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // extract of the accumulator, so this must come after the scene beneath is composited and before the
         // lenses distort it — which is exactly here.
         prepareEmissionFields(idx);
+
+        // This layer's history sprites write what their stages retain, from the same inputs the sprite passes
+        // below read: after the fields, before the lenses change the scene beneath.
+        fillSpriteHistory(idx);
 
         // Below-scope sprites distort the scene beneath this layer (confined to their silhouettes) BEFORE the
         // layer's own content composites — so the art rides on top of the distortion. A no-op unless the

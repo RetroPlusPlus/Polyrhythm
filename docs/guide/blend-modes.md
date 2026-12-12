@@ -284,6 +284,7 @@ The rules of the sprite path:
 
 - **One custom shader per sprite.** The sprite draws through the pipeline of its first Custom effect, in its chain and then in its regions; a second, different custom shader, in its chain or in a region, is skipped (with a log line). The same shader used twice is fine.
 - **A Custom effect in a region** runs the shader inside the region's shape ∩ the silhouette and grades its result over the pixel under the region's alpha and blend, as every region effect does.
+- **A `// @retropp:history` stage on a sprite** keeps its history in the sprite's own pixels, so what it retained moves with the sprite — see [History: a custom stage's previous frame](rendering.md#history-a-custom-stages-previous-frame).
 - **Float params, up to 128 bytes.** A shader whose cbuffer carries an `int` / `uint` field, or is declared
   `// @retropp:no-sprite`, has no sprite variant and can't run on a sprite (its layer / Below use is unaffected);
   a sprite carrying it skips the effect.
@@ -330,7 +331,7 @@ The rules of the below-scope path:
 
 ### A custom shader as a lens
 
-A `Custom` effect at `Below` scope runs a registered game shader over the **scene** through the silhouette: its `sampleSource(uv)` reads the composited scene beneath the layer (not the sprite's art), so a shader written as a frame post-process works unchanged as a silhouette-confined lens. This is the same shader and the same registration as a `Layer`-scope custom effect — only `.scope` differs (the platform builds a scene-reading variant automatically; a `// @retropp:no-sprite` or int/uint-param shader has none, and the effect is skipped with a log line). A custom lens composes with the built-in Below steps in list order, and a `Custom` effect inside a lens's region grades the scene over that region.
+A `Custom` effect at `Below` scope runs a registered game shader over the **scene** through the silhouette: its `sampleSource(uv)` reads the composited scene beneath the layer (not the sprite's art), so a shader written as a frame post-process works unchanged as a silhouette-confined lens. This is the same shader and the same registration as a `Layer`-scope custom effect — only `.scope` differs (the platform builds a scene-reading variant automatically; a `// @retropp:no-sprite` or int/uint-param shader has none, and the effect is skipped with a log line). A custom lens composes with the built-in Below steps in list order, and a `Custom` effect inside a lens's region grades the scene over that region. A `// @retropp:history` lens keeps its history on the screen, where the lens stood when it wrote it — see [History: a custom stage's previous frame](rendering.md#history-a-custom-stages-previous-frame).
 
 ```cpp
 // The SAME shader you'd register for a Layer-scope custom effect — its sampleSource() now reads the scene.

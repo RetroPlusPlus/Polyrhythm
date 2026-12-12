@@ -384,7 +384,7 @@ set(RETROPP_SHADER_INCLUDES "${RETROPP_SHADER_INCLUDES}"
 # and the <ns>.h header the renderer/consumer #includes; SRC is the .hlsl path; OUT is the header path;
 # HEADERS_VAR (optional) names a list variable in the caller's scope to append OUT to.
 function(retropp_generate_shader)
-    cmake_parse_arguments(_gs "BATCHED;GATHER;SPRITE;SPRITE_BELOW;EMISSION;EMISSION_EXTRACT;EMISSION_RECT;EMISSION_CONSUMER;HISTORY;HISTORY_BODY;HISTORY_CONSUMER;ADDITIVE"
+    cmake_parse_arguments(_gs "BATCHED;GATHER;SPRITE;SPRITE_BELOW;EMISSION;EMISSION_EXTRACT;EMISSION_RECT;EMISSION_CONSUMER;HISTORY;HISTORY_BODY;HISTORY_CONSUMER;ADDITIVE;HISTORY_RECT;HISTORY_RECT_BELOW"
                           "STEM;SRC;OUT;HEADERS_VAR;PREAMBLE" "" ${ARGN})
     string(REGEX MATCH "[^.]+$" _stage "${_gs_STEM}")
     # Optional PREAMBLE (a custom shader's injected standard declarations): pass it through to the
@@ -446,6 +446,29 @@ function(retropp_generate_shader)
                             "-DEMISSION_RECT_PREAMBLE=${_gs_er_preamble}")
         set(_gs_variant_dep "${_gs_er_base}" "${_gs_er_preamble}")
         set(_gs_comment "Generating ${RETROPP_SHADER_FORMAT} EMISSION_RECT shader header for ${_gs_STEM}")
+    elseif(_gs_HISTORY_RECT OR _gs_HISTORY_RECT_BELOW)
+        # The variants of a `// @retropp:history` stage that write its retained value for a sprite into the
+        # sprite-history store: the stage's body injected into sprite_history.frag (HISTORY_RECT_BASE) with the
+        # sprite preamble (sampleSource reads the art; <ns>_history_rect, Layer scope) or the below preamble
+        # (sampleSource reads the scene; <ns>_history_rect_below, Below scope). EMISSION_CONSUMER gives an
+        # emission-declared stage's fill its sampleEmission(), HISTORY_BODY retains its history() body, and
+        # ADDITIVE retains an additive stage's delta. See gen_shader.cmake's HISTORY_RECT blocks.
+        set(_gs_hr_base "${RETROPP_ENGINE_SOURCE_DIR}/shaders/src/sprite_history.frag.hlsl")
+        if(_gs_HISTORY_RECT)
+            set(_gs_hr_preamble "${RETROPP_ENGINE_SOURCE_DIR}/shaders/include/retropp_sprite_effect.hlsli")
+            set(_gs_variant_arg "-DHISTORY_RECT=1" "-DHISTORY_RECT_BASE=${_gs_hr_base}"
+                                "-DSPRITE_PREAMBLE=${_gs_hr_preamble}")
+            set(_gs_comment "Generating ${RETROPP_SHADER_FORMAT} HISTORY_RECT shader header for ${_gs_STEM}")
+        else()
+            set(_gs_hr_preamble "${RETROPP_ENGINE_SOURCE_DIR}/shaders/include/retropp_sprite_below_effect.hlsli")
+            set(_gs_variant_arg "-DHISTORY_RECT_BELOW=1" "-DHISTORY_RECT_BASE=${_gs_hr_base}"
+                                "-DSPRITE_BELOW_PREAMBLE=${_gs_hr_preamble}")
+            set(_gs_comment "Generating ${RETROPP_SHADER_FORMAT} HISTORY_RECT_BELOW shader header for ${_gs_STEM}")
+        endif()
+        if(_gs_EMISSION_CONSUMER)
+            list(APPEND _gs_variant_arg "-DEMISSION_CONSUMER=1")
+        endif()
+        set(_gs_variant_dep "${_gs_hr_base}" "${_gs_hr_preamble}")
     elseif(_gs_EMISSION)
         # The MAIN fullscreen variant of an emission-declared stage: same <ns> symbol, compiled with the
         # emission binding (EmissionTexture t1/s1 + sampleEmission, RowDataTexture → t2) so main() can read
@@ -464,7 +487,9 @@ function(retropp_generate_shader)
     # its coverage as its second and third color targets. HISTORY_BODY marks a shader that defines
     # `float4 history(float2 uv)`, whose value is retained in place of the stage's own output; ADDITIVE marks
     # a history stage that also declares `// @retropp:additive`. HISTORY_CONSUMER rides with the SPRITE,
-    # SPRITE_BELOW and EMISSION_RECT variants of a history stage, which define sampleHistory() beside the body.
+    # SPRITE_BELOW and EMISSION_RECT variants of a history stage, which bind the sprite-history store and define
+    # sampleHistory() beside the body; ADDITIVE rides with those too, and HISTORY_BODY and ADDITIVE with
+    # HISTORY_RECT and HISTORY_RECT_BELOW.
     # See gen_shader.cmake's HISTORY and HISTORY_CONSUMER blocks.
     if(_gs_HISTORY)
         list(APPEND _gs_variant_arg "-DHISTORY=1")
@@ -635,8 +660,9 @@ function(retropp_autocompile_shaders _target)
         # `// @retropp:history` stage carries the history binding. `_history_kw` is HISTORY, plus HISTORY_BODY when
         # the comment-stripped source defines a `float4 history(float2 uv)` body (a comment may contain the word
         # "history") and ADDITIVE when the stage also declares `// @retropp:additive`; it rides with the main,
-        # batched, gather and emission-extract variants. `_history_consumer_kw` is HISTORY_CONSUMER, riding with
-        # the sprite, sprite-below and emission-rect variants. Both are empty for every other stage.
+        # batched, gather and emission-extract variants. `_history_consumer_kw` is HISTORY_CONSUMER, plus ADDITIVE
+        # on an additive stage, riding with the sprite, sprite-below and emission-rect variants. Both are empty for
+        # every other stage.
         set(_is_history FALSE)
         set(_history_kw "")
         set(_history_consumer_kw "")
@@ -652,6 +678,7 @@ function(retropp_autocompile_shaders _target)
             endif()
             if(_is_additive)
                 list(APPEND _history_kw ADDITIVE)
+                list(APPEND _history_consumer_kw ADDITIVE)
             endif()
         endif()
         # @retropp:emission + @retropp:additive is a contradiction: an emission consumer wants its own
@@ -735,6 +762,8 @@ function(retropp_autocompile_shaders _target)
             endif()
         endif()
         set(_sprite_below_ptr "nullptr")
+        set(_history_rect_ptr "nullptr")
+        set(_history_rect_below_ptr "nullptr")
         if(_sprite_ok)
             # An emission-consumer stage's sprite variants get sampleEmission() (EMISSION_CONSUMER): the Layer
             # variant carries a stub (its field read is wired at the Layer-scope surface), the below variant
@@ -769,6 +798,37 @@ function(retropp_autocompile_shaders _target)
                 HEADERS_VAR _headers)
             string(APPEND _reg_includes "#include \"shaders/generated/${_ns}_sprite_below.h\"\n")
             set(_sprite_below_ptr "&retropp::shaders::${_ns}_sprite_below")
+            # A history stage on a sprite keeps its retained value in the sprite-history store, written by a fill
+            # pass per scope: <ns>_history_rect (the body reading the sprite's art) and <ns>_history_rect_below (the
+            # body reading the scene beneath a lens). `_history_rect_kw` carries the body and additive marks the
+            # fullscreen variants carry, and the emission keyword the sprite variants carry.
+            if(_is_history)
+                set(_history_rect_kw ${_sb_emission_kw})
+                if(_history_kw MATCHES "HISTORY_BODY")
+                    list(APPEND _history_rect_kw HISTORY_BODY)
+                endif()
+                if(_is_additive)
+                    list(APPEND _history_rect_kw ADDITIVE)
+                endif()
+                retropp_generate_shader(
+                    STEM ${_stem}
+                    SRC  "${_abs}"
+                    OUT  "${_gen_dir}/shaders/generated/${_ns}_history_rect.h"
+                    HISTORY_RECT
+                    ${_history_rect_kw}
+                    HEADERS_VAR _headers)
+                string(APPEND _reg_includes "#include \"shaders/generated/${_ns}_history_rect.h\"\n")
+                set(_history_rect_ptr "&retropp::shaders::${_ns}_history_rect")
+                retropp_generate_shader(
+                    STEM ${_stem}
+                    SRC  "${_abs}"
+                    OUT  "${_gen_dir}/shaders/generated/${_ns}_history_rect_below.h"
+                    HISTORY_RECT_BELOW
+                    ${_history_rect_kw}
+                    HEADERS_VAR _headers)
+                string(APPEND _reg_includes "#include \"shaders/generated/${_ns}_history_rect_below.h\"\n")
+                set(_history_rect_below_ptr "&retropp::shaders::${_ns}_history_rect_below")
+            endif()
         endif()
         # Emission WRITE half: an emission-declared shader that ALSO defines a `float4 emission(float2 uv)`
         # body (detected on the comment-stripped source — a comment may contain the word "emission") earns
@@ -804,11 +864,12 @@ function(retropp_autocompile_shaders _target)
             endif()
         endif()
         # Register path → (compiled variants, generated cbuffer packer, batched, gather, sprite, sprite_below,
-        # emission-extract, emission-rect | nullptr each; then the emissionConsumer and historyConsumer flags). The
+        # emission-extract, emission-rect | nullptr each; then the emissionConsumer and historyConsumer flags; then
+        # history-rect and history-rect-below | nullptr each). The
         # packer is pack_<ns> from the shared custom_effect_packers.h (one inline fn per custom shader); every extra
         # variant reuses it (each rewrites the SAME cbuffer, so the packed bytes match).
         string(APPEND _reg_body
-            "    retropp::detail::registerShaderVariants(\"${_p}\", &retropp::shaders::${_ns}, &retropp::shaders::pack_${_ns}, ${_batched_ptr}, ${_gather_ptr}, ${_sprite_ptr}, ${_sprite_below_ptr}, ${_emission_extract_ptr}, ${_emission_rect_ptr}, ${_emission_consumer_lit}, ${_history_consumer_lit});\n")
+            "    retropp::detail::registerShaderVariants(\"${_p}\", &retropp::shaders::${_ns}, &retropp::shaders::pack_${_ns}, ${_batched_ptr}, ${_gather_ptr}, ${_sprite_ptr}, ${_sprite_below_ptr}, ${_emission_extract_ptr}, ${_emission_rect_ptr}, ${_emission_consumer_lit}, ${_history_consumer_lit}, ${_history_rect_ptr}, ${_history_rect_below_ptr});\n")
     endforeach()
 
     # The registry TU: its anonymous-namespace static initializer registers every scanned path → its
@@ -1393,7 +1454,7 @@ cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL retropp_finalize_asset
 
 set(RETROPP_SHADER_STEMS blit.vert blit.frag blit_fractional.frag tile.vert tile.frag sprite.vert sprite.frag
                        sprite_below.frag
-                       sprite_emission.frag raster.frag
+                       sprite_emission.frag sprite_history.vert sprite_history.frag raster.frag
                        postprocess.vert region_batch.vert displace.frag ripple.frag colorfill.frag
                        colorfill_gather.frag gleam.frag saturation.frag swirl.frag
                        emission_extract.frag emission_extract_rect.vert emission_extract_rect.frag
@@ -1767,6 +1828,7 @@ if(RETROPP_BUILD_TESTS)
         tests/custom_emission_test.cpp
         tests/custom_history_test.cpp
         tests/sprite_region_custom_test.cpp
+        tests/custom_history_sprite_test.cpp
         tests/custom_below_emission_test.cpp
         tests/custom_layer_emission_test.cpp
         tests/image_test.cpp

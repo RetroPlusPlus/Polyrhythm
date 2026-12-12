@@ -766,16 +766,21 @@ private:
     // sprite vertex stage + the shader's SPRITE fragment variant (the sprite fragment with the custom body
     // injected), with the SAME resource contract and alpha blend as the stock sprite pipeline. Called by the
     // path-registering overload when findSpriteShaderVariants(path) is non-null; returns nullptr on failure
-    // (the stage then can't run inline on a sprite). Registered as customSprite_.
-    [[nodiscard]] SDL_GPUGraphicsPipeline* buildSpriteStagePipeline(const ShaderVariants& spriteFragment);
+    // (the stage then can't run inline on a sprite). Registered as customSprite_. `historyConsumer` builds it for a
+    // `// @retropp:history` stage: three more storage textures, the sprite-history store, its coverage and its
+    // rect table.
+    [[nodiscard]] SDL_GPUGraphicsPipeline* buildSpriteStagePipeline(const ShaderVariants& spriteFragment,
+                                                                    bool historyConsumer = false);
 
     // Build the below-custom pipeline for a custom stage whose shader has a sprite-below variant: the platform's
     // sprite vertex stage + the shader's SPRITE_BELOW fragment variant (the below sprite fragment with the
     // custom body injected, sampleSource reading the scene), with the SAME resource contract and blend as the
     // built-in spriteBelow_ pipeline. Called by the path-registering overload when
     // findSpriteBelowShaderVariants(path) is non-null; the built-in spriteBelow_ is built from this too (the
-    // stock fragment). Registered as customSpriteBelow_.
-    [[nodiscard]] SDL_GPUGraphicsPipeline* buildSpriteBelowStagePipeline(const ShaderVariants& belowFragment);
+    // stock fragment). Registered as customSpriteBelow_. `historyConsumer` builds it for a `// @retropp:history`
+    // stage: three more storage textures, the sprite-history store, its coverage and its rect table.
+    [[nodiscard]] SDL_GPUGraphicsPipeline* buildSpriteBelowStagePipeline(const ShaderVariants& belowFragment,
+                                                                         bool historyConsumer = false);
 
     // Build a custom stage's replace/blend pipeline pair from `fragment` and push it (plus default entries in
     // every parallel vector) at the next stage id, returning that id. `numSourceSamplers` is 1 for a stock
@@ -798,8 +803,18 @@ private:
     // The below WRITE pipeline for a Below-scope Custom lens: the stage's emission() body injected into the
     // rect-instanced below extract fragment (1 sampler [scene] + 1 storage [uFxStore] + 1 uniform). Built by the
     // path overload when findEmissionRectShaderVariants(path) is non-null; nullptr on failure (the lens then
-    // fills its field through the stock rect brightpass). Registered as customEmissionRect_.
-    [[nodiscard]] SDL_GPUGraphicsPipeline* buildCustomEmissionRectPipeline(const ShaderVariants& rectFragment);
+    // fills its field through the stock rect brightpass). Registered as customEmissionRect_. `historyConsumer` builds
+    // it for a `// @retropp:history` stage: three more storage textures, the sprite-history store, its coverage and
+    // its rect table.
+    [[nodiscard]] SDL_GPUGraphicsPipeline* buildCustomEmissionRectPipeline(const ShaderVariants& rectFragment,
+                                                                           bool historyConsumer = false);
+    // The pipeline that writes a `// @retropp:history` stage's retained value for a sprite into the sprite-history
+    // store: the sprite_history vertex stage + the stage's `<ns>_history_rect` fragment (`below` false: one
+    // sampler, the sprite fragment's five storage textures and the retained store's three, one uniform) or its
+    // `<ns>_history_rect_below` fragment (`below` true: the lens fragment's two samplers and eight storage
+    // textures). Two color targets, neither blended: the retained value and its coverage. Registered as
+    // customHistoryRect_ / customHistoryRectBelow_.
+    [[nodiscard]] SDL_GPUGraphicsPipeline* buildHistoryRectPipeline(const ShaderVariants& rectFragment, bool below);
 
     // Whether `frame` carries a Custom effect whose stage declares `// @retropp:history` anywhere a custom stage
     // runs: the frame's postEffects and regions, each layer's effects and regions, each sprite's effects and
@@ -1151,6 +1166,52 @@ private:
     // additive stage). Both are made and cleared in the constructor and released in the destructor.
     SDL_GPUTexture* zeroCoverage_ = nullptr;
     SDL_GPUTexture* zeroRetained_ = nullptr;
+    // customHistoryRect_[id] / customHistoryRectBelow_[id] are a history stage's fill pipelines
+    // (buildHistoryRectPipeline), which write what the stage retains for a sprite at Layer scope and at Below
+    // scope, when the stage has a sprite variant; else nullptr. Parallel to customReplace_.
+    std::vector<SDL_GPUGraphicsPipeline*> customHistoryRect_;
+    std::vector<SDL_GPUGraphicsPipeline*> customHistoryRectBelow_;
+    // A history stage on a sprite keeps its history in the sprite-history store, one image per (sprite key, stage,
+    // scope): a rect at viewport resolution over the sprite's drawn footprint, packed the way emission fields are
+    // and found through a rect table (retropp::HistoryRectEntry). `retained` is what the last compose before the
+    // latest tick wrote — the half every sprite pass reads — and `pending` is what the current compose writes:
+    // each compose packs every history sprite of the frame into it afresh, `rowOf` naming each key's row, and a
+    // fill pass per layer writes its images. At a tick the halves swap, so a key absent from the last compose's
+    // pack has no row and its stage reads the source; a half not written since the previous tick holds no rows
+    // when it swaps in. Each half's store grows to the pack and steps back down after `kSpriteHistoryQuietFrames`
+    // composes that fit in half of it; a capture reads `retained` and writes neither half. A sprite whose key is
+    // empty or shared frame-wide retains nothing.
+    struct SpriteHistoryKey {
+        std::string   sprite;
+        std::uint32_t stage = 0;      // PostProcessStageId
+        bool          below = false;  // the stage's scope on the sprite
+        [[nodiscard]] bool operator==(const SpriteHistoryKey&) const noexcept = default;
+    };
+    struct SpriteHistoryKeyHash {
+        [[nodiscard]] std::size_t operator()(const SpriteHistoryKey& k) const noexcept {
+            return std::hash<std::string>{}(k.sprite) ^ (std::size_t{k.stage} << 1) ^ (k.below ? 0x9e3779b9u : 0u);
+        }
+    };
+    struct SpriteHistoryHalf {
+        SDL_GPUTexture* store    = nullptr;  // kViewportColorFormat, a 2-D array of `sheets`
+        SDL_GPUTexture* coverage = nullptr;  // R8_UNORM, the same shape
+        SDL_GPUTexture* rects    = nullptr;  // R32G32B32A32_FLOAT, kHistoryRectTexels × `rows`
+        int             width = 0, height = 0, sheets = 0, rows = 0;
+        std::unordered_map<SpriteHistoryKey, int, SpriteHistoryKeyHash> rowOf;
+        bool            written = false;     // packed by a compose since the last tick
+    };
+    struct SpriteHistoryStore {
+        SpriteHistoryHalf retained;
+        SpriteHistoryHalf pending;
+        int               quiet        = 0;  // consecutive packs that fit in half of the pending store
+        int               dropReported = 0;  // the count of images too large for a sheet, last reported
+    };
+    SpriteHistoryStore spriteHistory_;
+    // What a sprite pass binds for a half that does not exist yet: a 1×1 store and coverage of one sheet and a
+    // one-row rect table, made and cleared in the constructor. A record seated with no row never reads them.
+    SDL_GPUTexture* spriteHistoryIdleStore_    = nullptr;
+    SDL_GPUTexture* spriteHistoryIdleCoverage_ = nullptr;
+    SDL_GPUTexture* spriteHistoryIdleRects_    = nullptr;
 };
 
 // Order-sensitive structural fingerprint of a frame's draw state: every compose-consumed field — per-layer

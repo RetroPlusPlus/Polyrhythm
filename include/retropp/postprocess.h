@@ -2285,6 +2285,73 @@ struct EmissionRectEntry {
                              .sheet   = static_cast<float>(sheet)};
 }
 
+// ── A sprite's retained image in the sprite-history store ──────────────────────────────────────
+//
+// A `// @retropp:history` stage on a sprite keeps what it retained there in a rect of the sprite-history store at
+// VIEWPORT resolution, screen-aligned over the sprite's drawn footprint, packed the way emission fields are. The
+// rect is found through a table of its own: the emission entry's fields, then the map from the stage's `uv` to the
+// viewport pixel it covered on the tick that wrote the rect. A Layer-scope stage's `uv` is the sprite's quad
+// coordinate, so its map is the sprite's forward map of that tick and the retained image moves with the sprite; a
+// lens's `uv` is the screen's, so its map is the viewport size and the image stays where it was written.
+//
+//   texel 0 : (offsetX, offsetY, innerX, innerY) — viewport position + offset = store position
+//   texel 1 : (innerW, innerH, sheet, 0)         — the viewport box the rect holds, and which sheet
+//   texels 2..4 : the map's three rows (m00, m01, m02, 0), (m10, m11, m12, 0), (m20, m21, m22, 0)
+inline constexpr int kHistoryRectTexels = 5;
+
+// One retained image's row of that table.
+struct HistoryRectEntry {
+    float     offsetX = 0.0f, offsetY = 0.0f;
+    float     innerX  = 0.0f, innerY  = 0.0f;
+    float     innerW  = 0.0f, innerH  = 0.0f;
+    float     sheet   = 0.0f;
+    Transform map{};   // the stage's uv → the viewport pixel it covered
+    [[nodiscard]] bool operator==(const HistoryRectEntry&) const noexcept = default;
+};
+
+// What one history stage on one sprite asks the store for: the sprite's drawn footprint in viewport pixels (no
+// reach — the image is read where it was written, never blurred) and the map of this compose.
+struct SpriteHistoryDemand {
+    EmissionDemand field{};
+    Transform      map{};
+};
+
+// The map of a Layer-scope stage — the sprite's quad coordinate to the viewport pixel it lands on.
+[[nodiscard]] constexpr Transform spriteHistoryQuadMap(const GpuSprite& s, int viewportW, int viewportH) noexcept {
+    return spriteForwardMap(s).then(clipToPixels(static_cast<float>(viewportW), static_cast<float>(viewportH)));
+}
+
+// The map of a Below-scope stage — a screen uv to the viewport pixel it covers.
+[[nodiscard]] constexpr Transform spriteHistoryScreenMap(int viewportW, int viewportH) noexcept {
+    return Transform::scale(static_cast<float>(viewportW), static_cast<float>(viewportH));
+}
+
+[[nodiscard]] constexpr SpriteHistoryDemand spriteHistoryDemand(PixelBox footprint, const Transform& map) noexcept {
+    return SpriteHistoryDemand{
+        .field = EmissionDemand{.x = footprint.x, .y = footprint.y, .w = footprint.w, .h = footprint.h, .reach = 0.0f},
+        .map   = map};
+}
+
+// Where a placed demand's image sits, with the map a read applies to reach it.
+[[nodiscard]] inline HistoryRectEntry historyRectEntry(const SpriteHistoryDemand& d, const EmissionPlacement& p,
+                                                       int sheet) noexcept {
+    const EmissionRectEntry e = emissionRectEntry(d.field, p, sheet);
+    return HistoryRectEntry{.offsetX = e.offsetX, .offsetY = e.offsetY, .innerX = e.innerX, .innerY = e.innerY,
+                            .innerW = e.innerW, .innerH = e.innerH, .sheet = e.sheet, .map = d.map};
+}
+
+// Seat a Custom step's retained row into its record: the row of the image its stage retained for the sprite,
+// plus one, or 0 when the stage retained nothing there. A chain step's parameter lanes hold the shader's cbuffer,
+// so the row rides the gate's last lane; a region step's gate lanes hold its shape, so it rides the second
+// parameter lane. The injected sampleHistory() reads the lane the record's region bit names.
+inline void seatSpriteHistoryRow(SpriteFxRecord& r, int rowPlusOne) noexcept {
+    if ((r.flags & kSpriteFxIsRegion) != 0u) {
+        r.params[1] = static_cast<float>(rowPlusOne);
+    } else {
+        r.pad0 = static_cast<float>(rowPlusOne);
+    }
+}
+
 // ── Reading a field ─────────────────────────────────────────────────────────────────────────
 //
 // A field is stored on the VIEWPORT grid, which keeps its memory independent of the window's scale, and the

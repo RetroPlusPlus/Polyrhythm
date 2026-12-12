@@ -54,7 +54,16 @@ float2 retroppSnapToCellCenter(float2 uv) {
 // THE sample function — the sprite's own art at `uv` under the current step's edge (Blank = transparent outside
 // the art, the default; Stretch = clamp to the border). Nearest at art-pixel granularity. CPU mirror: the
 // sprite path reads through retropp::retroppSpriteArtSample's equivalent (the sprite fragment's own read).
+#if defined(RETROPP_SPRITE_CUSTOM_HISTORY) && defined(RETROPP_ADDITIVE)
+// Set by the pass that writes the retained value of a stage declaring both `// @retropp:additive` and
+// `// @retropp:history` while it evaluates that value. While it is set, sampleSource() answers zero, so the stage
+// retains its delta, as its fullscreen passes do.
+static bool retroppZeroSource = false;
+#endif
 float4 sampleSource(float2 uv) {
+#if defined(RETROPP_SPRITE_CUSTOM_HISTORY) && defined(RETROPP_ADDITIVE)
+    if (retroppZeroSource) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+#endif
     return retroppSpriteArtSample(uv, retroppSpriteEdgeStretch != 0u);
 }
 
@@ -62,3 +71,14 @@ float4 sampleSource(float2 uv) {
 // the helpers return 0, so a body that reads a table simply gets no contribution.
 float4 paramRow(uint i) { return float4(0.0f, 0.0f, 0.0f, 0.0f); }
 float4 paramRowAtUv(float2 uv) { return float4(0.0f, 0.0f, 0.0f, 0.0f); }
+
+// History consumer (a sprite-path variant of an `// @retropp:history` stage, compiled with
+// `#define RETROPP_SPRITE_CUSTOM_HISTORY`): the sprite-history store holding what the stage retained for each
+// sprite on the previous tick, the coverage of the pixels it wrote, and the rect table that finds a sprite's
+// image there — the three storage textures after the sprite fragment's rect table, t6..t8.
+// sampleHistory() reads them.
+#ifdef RETROPP_SPRITE_CUSTOM_HISTORY
+Texture2DArray<float4> uHistoryStore    : register(t6, space2);
+Texture2DArray<float>  uHistoryCoverage : register(t7, space2);
+Texture2D<float4>      uHistoryRects    : register(t8, space2);
+#endif

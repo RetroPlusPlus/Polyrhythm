@@ -622,6 +622,7 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
 ```cpp
 const PostProcessStageId ghost = renderer.registerPostProcessStage("game/shaders/lcd_ghost.frag.hlsl");
 frame.postEffects.push_back(ScreenSpaceEffect{.kind = ScreenSpaceEffectKind::Custom, .customShader = ghost, .persistence = 0.6f});
+piece.effects.push_back(ScreenSpaceEffect{.kind = ScreenSpaceEffectKind::Custom, .customShader = ghost, .persistence = 0.6f});  // the same stage on a sprite: its history moves with it
 ```
 
 `persistence` 0 is the source itself; the higher it is, the longer a change lingers — a panel's lag, a trail behind whatever moves.
@@ -644,9 +645,9 @@ The history advances once per frame in which the run loop committed a tick. Betw
 
 Where the stage retained nothing — the first frame it runs, a pixel it did not write on the previous frame, a region that moved onto new ground — `sampleHistory` answers `sampleSource` at that `uv`, so the first frame shows the source as it is and a moving region has no edge. A window resize keeps the history: the retained image is read at its own size until the next tick replaces it.
 
-A history stage runs wherever a custom stage runs: in the frame's `postEffects`, in a `DrawLayer::effects` chain at either scope, in a region on either, gathered or batched. Each layer keeps its own history per stage, and the frame its own; two uses of one stage at one site share one, and where they overlap the next tick reads what the last of them wrote. A region-confined stage runs over its shape's bounding box and retains what it wrote there. An additive stage retains its delta: the retained value is evaluated with `sampleSource` reading zero, which is what its batched pass binds, and `sampleHistory` answers zero where the stage retained nothing, so the delta is the same on every path.
+A history stage runs wherever a custom stage runs: in the frame's `postEffects`, in a `DrawLayer::effects` chain at either scope, in a region on either, gathered or batched. Each layer keeps its own history per stage, and the frame its own; two uses of one stage at one site share one, and where they overlap the next tick reads what the last of them wrote. A region-confined stage runs over its shape's bounding box and retains what it wrote there. An additive stage retains its delta: the retained value is evaluated with `sampleSource` reading zero, which is what its batched pass binds, and `sampleHistory` answers zero where the stage retained nothing, so the delta is the same on every path. On a sprite, a Layer-scope history stage keeps its history in the sprite's own pixels — it moves with the sprite, as its `sampleSource` reads the sprite's art — and a Below-scope lens keeps its history on the screen, as its `sampleSource` reads the scene; a sprite stage that retains its own output evaluates `main()` a second time per pixel to write it.
 
-The cost: two compose-sized textures and a coverage mask per site and stage that declares history, written as the stage's own pass's second and third targets — no extra pass; a gathered run is preceded by one copy of the running image, and a gathered run that is a layer's last step is followed by one composite onto the layers beneath.
+The cost: two compose-sized textures and a coverage mask per site and stage that declares history, written as the stage's own pass's second and third targets — no extra pass; a gathered run is preceded by one copy of the running image, and a gathered run that is a layer's last step is followed by one composite onto the layers beneath. A sprite's history is a rect of viewport-resolution pixels over the sprite, in one store every history sprite shares, sized to what they cover and written by a pass of its own in each layer that carries them.
 
 ## Amortized resources: `uploadAtlas` / `uploadPalette`
 
