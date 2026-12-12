@@ -649,6 +649,8 @@ A history stage runs wherever a custom stage runs: in the frame's `postEffects`,
 
 The cost: two compose-sized textures and a coverage mask per site and stage that declares history, written as the stage's own pass's second and third targets — no extra pass; a gathered run is preceded by one copy of the running image, and a gathered run that is a layer's last step is followed by one composite onto the layers beneath. A sprite's history is a rect of viewport-resolution pixels over the sprite, in one store every history sprite shares, sized to what they cover and written by a pass of its own in each layer that carries them.
 
+`examples/custom_history/` runs a falling piece under a history stage on the frame and a blinking piece carrying the stage itself: Space swaps both between the trail and the one-frame echo, Up and Down move the factor, and while Tab is held the picture runs without the stages.
+
 ## Amortized resources: `uploadAtlas` / `uploadPalette`
 
 Pixel art and color are uploaded **once** (at load time / on change), not per frame; the draw state

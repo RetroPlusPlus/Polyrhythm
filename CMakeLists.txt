@@ -2766,6 +2766,12 @@ if(RETROPP_BUILD_EXAMPLES)
     # frame postEffect and on a Below-scope sprite lens. The shader scan + the emission-consumer variants on
     # SPIR-V + DXIL + MSL are the CI compile signal.
     retropp_add_example(custom_emission)
+    # ── Custom-history demo — a game-registered custom shader reads what it wrote on the previous tick with a
+    # `// @retropp:history` line: two stages (examples/custom_history/*.frag.hlsl), one retaining its own output
+    # (a decaying trail), one whose history() body retains its input (a one-tick echo), each run on the frame and
+    # on a sprite's own effects. The shader scan + the history variants on SPIR-V + DXIL + MSL are the CI compile
+    # signal.
+    retropp_add_example(custom_history)
 
     # ── Driver-hosting demo — a media-player faceplate hosting two synthetic sound drivers (one of each
     # family: RAM-flag mailbox + argument register) on one AudioSystem, with every handle verb under a
