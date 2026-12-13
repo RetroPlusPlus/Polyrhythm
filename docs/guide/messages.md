@@ -43,6 +43,7 @@ net::MessageMap map{
 - [One thread per link](#one-thread-per-link)
 - [TLS peers](#tls-peers)
 - [Datagram peers](#datagram-peers)
+- [Many peers, one server](#many-peers-one-server)
 - [Try it](#try-it)
 - [Related pages & where to change things](#related-pages--where-to-change-things)
 
@@ -270,9 +271,73 @@ A datagram that is not exactly one frame of a declared message at its row's leng
 
 A datagram peer is connected until the link hangs up on it, whether or not the far end is still there, so its liveness is the game's to read from what arrives: `lan_link --udp` judges its peer gone when no position has arrived for 120 ticks. A datagram peer the link hangs up on is not told; the datagrams it sends from then on are dropped.
 
+## Many peers, one server
+
+A server is a link that listens: every copy that dials in is a peer, at the next index. It declares a map, sends and reads with the same calls a two-party game makes, and `Arrived::peer` names which copy sent each message. `examples/link_room/` is a room built this way — a server with no window, and windowed copies that dial it. Its messages are its own: a copy sends its `Position` every tick, and the server answers with a `Welcome` carrying the copy's seat, a `Seat` for every other player, and a `Left` when a player's link closes.
+
+```cpp
+enum class Message : std::uint8_t { Position, Welcome, Seat, Left };
+```
+
+```cpp
+[[nodiscard]] net::MessageMap roomMessages() {
+    return net::MessageMap{
+        {Message::Position, net::wire(&Position::x, &Position::y)},
+        {Message::Welcome, net::wire(&Welcome::seat)},
+        {Message::Seat, net::wire(&Seat::seat, &Seat::x, &Seat::y)},
+        {Message::Left, net::wire(&Left::seat)},
+    };
+}
+```
+
+A player's seat is the index of the peer its positions arrive from, which stays its own for the link's life. The server reads every position from every peer, and answers a player's first one with a send to that one peer:
+
+```cpp
+for (const net::Arrived<Position>& arrived : link.arrived<Position>(Message::Position)) {
+    Player& player = players[static_cast<std::size_t>(arrived.peer)];
+    player.at      = arrived.value;
+    if (!player.welcomed) {
+        (void)link.peer(arrived.peer).send(Message::Welcome,
+                                           Welcome{.seat = static_cast<std::uint16_t>(arrived.peer)});
+        player.welcomed = true;
+    }
+}
+```
+
+A player whose peer reads closed has left, and the link's own send tells every player still connected:
+
+```cpp
+const bool connected = link.peer(static_cast<int>(seat)).connected();
+if (players[seat].connected && !connected) {
+    (void)link.send(Message::Left, Left{.seat = static_cast<std::uint16_t>(seat)});
+}
+```
+
+A copy that dials again after it left is a new peer at the next index, and so a new seat.
+
+One stream carries a peer's messages in the order they were sent, and each message is read with its own `arrived`. A copy reads the `Seat` messages before the `Left` ones, so a seat's last position, sent ahead of its `Left`, is read first and the `Left` removes it; `Arrived::sequence` orders them exactly when a game needs that.
+
+The server needs no window, no GPU device and no `Platform`. It holds its link, listens, and ticks in a run loop over a `SteadyClock`, sleeping a quarter of a tick after each advance so it wakes about four times a tick:
+
+```cpp
+const net::Taken taken = server.link.listen({.port = port});
+```
+
+```cpp
+SteadyClock clock;
+RunLoop     loop{clock};
+loop.simTick([&](const InputState&) { server.tick(); });
+for (;;) {
+    loop.advance();
+    std::this_thread::sleep_for(loop.tickPeriod() / 4);
+}
+```
+
 ## Try it
 
 `examples/lan_link/` is two copies of one program that find each other on the local network and link. Each player's position travels as a declared message on a link, and each square moves on both screens. Finding a peer is in [networking.md](networking.md#finding-a-peer-on-the-local-network), and the run is described in that page's [Try it](networking.md#try-it). With `--udp` on both copies the positions travel in datagrams between datagram peers. Its `--verify` carries positions between two links over the in-process pair, over a loopback socket and over datagram peers, and reads a peer that closed as not connected.
+
+`examples/link_room/` is a room of any number of players. Start the server on any machine with `--serve`, which listens on port 47625, or on the port given after it, and prints the address and port a copy joins with; then start copies on that machine or others with `--join` and that address and port. Each player's square moves on every screen, each seat in a color of its own, and a copy that closes leaves the others' screens. A copy whose server hangs up dials again. Its `--verify` runs a server and three copies on the loopback in one process: every copy is welcomed with its own seat, each holds the other two positions under their seats, the two that stay hear when the third leaves, and the server reads which peer sent each position.
 
 ## Related pages & where to change things
 
@@ -280,4 +345,4 @@ A datagram peer is connected until the link hangs up on it, whether or not the f
 - [run-loop-and-timing.md](run-loop-and-timing.md) — the tick a game handles its messages in.
 - [input.md](input.md) — the action model: a game's own enum as its vocabulary, and a map of rows the game owns.
 - The public header is `include/retropp/messages.h`. The implementation is `src/net/messages.cpp` — the map, and the frame a message crosses the wire as, declared in `src/net/frame.h` — and `src/net/link.cpp`: the link, its peers and its thread.
-- The worked example is `examples/lan_link/main.cpp`: the position message, and the link that carries it between two copies over TCP or, with `--udp`, between datagram peers.
+- The worked examples are `examples/lan_link/main.cpp`: the position message, and the link that carries it between two copies over TCP or, with `--udp`, between datagram peers; and `examples/link_room/main.cpp`: a server with no window that welcomes each copy that dials it with its seat and relays every player's seat and position to every other player.

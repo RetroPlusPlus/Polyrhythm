@@ -3193,6 +3193,16 @@ if(RETROPP_BUILD_EXAMPLES)
     retropp_add_example(lan_link)
     add_test(NAME LanLinkExample.Verify
              COMMAND retropp-lan_link-demo --verify)
+
+    # ── Link room — one server with no window and any number of windowed copies that dial it; each player's
+    # square moves on every screen. --serve [port] runs the server: a link listening on a TCP port, ticked by a run
+    # loop with no window, no GPU device and no Platform, that welcomes each player with its seat, relays every
+    # player's seat and position to every other player and tells them when a player leaves. --join host:port opens
+    # a window that dials it. --verify runs a server and three copies on the loopback in one process, with no
+    # window and no GPU device, on every platform.
+    retropp_add_example(link_room)
+    add_test(NAME LinkRoomExample.Verify
+             COMMAND retropp-link_room-demo --verify)
 endif()
 
 # ── Reflect the accumulated custom shaders into ScreenSpaceEffect's param union ──
