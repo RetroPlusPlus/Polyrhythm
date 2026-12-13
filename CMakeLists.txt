@@ -1500,6 +1500,12 @@ endif()
 # net_linkage_plain_stream_has_no_tls measures that.
 # The address helpers include no OS header, so a binary that calls only them links no socket.
 list(APPEND _retropp_net_sources src/net/connection.cpp src/net/open_tls.cpp src/net/address.cpp)
+# A game's message map and the frame a message crosses the wire as. They include no OS header, so a binary
+# that declares messages and opens nothing links no socket.
+list(APPEND _retropp_net_sources src/net/messages.cpp)
+# A link, its peers and its thread. A file of its own, so a binary that opens streams and never names a link
+# carries no link and starts no thread; net_linkage_plain_stream_has_no_link measures that.
+list(APPEND _retropp_net_sources src/net/link.cpp)
 # TLS layers over the socket seam rather than replacing it, so its per-platform file joins the same
 # archive. Every platform has a stack, and exactly one of these compiles.
 if(APPLE)
@@ -1895,6 +1901,9 @@ if(RETROPP_BUILD_TESTS)
         tests/net_socket_options_test.cpp
         tests/net_open_trust_roots_test.cpp
         tests/net_address_test.cpp
+        tests/messages_wire_test.cpp
+        tests/link_test.cpp
+        tests/link_datagram_test.cpp
         tests/vm_frame_sink_test.cpp
         tests/vm_audio_switch_test.cpp
         tests/vm_video_weave_test.cpp
@@ -2117,6 +2126,23 @@ if(RETROPP_BUILD_TESTS)
                      -DREFERENCING=$<TARGET_FILE:retroppengine-tests>
                      -DCONTROL=$<TARGET_FILE:net_linkage_plain_stream>
                      -DSYMBOL=${_retropp_net_tls_needle}
+                     -DPROBE=${_retropp_net_probe}
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/net_linkage.cmake)
+
+    # The same program carries no link: a link and its thread are in the test binary, which names them, and
+    # not in a program that opens streams alone. The needle is the name the compiler records for the type of
+    # the link's wake socket, which only link.cpp makes — written once per ABI, since the two record it
+    # differently.
+    if(MSVC)
+        set(_retropp_net_link_needle "waker@detail@net@retropp")
+    else()
+        set(_retropp_net_link_needle "retropp3net6detail5waker")
+    endif()
+    add_test(NAME net_linkage_plain_stream_has_no_link
+             COMMAND ${CMAKE_COMMAND}
+                     -DREFERENCING=$<TARGET_FILE:retroppengine-tests>
+                     -DCONTROL=$<TARGET_FILE:net_linkage_plain_stream>
+                     -DSYMBOL=${_retropp_net_link_needle}
                      -DPROBE=${_retropp_net_probe}
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/net_linkage.cmake)
 
@@ -3167,6 +3193,16 @@ if(RETROPP_BUILD_EXAMPLES)
     retropp_add_example(lan_link)
     add_test(NAME LanLinkExample.Verify
              COMMAND retropp-lan_link-demo --verify)
+
+    # ── Link room — one server with no window and any number of windowed copies that dial it; each player's
+    # square moves on every screen. --serve [port] runs the server: a link listening on a TCP port, ticked by a run
+    # loop with no window, no GPU device and no Platform, that welcomes each player with its seat, relays every
+    # player's seat and position to every other player and tells them when a player leaves. --join host:port opens
+    # a window that dials it. --verify runs a server and three copies on the loopback in one process, with no
+    # window and no GPU device, on every platform.
+    retropp_add_example(link_room)
+    add_test(NAME LinkRoomExample.Verify
+             COMMAND retropp-link_room-demo --verify)
 endif()
 
 # ── Reflect the accumulated custom shaders into ScreenSpaceEffect's param union ──

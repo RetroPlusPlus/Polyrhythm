@@ -41,6 +41,9 @@ enum class Status : std::uint8_t {
     // The peer's certificate is not one this side accepts. A verdict rather than a stall: it does not
     // change on a later call.
     Untrusted,
+    // The message is not in the link's map, or its row declares another struct than the value sent.
+    // Nothing was sent.
+    Undeclared,
 };
 
 // How far a transfer got, and how many bytes moved. A short count on a stream is ordinary — the rest

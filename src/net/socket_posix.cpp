@@ -346,6 +346,44 @@ Status waitReadable(SocketHandle socket, std::chrono::milliseconds timeout) {
     return Status::Ok;
 }
 
+Status waitAny(std::span<Waiting> on, std::chrono::milliseconds timeout) {
+    // The array poll reads is kept between calls, so a thread that waits again and again allocates once.
+    thread_local std::vector<::pollfd> waiting;
+    waiting.resize(on.size());
+    for (std::size_t i = 0; i < on.size(); ++i) {
+        waiting[i].fd      = descriptorOf(on[i].socket);
+        waiting[i].events  = static_cast<short>((on[i].forRead ? POLLIN : 0) | (on[i].forWrite ? POLLOUT : 0));
+        waiting[i].revents = 0;
+        on[i].readable     = false;
+        on[i].writable     = false;
+        on[i].failed       = false;
+    }
+
+    const int wait  = timeout.count() < 0 ? -1 : static_cast<int>(timeout.count());
+    const int ready = ::poll(waiting.data(), static_cast<::nfds_t>(waiting.size()), wait);
+    if (ready < 0) return errno == EINTR ? Status::TimedOut : statusFromErrno(errno);
+    if (ready == 0) return Status::TimedOut;
+
+    for (std::size_t i = 0; i < on.size(); ++i) {
+        on[i].readable = (waiting[i].revents & POLLIN) != 0;
+        on[i].writable = (waiting[i].revents & POLLOUT) != 0;
+        on[i].failed   = (waiting[i].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+    }
+    return Status::Ok;
+}
+
+Status resolveAddress(const Endpoint& named, Endpoint& literal) {
+    Resolution resolution;
+    if (!resolution.resolve(named, /*passive=*/false, SOCK_DGRAM)) return Status::Unreachable;
+
+    const ::addrinfo* first = resolution.candidates();
+    Endpoint          found;
+    addressFrom(first->ai_addr, first->ai_addrlen, found);
+    if (found.host.empty()) return Status::Other;
+    literal = std::move(found);
+    return Status::Ok;
+}
+
 SocketOptions socketOptions(SocketHandle socket) {
     SocketOptions read{};
     int           value = 0;

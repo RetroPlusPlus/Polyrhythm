@@ -7,8 +7,9 @@
 // seam opens and falls with the last one closed, so a game that opens none runs no WSAStartup. A global
 // constructor or an init call a consumer had to remember would both cost that property.
 //
-// Readiness is measured with select rather than WSAPoll: WSAPoll does not report a failed connection
-// attempt, which is exactly the answer a connect to a closed port owes its caller.
+// A single socket's readiness is measured with select rather than WSAPoll: WSAPoll does not report a failed
+// connection attempt, which is exactly the answer a connect to a closed port owes its caller. A wait on many
+// sockets, all of them connected, listening or bound, is WSAPoll's, which takes any number of them.
 
 #include "src/net/socket.h"
 
@@ -412,6 +413,47 @@ Status waitReadable(SocketHandle socket, std::chrono::milliseconds timeout) {
     const int ready = ::select(0, &readable, nullptr, nullptr, &span);
     if (ready == SOCKET_ERROR) return lastStatus();
     if (ready == 0) return Status::TimedOut;
+    return Status::Ok;
+}
+
+Status waitAny(std::span<Waiting> on, std::chrono::milliseconds timeout) {
+    // The array WSAPoll reads is kept between calls, so a thread that waits again and again allocates once.
+    thread_local std::vector<WSAPOLLFD> waiting;
+    waiting.resize(on.size());
+    for (std::size_t i = 0; i < on.size(); ++i) {
+        waiting[i].fd      = socketOf(on[i].socket);
+        waiting[i].events  = static_cast<SHORT>((on[i].forRead ? POLLRDNORM : 0) | (on[i].forWrite ? POLLWRNORM : 0));
+        waiting[i].revents = 0;
+        on[i].readable     = false;
+        on[i].writable     = false;
+        on[i].failed       = false;
+    }
+
+    const INT wait  = timeout.count() < 0 ? -1 : static_cast<INT>(timeout.count());
+    const int ready = ::WSAPoll(waiting.data(), static_cast<ULONG>(waiting.size()), wait);
+    if (ready == SOCKET_ERROR) return lastStatus();
+    if (ready == 0) return Status::TimedOut;
+
+    for (std::size_t i = 0; i < on.size(); ++i) {
+        on[i].readable = (waiting[i].revents & POLLRDNORM) != 0;
+        on[i].writable = (waiting[i].revents & POLLWRNORM) != 0;
+        on[i].failed   = (waiting[i].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+    }
+    return Status::Ok;
+}
+
+Status resolveAddress(const Endpoint& named, Endpoint& literal) {
+    const WinsockScope scope;  // getaddrinfo and getnameinfo need the library up
+    if (!scope.held()) return Status::Other;
+
+    Resolution resolution;
+    if (!resolution.resolve(named, /*passive=*/false, SOCK_DGRAM)) return Status::Unreachable;
+
+    const ::addrinfo* first = resolution.candidates();
+    Endpoint          found;
+    addressFrom(first->ai_addr, static_cast<int>(first->ai_addrlen), found);
+    if (found.host.empty()) return Status::Other;
+    literal = std::move(found);
     return Status::Ok;
 }
 
