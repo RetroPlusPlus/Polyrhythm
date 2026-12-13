@@ -1903,6 +1903,7 @@ if(RETROPP_BUILD_TESTS)
         tests/net_address_test.cpp
         tests/messages_wire_test.cpp
         tests/link_test.cpp
+        tests/link_datagram_test.cpp
         tests/vm_frame_sink_test.cpp
         tests/vm_audio_switch_test.cpp
         tests/vm_video_weave_test.cpp

@@ -17,6 +17,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -83,7 +84,23 @@ struct InFrame {
     std::chrono::nanoseconds at{};
 };
 
+// A datagram socket the link reads from and sends through. A bound one makes a peer of whoever sends it a
+// declared message; a dialing one carries the datagram peers the game opened, and drops a datagram from
+// anyone else.
+struct DatagramRecord {
+    OwnedSocket socket;
+    bool        takesPeers = false;
+    std::string any;  // a dialing socket's bound host: "0.0.0.0" or "::", the family of the peers it carries
+
+    // The link's thread's alone: whether a peer on this socket has bytes to send.
+    bool owed = false;
+};
+
 struct PeerRecord {
+    // Set before the peer is in the table and never changed: the socket a datagram peer speaks through, null
+    // for a stream peer.
+    DatagramRecord* datagram = nullptr;
+
     // The link's thread's alone once the peer is in the table.
     std::unique_ptr<Stream> stream;
     SocketHandle            socket{};               // invalid for one end of an in-process pair
@@ -93,7 +110,8 @@ struct PeerRecord {
     std::size_t             sendingHead = 0;
     bool                    streamGone  = false;
 
-    // Under the link's mutex.
+    // Under the link's mutex. A datagram peer's address is set before the peer is in the table and never
+    // changed, so the link's thread reads it without the mutex.
     Endpoint               address;
     Status                 status    = Status::Ok;
     bool                   connected = true;
@@ -153,6 +171,7 @@ struct LinkState {
     MessageMap                                   map;
     std::vector<std::unique_ptr<PeerRecord>>     peers;
     std::vector<std::unique_ptr<ListenerRecord>> listeners;
+    std::vector<std::unique_ptr<DatagramRecord>> datagrams;
     std::shared_ptr<Waker>                       waker;
     std::thread                                  thread;
     std::atomic<bool>                            stop{false};
@@ -168,7 +187,9 @@ struct LinkState {
     std::vector<PeerRecord*>     waitPeers;  // the peer behind each wait past the wake and the listeners
     std::vector<PeerRecord*>     serving;
     std::vector<ListenerRecord*> listening;
-    std::vector<std::byte>       readBuffer = std::vector<std::byte>(kReadChunk);
+    std::vector<DatagramRecord*> receiving;
+    std::vector<std::byte>       readBuffer     = std::vector<std::byte>(kReadChunk);
+    std::vector<std::byte>       datagramBuffer = std::vector<std::byte>(kFrameHeaderBytes + kMaxFrameBytes);
 
     void poke() const noexcept {
         if (waker != nullptr) waker->poke();
@@ -282,6 +303,104 @@ void writePeer(LinkState& state, PeerRecord& peer) {
     }
 }
 
+// Push the oldest frame out of a datagram peer's arrived frames, keeping the rest in order and their bytes
+// packed.
+void evictOldest(PeerRecord& peer) {
+    const InFrame oldest = peer.frames.front();
+    peer.frames.erase(peer.frames.begin());
+    const auto from = peer.arrivedBytes.begin() + static_cast<std::ptrdiff_t>(oldest.offset);
+    peer.arrivedBytes.erase(from, from + static_cast<std::ptrdiff_t>(oldest.length));
+    for (InFrame& frame : peer.frames) {
+        if (frame.offset > oldest.offset) frame.offset -= oldest.length;
+    }
+    peer.arrivedTotal -= oldest.length;
+}
+
+// One datagram that reached `socket` from `from`. It is the sender's when it is exactly one frame of a
+// declared message at its row's length, and the sender is a peer on this socket — matched by the literal
+// host and port — or the socket is a bound one, which makes the sender a peer. Anything else is dropped.
+void takeDatagram(LinkState& state, DatagramRecord& socket, const Endpoint& from, std::span<const std::byte> bytes,
+                  std::chrono::nanoseconds at) {
+    if (bytes.size() < kFrameHeaderBytes) return;
+    const FrameHeader header = readFrameHeader(bytes);
+    if (kFrameHeaderBytes + header.length != bytes.size()) return;
+
+    const std::lock_guard<std::mutex> guard(state.mutex);
+    const MessageRow*                 row = state.map.row(header.message);
+    if (row == nullptr || row->format.size() != header.length) return;
+
+    PeerRecord* peer = nullptr;
+    for (const std::unique_ptr<PeerRecord>& p : state.peers) {
+        if (p->datagram == &socket && p->address.host == from.host && p->address.port == from.port) {
+            peer = p.get();
+            break;
+        }
+    }
+    if (peer == nullptr) {
+        if (!socket.takesPeers) return;
+        auto record      = std::make_unique<PeerRecord>();
+        record->datagram = &socket;
+        record->address  = from;
+        peer             = record.get();
+        state.peers.push_back(std::move(record));
+    }
+    if (!peer->connected) return;
+
+    if (peer->frames.size() >= static_cast<std::size_t>(kDatagramRing)) evictOldest(*peer);
+    peer->frames.push_back(InFrame{.message  = header.message,
+                                   .offset   = peer->arrivedBytes.size(),
+                                   .length   = bytes.size(),
+                                   .sequence = peer->nextSequence++,
+                                   .at       = at});
+    peer->arrivedBytes.insert(peer->arrivedBytes.end(), bytes.begin(), bytes.end());
+    peer->arrivedTotal += bytes.size();
+}
+
+// Read every datagram waiting on every datagram socket the link holds.
+void receiveDatagrams(LinkState& state) {
+    for (DatagramRecord* socket : state.receiving) {
+        for (;;) {
+            Endpoint       from;
+            const Transfer got = receiveDatagram(socket->socket.get(), state.datagramBuffer, from);
+            if (got.status == Status::Ok) {
+                takeDatagram(state, *socket, from,
+                             std::span<const std::byte>(state.datagramBuffer.data(), got.bytes), steadyNow());
+                continue;
+            }
+            // A datagram larger than any frame is dropped. Closed is Windows reporting, on the next receive,
+            // that an earlier datagram from this socket reached a port nobody holds; the socket reads on.
+            if (got.status == Status::Truncated || got.status == Status::Closed) continue;
+            break;
+        }
+    }
+}
+
+// Send what a datagram peer owes, one frame per datagram, until its socket answers WouldBlock or nothing is
+// left. A frame the OS refuses to send — larger than one datagram carries, or to an address it cannot
+// reach — is dropped, and the frames after it still go.
+void writeDatagrams(LinkState& state, PeerRecord& peer) {
+    for (;;) {
+        if (peer.sendingHead == peer.sending.size()) {
+            const std::lock_guard<std::mutex> guard(state.mutex);
+            peer.sending.clear();
+            peer.sendingHead = 0;
+            std::swap(peer.sending, peer.outgoing);
+            peer.sendingLeft = peer.sending.size();
+            if (peer.sending.empty()) return;
+        }
+
+        const std::span<const std::byte> left(peer.sending.data() + peer.sendingHead,
+                                               peer.sending.size() - peer.sendingHead);
+        const std::size_t                whole = kFrameHeaderBytes + readFrameHeader(left).length;
+        const Transfer put = sendDatagram(peer.datagram->socket.get(), peer.address, left.first(whole));
+        if (put.status == Status::WouldBlock) return;
+
+        peer.sendingHead += whole;
+        const std::lock_guard<std::mutex> guard(state.mutex);
+        peer.sendingLeft = peer.sending.size() - peer.sendingHead;
+    }
+}
+
 void servePeer(LinkState& state, PeerRecord& peer) {
     if (peer.streamGone) return;
 
@@ -294,6 +413,11 @@ void servePeer(LinkState& state, PeerRecord& peer) {
         peer.handshaking = nullptr;
         peer.stream.reset();
         peer.streamGone = true;
+        return;
+    }
+
+    if (peer.datagram != nullptr) {
+        writeDatagrams(state, peer);
         return;
     }
 
@@ -339,8 +463,9 @@ void acceptAll(LinkState& state) {
     }
 }
 
-// The wake socket for read, every listener for read, and every peer whose socket has something to wait for:
-// read while it is not held, write while it owes bytes and its handshake is done.
+// The wake socket for read, every listener for read, every datagram socket for read and for write while a
+// peer on it owes bytes, and every stream peer whose socket has something to wait for: read while it is not
+// held, write while it owes bytes and its handshake is done.
 void buildWaits(LinkState& state) {
     state.waits.clear();
     state.waitPeers.clear();
@@ -352,16 +477,28 @@ void buildWaits(LinkState& state) {
         state.listening.push_back(listener.get());
         state.waits.push_back(Waiting{.socket = listener->socket.get(), .forRead = true});
     }
+    state.receiving.clear();
+    for (const std::unique_ptr<DatagramRecord>& socket : state.datagrams) {
+        socket->owed = false;
+        state.receiving.push_back(socket.get());
+    }
     state.serving.clear();
     for (const std::unique_ptr<PeerRecord>& peer : state.peers) {
         state.serving.push_back(peer.get());
+        const bool owes = peer->sendingHead < peer->sending.size() || !peer->outgoing.empty();
+        if (peer->datagram != nullptr) {
+            if (owes && !peer->streamGone && !peer->hangUp) peer->datagram->owed = true;
+            continue;
+        }
         if (peer->streamGone || !peer->socket.valid()) continue;
         const bool read  = !peer->held || peer->handshaking != nullptr;
-        const bool owes  = peer->sendingHead < peer->sending.size() || !peer->outgoing.empty();
         const bool write = owes && peer->handshaking == nullptr && !peer->hangUp;
         if (!read && !write) continue;
         state.waits.push_back(Waiting{.socket = peer->socket, .forRead = read, .forWrite = write});
         state.waitPeers.push_back(peer.get());
+    }
+    for (DatagramRecord* socket : state.receiving) {
+        state.waits.push_back(Waiting{.socket = socket->socket.get(), .forRead = true, .forWrite = socket->owed});
     }
 }
 
@@ -373,7 +510,10 @@ void run(LinkState& state) {
 
         // The last pass on the way out writes what the game sent before it destroyed the link.
         const bool stopping = state.stop.load(std::memory_order_acquire);
-        if (!stopping) acceptAll(state);
+        if (!stopping) {
+            acceptAll(state);
+            receiveDatagrams(state);
+        }
         {
             const std::lock_guard<std::mutex> guard(state.mutex);
             state.serving.clear();
@@ -444,6 +584,46 @@ Taken addListener(LinkState& state, const Endpoint& at, int backlog, std::option
     }
     state.poke();
     return Taken{.status = Status::Ok, .port = port};
+}
+
+// Bind a datagram socket at `at` and add it to the sockets the link's thread reads. Answers the socket, or
+// null with `status` saying why.
+DatagramRecord* addDatagramSocket(LinkState& state, const Endpoint& at, bool takesPeers, Status& status,
+                                  std::uint16_t* port) {
+    SocketHandle socket;
+    if (status = bindDatagram(at, socket); status != Status::Ok) return nullptr;
+    auto record        = std::make_unique<DatagramRecord>();
+    record->socket     = OwnedSocket(socket);
+    record->takesPeers = takesPeers;
+    if (!takesPeers) record->any = at.host;
+
+    if (port != nullptr) {
+        if (status = localPort(socket, *port); status != Status::Ok) return nullptr;
+    }
+    if (status = start(state); status != Status::Ok) return nullptr;
+
+    DatagramRecord* added = record.get();
+    {
+        const std::lock_guard<std::mutex> guard(state.mutex);
+        state.datagrams.push_back(std::move(record));
+    }
+    state.poke();
+    return added;
+}
+
+// The dialing socket for a peer at `literal`: one per address family, bound on that family's every-interface
+// address at a port the OS picks, made the first time a peer of that family needs it. One socket of one
+// family cannot send to the other, and a socket of both would name an IPv4 sender in IPv6's form.
+DatagramRecord* dialingSocket(LinkState& state, const Endpoint& literal, Status& status) {
+    const std::string any = literal.host.find(':') == std::string::npos ? "0.0.0.0" : "::";
+    // The game's thread is the only one that adds a socket, so it reads the list here without the lock.
+    for (const std::unique_ptr<DatagramRecord>& socket : state.datagrams) {
+        if (!socket->takesPeers && socket->any == any) {
+            status = Status::Ok;
+            return socket.get();
+        }
+    }
+    return addDatagramSocket(state, Endpoint{.host = any, .port = 0}, false, status, nullptr);
 }
 
 // Move every frame of `message` out of `peer`'s queue into the game's taken frames, keeping the rest in
@@ -580,6 +760,31 @@ Joined Link::open(const InProcess& at) {
     return detail::addStream(*state_, std::move(end), SocketHandle{}, Endpoint{});
 }
 
+Joined Link::open(const Udp& to) {
+    Endpoint literal;
+    if (const Status found = resolveAddress(Endpoint{.host = to.host, .port = to.port}, literal);
+        found != Status::Ok) {
+        return Joined{.status = found, .peer = -1};
+    }
+    Status                  status  = Status::Other;
+    detail::DatagramRecord* dialing = detail::dialingSocket(*state_, literal, status);
+    if (dialing == nullptr) return Joined{.status = status, .peer = -1};
+
+    auto record      = std::make_unique<detail::PeerRecord>();
+    record->datagram = dialing;
+    record->address  = std::move(literal);
+    return detail::addPeer(*state_, std::move(record));
+}
+
+Taken Link::bind(const Endpoint& at) {
+    Status        status = Status::Other;
+    std::uint16_t port   = 0;
+    if (detail::addDatagramSocket(*state_, detail::named(at), true, status, &port) == nullptr) {
+        return Taken{.status = status, .port = 0};
+    }
+    return Taken{.status = Status::Ok, .port = port};
+}
+
 Taken Link::listen(const Endpoint& at, int backlog) { return detail::addListener(*state_, at, backlog, std::nullopt); }
 
 Taken Link::listen(const Endpoint& at, const TlsServerConfig& presenting, int backlog) {
@@ -601,8 +806,12 @@ Status Link::sendBytes(int peer, MessageId id, const void* value, const void* ty
     const std::size_t                size = encodeFrame(id, row->format, value, state.encoded);
     const std::span<const std::byte> frame(state.encoded.data(), size);
 
-    const auto fits = [&](const detail::PeerRecord& p) {
-        return p.outgoing.size() + p.sendingLeft + size <= kStreamBudget;
+    // Whether the frame fits within the peer's budget. A datagram peer's status is what its last send
+    // answered.
+    const auto fits = [&](detail::PeerRecord& p) {
+        const bool room = p.outgoing.size() + p.sendingLeft + size <= kStreamBudget;
+        if (p.datagram != nullptr) p.status = room ? Status::Ok : Status::WouldBlock;
+        return room;
     };
 
     Status answer = Status::Ok;

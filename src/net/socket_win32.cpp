@@ -442,6 +442,21 @@ Status waitAny(std::span<Waiting> on, std::chrono::milliseconds timeout) {
     return Status::Ok;
 }
 
+Status resolveAddress(const Endpoint& named, Endpoint& literal) {
+    const WinsockScope scope;  // getaddrinfo and getnameinfo need the library up
+    if (!scope.held()) return Status::Other;
+
+    Resolution resolution;
+    if (!resolution.resolve(named, /*passive=*/false, SOCK_DGRAM)) return Status::Unreachable;
+
+    const ::addrinfo* first = resolution.candidates();
+    Endpoint          found;
+    addressFrom(first->ai_addr, static_cast<int>(first->ai_addrlen), found);
+    if (found.host.empty()) return Status::Other;
+    literal = std::move(found);
+    return Status::Ok;
+}
+
 SocketOptions socketOptions(SocketHandle socket) {
     SocketOptions read{};
     BOOL          flag = FALSE;

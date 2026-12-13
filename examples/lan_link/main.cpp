@@ -15,17 +15,24 @@
 // and port the other copy shows. A dial happens inside a tick and waits at most one second, and the dials
 // that fail are spaced by backoffDelay.
 //
+// With --udp the positions travel in datagrams. The link binds a UDP port instead of listening, the announce
+// says the port is a datagram port, and the copy that dials opens a datagram peer at the other's port; the
+// other copy's link makes a peer of it when its first position arrives. A datagram peer stays connected, so
+// the copy judges the peer gone when no position has arrived for 120 ticks, about two seconds, and searches
+// again with a fresh link. A copy ignores the announces of a copy that carries the other kind of link.
+//
 // Keys:
 //   ARROWS      move your square
 //
 // Modes:
 //   (no args)          the window; finds a peer by broadcast
 //   --join host:port   the window; dials that address, and neither announces nor reads announces
-//   --verify           no window: carries positions between two links over the in-process pair and over a
-//                      loopback socket, finds a peer from the sender a datagram names and decides which of
-//                      two copies dials, sends to the broadcast address, reads a closed peer as closed, and
-//                      reads --join's argument. One line per check; exits nonzero on any miss (CI runs this
-//                      on every platform).
+//   --udp              with either of the above: the positions travel in datagrams
+//   --verify           no window: carries positions between two links over the in-process pair, over a
+//                      loopback socket and over datagram peers, finds a peer from the sender a datagram
+//                      names and decides which of two copies dials, sends to the broadcast address, reads a
+//                      closed peer as closed, and reads --join's argument. One line per check; exits nonzero
+//                      on any miss (CI runs this on every platform).
 
 #include <algorithm>
 #include <array>
@@ -69,18 +76,19 @@ using namespace std::chrono_literals;
 namespace net = retropp::net;
 
 // ── The announce ──────────────────────────────────────────────────────────────────────────────────
-// The datagram a copy sends to be found: the eight characters RPPLINK1, the port its listener holds (2
-// bytes), its tag (4 bytes), and whether its datagram socket hears announces (1 byte) — 15 bytes, each
-// number least significant byte first. The bytes are this program's own; any format two copies agree on
+// The datagram a copy sends to be found: the eight characters RPPLINK1, the port its link holds (2 bytes), its tag (4
+// bytes), whether its datagram socket hears announces (1 byte), and whether the port is a datagram port (1 byte) — 16
+// bytes, each number least significant byte first. The bytes are this program's own; any format two copies agree on
 // does the same job.
 constexpr std::uint16_t kDiscoveryPort = 47624;
-constexpr std::size_t   kAnnounceSize  = 15;
+constexpr std::size_t   kAnnounceSize  = 16;
 constexpr std::array<char, 8> kAnnounceHeader{'R', 'P', 'P', 'L', 'I', 'N', 'K', '1'};
 
 struct Announce {
     std::uint16_t port = 0;
     std::uint32_t tag  = 0;
     bool          deaf = false;  // its datagram socket is not on the discovery port, so it hears no announce
+    bool          datagram = false;  // its link binds a UDP port; otherwise it listens on a TCP port
 };
 
 [[nodiscard]] std::array<std::byte, kAnnounceSize> writeAnnounce(const Announce& announce) {
@@ -94,6 +102,7 @@ struct Announce {
         bytes[10 + i] = static_cast<std::byte>((announce.tag >> (8 * i)) & 0xFF);
     }
     bytes[14] = static_cast<std::byte>(announce.deaf ? 1 : 0);
+    bytes[15] = static_cast<std::byte>(announce.datagram ? 1 : 0);
     return bytes;
 }
 
@@ -107,7 +116,8 @@ struct Announce {
     Announce announce;
     announce.port = static_cast<std::uint16_t>(at(8) | (at(9) << 8));
     announce.tag  = at(10) | (at(11) << 8) | (at(12) << 16) | (at(13) << 24);
-    announce.deaf = at(14) != 0;
+    announce.deaf     = at(14) != 0;
+    announce.datagram = at(15) != 0;
     return announce;
 }
 
@@ -125,7 +135,7 @@ void announce(net::DatagramSocket& discovery, const Announce& self) {
 
 // Read every announce waiting. Answers the copy this one should dial, when one was heard: one that hears no
 // announces, or one whose tag is greater than this copy's. The copy with the greater tag waits to be
-// dialed.
+// dialed. An announce from a copy whose link is the other kind is passed over.
 [[nodiscard]] std::optional<net::Endpoint> hear(net::DatagramSocket& discovery, const Announce& self) {
     std::optional<net::Endpoint> target;
     std::array<std::byte, 64>    buffer{};
@@ -136,7 +146,7 @@ void announce(net::DatagramSocket& discovery, const Announce& self) {
 
         const std::optional<Announce> other =
             readAnnounce(std::span<const std::byte>(buffer).first(heard.bytes));
-        if (!other || other->tag == self.tag) continue;
+        if (!other || other->tag == self.tag || other->datagram != self.datagram) continue;
         if (other->deaf || other->tag > self.tag) {
             target = net::Endpoint{.host = heard.from.host, .port = other->port};
         }
@@ -223,20 +233,11 @@ struct Side {
     [[nodiscard]] bool up() noexcept { return link.peer(0).connected(); }
 };
 
-// Check 1. Two links over the in-process pair step unevenly for 64 turns: in turn i the first steps
-// 1 + i % 3 times, then the second 1 + (i + 1) % 3 times, each step sending that side's next position. A
-// side reads everything the other sent in its last run of steps — one, two or three positions — before its
-// own first step of a turn, and holds the last of them. Empty when every turn reads right; otherwise the
-// first miss.
-[[nodiscard]] std::string overTheInProcessPair() {
-    Side              first;
-    Side              second;
-    const net::Joined a = first.link.open(net::InProcess{.pair = "lan link verify"});
-    const net::Joined b = second.link.open(net::InProcess{.pair = "lan link verify"});
-    if (a.status != net::Status::Ok || b.status != net::Status::Ok) {
-        return std::string("open answered ") + statusName(a.status) + " and " + statusName(b.status);
-    }
-
+// Checks 1 and 7. Two linked sides step unevenly for 64 turns: in turn i the first steps 1 + i % 3 times,
+// then the second 1 + (i + 1) % 3 times, each step sending that side's next position. A side reads
+// everything the other sent in its last run of steps — one, two or three positions — before its own first
+// step of a turn, and holds the last of them. Empty when every turn reads right; otherwise the first miss.
+[[nodiscard]] std::string stepUnevenly(Side& first, Side& second) {
     int                     firstSent  = 0;
     int                     secondSent = 0;
     std::optional<Position> secondLast;  // the last position the second sent, as of the turn before
@@ -259,6 +260,30 @@ struct Side {
     }
     if (!first.up() || !second.up()) return "a link went down";
     return {};
+}
+
+// Check 1. Two links over the in-process pair.
+[[nodiscard]] std::string overTheInProcessPair() {
+    Side              first;
+    Side              second;
+    const net::Joined a = first.link.open(net::InProcess{.pair = "lan link verify"});
+    const net::Joined b = second.link.open(net::InProcess{.pair = "lan link verify"});
+    if (a.status != net::Status::Ok || b.status != net::Status::Ok) {
+        return std::string("open answered ") + statusName(a.status) + " and " + statusName(b.status);
+    }
+    return stepUnevenly(first, second);
+}
+
+// Check 7. Two links over datagram peers: the second binds a port on the loopback and the first opens a
+// datagram peer at it; the second's link makes a peer of the first when its first position arrives.
+[[nodiscard]] std::string overDatagramPeers() {
+    Side             first;
+    Side             second;
+    const net::Taken taken = second.link.bind({.host = "127.0.0.1", .port = 0});
+    if (taken.status != net::Status::Ok) return std::string("bind answered ") + statusName(taken.status);
+    const net::Joined opened = first.link.open(net::Udp{.host = "127.0.0.1", .port = taken.port});
+    if (opened.status != net::Status::Ok) return std::string("open answered ") + statusName(opened.status);
+    return stepUnevenly(first, second);
 }
 
 // The two ends of a loopback stream: the first dialed the port the second's link listens on.
@@ -326,7 +351,7 @@ struct LinkedPair {
         return "a socket or the listener did not bind";
     }
     const net::Endpoint to{.host = "127.0.0.1", .port = hearer.socket.port()};
-    const Announce      sent{.port = listening.listener.port(), .tag = 7, .deaf = false};
+    const Announce      sent{.port = listening.listener.port(), .tag = 7, .deaf = false, .datagram = false};
     std::array<std::byte, 64> buffer{};
 
     const net::Transfer put = announcer.socket.send(to, writeAnnounce(sent));
@@ -341,7 +366,8 @@ struct LinkedPair {
         return "the sender reads as " + heard.from.host + ":" + std::to_string(heard.from.port);
     }
     const std::optional<Announce> announce = readAnnounce(std::span<const std::byte>(buffer).first(heard.bytes));
-    if (!announce || announce->port != sent.port || announce->tag != sent.tag || announce->deaf != sent.deaf) {
+    if (!announce || announce->port != sent.port || announce->tag != sent.tag || announce->deaf != sent.deaf ||
+        announce->datagram != sent.datagram) {
         return "the announce did not read back as it was written";
     }
     const net::Opened link = net::open(net::Tcp{.host = heard.from.host, .port = announce->port});
@@ -364,7 +390,8 @@ struct LinkedPair {
     }
 
     // Which of two copies dials: this copy, tag 5, dials a copy with a greater tag and one that hears no
-    // announces, and waits to be dialed by a copy with a lower tag.
+    // announces, waits to be dialed by a copy with a lower tag, and passes over a copy whose link binds a UDP
+    // port.
     struct Row {
         Announce    sent;
         bool        dials;
@@ -372,7 +399,7 @@ struct LinkedPair {
         const char* what;
     };
     const Announce self{.port = 0, .tag = 5, .deaf = false};
-    const std::array<Row, 4> rows{{
+    const std::array<Row, 5> rows{{
         {.sent = {.port = sent.port, .tag = 7, .deaf = false}, .dials = true, .opens = true, .what = "tag 7"},
         {.sent = {.port = sent.port, .tag = 3, .deaf = false}, .dials = false, .opens = false, .what = "tag 3"},
         {.sent = {.port = sent.port, .tag = 3, .deaf = true}, .dials = true, .opens = false, .what = "tag 3, deaf"},
@@ -380,6 +407,10 @@ struct LinkedPair {
          .dials = false,
          .opens = false,
          .what  = "this copy's own tag"},
+        {.sent  = {.port = sent.port, .tag = 7, .deaf = false, .datagram = true},
+         .dials = false,
+         .opens = false,
+         .what  = "tag 7, a datagram port"},
     }};
     for (const Row& row : rows) {
         if (announcer.socket.send(to, writeAnnounce(row.sent)).status != net::Status::Ok) {
@@ -465,6 +496,7 @@ int runVerify() {
     report(4, "a send to the broadcast address is accepted", aBroadcastSendIsAccepted());
     report(5, "a closed peer reads as closed", aClosedPeerReadsAsClosed(loopback));
     report(6, "parseEndpoint reads what --join is given", joinReadsHostAndPort());
+    report(7, "the link over datagram peers", overDatagramPeers());
 
     std::printf("lan link verify: %s\n", failures == 0 ? "PASS" : "FAIL");
     return failures == 0 ? 0 : 1;
@@ -480,7 +512,8 @@ constexpr int kSquare  = 24;
 constexpr int kSpeed   = 4;   // pixels a tick
 constexpr int kPlayTop = 72;  // the squares stay below the status lines
 constexpr int kPlayBottom    = kViewH - 40;
-constexpr int kAnnounceEvery = 30;  // ticks between announces while no link is up
+constexpr int kAnnounceEvery = 30;   // ticks between announces while no link is up
+constexpr int kQuietTicks    = 120;  // ticks without a position after which a datagram peer is gone
 constexpr int kGlyphPx       = 16;
 
 // One 32×32 sheet: index 1 over its top-left 24×24, index 0 elsewhere. A square is a 24×24 sprite at cell
@@ -584,12 +617,22 @@ int main(int argc, char** argv) {
         return runVerify();
     }
     std::optional<net::Endpoint> join;
-    if (argc > 1 && std::strcmp(argv[1], "--join") == 0) {
-        if (argc > 2) join = net::parseEndpoint(argv[2]);
-        if (!join) {
-            std::fprintf(stderr, "lan link: --join takes the other copy's host:port, as 192.168.1.42:49152\n");
-            return 2;
+    bool                         udp = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--udp") == 0) {
+            udp = true;
+            continue;
         }
+        if (std::strcmp(argv[i], "--join") == 0) {
+            if (i + 1 < argc) join = net::parseEndpoint(argv[++i]);
+            if (!join) {
+                std::fprintf(stderr, "lan link: --join takes the other copy's host:port, as 192.168.1.42:49152\n");
+                return 2;
+            }
+            continue;
+        }
+        std::fprintf(stderr, "lan link: unknown argument %s\n", argv[i]);
+        return 2;
     }
 
     const EngineConfig config{
@@ -620,20 +663,20 @@ int main(int argc, char** argv) {
                                            0, AssetPolicy::Embed);
     const Scene scene = uploadScene(renderer);
 
-    // This copy's link, listening on a port the OS picks; its discovery socket; its announce. A link that
-    // loses its peer is replaced by a fresh one, which listens on a fresh port.
+    // This copy's link, listening on a TCP port the OS picks, or with --udp binding a UDP port; its discovery
+    // socket; its announce. A link that loses its peer is replaced by a fresh one, on a fresh port.
     const net::MessageMap    messages = linkMessages();
     std::optional<net::Link> link;
-    const auto               listenAnew = [&]() -> std::uint16_t {
+    const auto               openAnew = [&]() -> std::uint16_t {
         link.emplace();
         link->messages(messages);
-        const net::Taken taken = link->listen({.port = 0});
+        const net::Taken taken = udp ? link->bind({.port = 0}) : link->listen({.port = 0});
         return taken.status == net::Status::Ok ? taken.port : std::uint16_t{0};
     };
 
-    Announce self{.port = listenAnew(), .tag = std::random_device{}(), .deaf = false};
+    Announce self{.port = openAnew(), .tag = std::random_device{}(), .deaf = false, .datagram = udp};
     if (self.port == 0) {
-        std::fprintf(stderr, "lan link: listening on a port failed\n");
+        std::fprintf(stderr, "lan link: taking a port failed\n");
         return 1;
     }
     net::Bound discovery = net::bindDatagram({.port = kDiscoveryPort});
@@ -647,6 +690,7 @@ int main(int argc, char** argv) {
     std::string                           linkedTo;   // the host this copy dialed; empty when it was dialed
     std::optional<std::string>            address     = networkAddress();
     int                                   searchTicks = 0;
+    int                                   quietTicks  = 0;  // ticks since the peer's last position
     int                                   attempt     = 0;  // dials that failed since the last link
     std::chrono::steady_clock::time_point notBefore{};      // the next dial waits until then
     Position mine{.x = static_cast<std::uint16_t>(40 + self.tag % (kViewW - 80 - kSquare)),
@@ -660,11 +704,13 @@ int main(int argc, char** argv) {
 
         if (peer >= 0) {
             (void)link->send(Message::Position, mine);
+            ++quietTicks;
             for (const net::Arrived<Position>& arrived : link->arrived<Position>(Message::Position)) {
-                peerAt = arrived.value;
+                peerAt     = arrived.value;
+                quietTicks = 0;
             }
-            if (!link->peer(peer).connected()) {
-                self.port = listenAnew();
+            if (!link->peer(peer).connected() || (udp && quietTicks > kQuietTicks)) {
+                self.port = openAnew();
                 peer      = -1;
                 peerAt.reset();
                 linkedTo.clear();
@@ -681,8 +727,9 @@ int main(int argc, char** argv) {
 
         // A copy that dialed this one is a peer already.
         if (link->peerCount() > 0) {
-            peer    = 0;
-            attempt = 0;
+            peer       = 0;
+            attempt    = 0;
+            quietTicks = 0;
             return;
         }
 
@@ -691,11 +738,13 @@ int main(int argc, char** argv) {
         const std::optional<net::Endpoint> target = join ? join : hear(discovery.socket, self);
         if (target && std::chrono::steady_clock::now() >= notBefore) {
             const net::Joined dialed =
-                link->open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
+                udp ? link->open(net::Udp{.host = target->host, .port = target->port})
+                    : link->open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
             if (dialed.status == net::Status::Ok) {
-                peer     = dialed.peer;
-                linkedTo = target->host;
-                attempt  = 0;
+                peer       = dialed.peer;
+                linkedTo   = target->host;
+                attempt    = 0;
+                quietTicks = 0;
             } else {
                 notBefore = std::chrono::steady_clock::now() + net::backoffDelay(attempt++, {.seed = self.tag});
             }
@@ -709,7 +758,8 @@ int main(int argc, char** argv) {
             peer >= 0 ? (linkedTo.empty() ? std::string("A PEER DIALED IN AND LINKED") : "LINKED TO " + linkedTo)
             : join ? "DIALING " + join->host + " PORT " + std::to_string(join->port)
                    : std::string("SEARCHING");
-        const std::string where = "YOUR ADDRESS " + address.value_or("NONE") + " PORT " + std::to_string(self.port);
+        const std::string where = "YOUR ADDRESS " + address.value_or("NONE") + (udp ? " UDP PORT " : " PORT ") +
+                                  std::to_string(self.port);
         write(sprites, fonts, 12, status, fonts.text, "status");
         write(sprites, fonts, 36, where, fonts.dim, "where");
         write(sprites, fonts, kViewH - 28, "ARROWS MOVE YOUR SQUARE", fonts.dim, "keys");
@@ -730,7 +780,7 @@ int main(int argc, char** argv) {
         "LAN link: run a second copy on another machine on this network, or a second copy here. The two find\n"
         "each other and link, and each player's square moves on both screens. ARROWS move your square. On a\n"
         "network that drops broadcasts, start one copy with --join and the address and port the other shows.\n"
-        "Close to quit.\n\n");
+        "Start both copies with --udp to carry the positions in datagrams. Close to quit.\n\n");
 
     WindowedHost host{loop, platform};
     host.run();

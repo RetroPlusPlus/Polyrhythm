@@ -96,6 +96,11 @@ struct Waiting {
 // any did. A negative timeout waits without bound.
 [[nodiscard]] Status waitAny(std::span<Waiting> on, std::chrono::milliseconds timeout);
 
+// Resolve a host once, to the first address it resolves to, written as the literal receiveDatagram names a
+// sender with, and the port. An empty host resolves to the loopback. Unreachable when the host does not
+// resolve.
+[[nodiscard]] Status resolveAddress(const Endpoint& named, Endpoint& literal);
+
 void closeSocket(SocketHandle& socket) noexcept;
 
 // Owns a handle and closes it once. Moving one hands the handle over; the source is left naming

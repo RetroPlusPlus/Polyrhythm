@@ -42,6 +42,7 @@ net::MessageMap map{
 - [How much a link holds](#how-much-a-link-holds)
 - [One thread per link](#one-thread-per-link)
 - [TLS peers](#tls-peers)
+- [Datagram peers](#datagram-peers)
 - [Try it](#try-it)
 - [Related pages & where to change things](#related-pages--where-to-change-things)
 
@@ -134,7 +135,7 @@ A `Link` carries a map's messages to the peers on the transports it is handed. T
 ```cpp
 link.emplace();
 link->messages(messages);
-const net::Taken taken = link->listen({.port = 0});
+const net::Taken taken = udp ? link->bind({.port = 0}) : link->listen({.port = 0});
 ```
 
 Each transport is a row handed to the link, and each call answers a status beside what it made:
@@ -144,14 +145,17 @@ Each transport is a row handed to the link, and each call answers a status besid
 | `open(const Tcp&)` | `Joined{status, peer}` | a dialed TCP stream, waiting at most the row's timeout; its far end is a peer |
 | `open(const Tcp&, const TlsClientConfig&)` | `Joined` | the same with TLS, settled before the far end is a peer |
 | `open(const InProcess&)` | `Joined` | one end of a named in-process pair; the other end is a peer |
+| `open(const Udp&)` | `Joined` | a datagram peer at an address, which this side speaks to first |
 | `listen(const Endpoint&, int backlog = 16)` | `Taken{status, port}` | a listening TCP port; whoever dials in is a peer |
 | `listen(const Endpoint&, const TlsServerConfig&, int backlog = 16)` | `Taken` | the same over TLS |
+| `bind(const Endpoint&)` | `Taken` | a bound UDP port; whoever sends it a declared message is a peer |
 
-`Joined::peer` is the new peer's index when the status is `Ok`, and `-1` otherwise: a dial that fails makes no peer. `Taken::port` is the port taken — the one the operating system chose when the endpoint asked for port 0. A link may listen on several ports. An empty host is every interface's IPv4 address when listening and the loopback when dialing, as in [networking.md](networking.md). A dial waits inside the call, as `net::open` does:
+`Joined::peer` is the new peer's index when the status is `Ok`, and `-1` otherwise: a dial that fails makes no peer. `Taken::port` is the port taken — the one the operating system chose when the endpoint asked for port 0. A link may listen on several ports and bind several. An empty host is every interface's IPv4 address when listening or binding and the loopback when dialing, as in [networking.md](networking.md). A dial waits inside the call, as `net::open` does:
 
 ```cpp
 const net::Joined dialed =
-    link->open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
+    udp ? link->open(net::Udp{.host = target->host, .port = target->port})
+        : link->open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
 ```
 
 The in-process pair carries the same map with no network, which is how a test runs it:
@@ -161,7 +165,7 @@ const net::Joined a = first.link.open(net::InProcess{.pair = "lan link verify"})
 const net::Joined b = second.link.open(net::InProcess{.pair = "lan link verify"});
 ```
 
-Peers are indexed in the order they arrived, dialed or accepted, from 0, and an index stays with its peer for the link's life. `peerCount()` is one past the last index; a peer that closes keeps its index, and the next peer takes the next one. `peer(n)` answers a `Peer`, a view of the link and that index, with `connected()`, `status()`, `address()`, `index()`, `send`, `arrived` and `close()`. `address()` is the endpoint a dialed peer was opened with, and empty for a peer accepted on a listening port and for the far end of an in-process pair. An index with no peer behind it — `peer(5)` on a link with one peer, or `peer(-1)` — is a view of no peer: `connected()` is false, `status()` is `Closed`, a send answers `Closed`, and nothing arrives from it.
+Peers are indexed in the order they arrived, dialed or accepted, from 0, and an index stays with its peer for the link's life. `peerCount()` is one past the last index; a peer that closes keeps its index, and the next peer takes the next one. `peer(n)` answers a `Peer`, a view of the link and that index, with `connected()`, `status()`, `address()`, `index()`, `send`, `arrived` and `close()`. `address()` is the endpoint a dialed stream peer was opened with; for a datagram peer it is the literal address and port its datagrams travel to and from; and it is empty for a peer accepted on a listening port and for the far end of an in-process pair. An index with no peer behind it — `peer(5)` on a link with one peer, or `peer(-1)` — is a view of no peer: `connected()` is false, `status()` is `Closed`, a send answers `Closed`, and nothing arrives from it.
 
 ## Sending
 
@@ -214,9 +218,15 @@ The span `arrived` answers lies in storage the link keeps for that message. It i
 
 `lan_link` reads its peer gone with `link->peer(peer).connected()` and searches again with a fresh link. `peer(n).close()` hangs up on a peer: it reads not connected at once and `Closed` from then on, and the far end's link reads its own peer closed. What a peer delivered before it closed stays readable, and its index stays its own.
 
+A datagram peer reads differently, because datagrams carry no connection: it is connected from the moment it is a peer until the link hangs up on it, and its `status()` is what the last send to it answered, or `Closed` once it is hung up on. Whether a datagram peer is still there is the game's to judge from what arrives, as [Datagram peers](#datagram-peers) describes.
+
 ## How much a link holds
 
-A link holds at most `kStreamBudget`, 128 KiB, for each peer in each direction. Messages that arrived and have not been read pass it only by the frame being read when they reached it; from there the link reads nothing more from that peer until the game reads them below it. Over TCP the sender is then held by the connection's own window — its link's outgoing bytes fill and its sends answer `WouldBlock` — and nothing is lost. A send that would take a peer's outgoing bytes past the budget answers `WouldBlock`, and a send after the link's thread has written them is taken. The largest frame, `kFrameHeaderBytes + kMaxFrameBytes` bytes, fits well inside the budget.
+A link holds at most `kStreamBudget`, 128 KiB, for each peer in each direction. A send that would take a peer's outgoing bytes past the budget answers `WouldBlock`, and a send after the link's thread has written them is taken. The largest frame, `kFrameHeaderBytes + kMaxFrameBytes` bytes, fits well inside the budget.
+
+From a stream peer, messages that arrived and have not been read pass the budget only by the frame being read when they reached it; from there the link reads nothing more from that peer until the game reads them below it. Over TCP the sender is then held by the connection's own window — its link's outgoing bytes fill and its sends answer `WouldBlock` — and nothing is lost.
+
+From a datagram peer, a link holds at most `kDatagramRing`, 128, messages that have not been read. A message that arrives while that many are waiting pushes out the oldest of them, so a game that reads late reads the newest, in the order they arrived.
 
 ## One thread per link
 
@@ -242,9 +252,27 @@ const net::Taken taken = server.listen({.host = "127.0.0.1", .port = 0},
 
 An accepted peer appears at once and reads `WouldBlock`, not connected, while its handshake runs; it is connected once the handshake settles, and reads `Untrusted` or `Closed` when it does not. A message sent with `peer(n).send` to a peer whose handshake is running waits and goes once it settles; the link's send reaches connected peers only. Each accepted peer's handshake runs on its own, so a slow client holds back only itself. **On Linux the TLS library is the system's OpenSSL, which the player's machine must have at run time.**
 
+## Datagram peers
+
+A datagram peer is reached in UDP datagrams, one message to a datagram. `bind` takes a UDP port, and whoever sends it a declared message is a peer from that datagram on; `open(const Udp&)` makes a peer at an address, one this side speaks to first. In `lan_link`'s check over datagram peers, one link binds and the other opens a peer at its port:
+
+```cpp
+const net::Taken taken = second.link.bind({.host = "127.0.0.1", .port = 0});
+```
+
+```cpp
+const net::Joined opened = first.link.open(net::Udp{.host = "127.0.0.1", .port = taken.port});
+```
+
+`open(const Udp&)` resolves the host once, in the call, and answers `Unreachable` when it does not resolve. The peer's `address()` is the literal address the host resolved to, with the port, which is the form the operating system names a datagram's sender in. The link sends to the peers it opened from a datagram socket of its own — one for IPv4 peers and one for IPv6, each on a port the operating system picks — and the far end sees their datagrams come from that port. A datagram reaching that socket is a peer's only when it comes from exactly the peer's address and port; one from anywhere else is dropped. A datagram reaching a bound port from an address that belongs to no peer makes a new peer, whose `address()` is where it came from. Stream peers and datagram peers share one link's map and its indices, and the link's send reaches both.
+
+A datagram that is not exactly one frame of a declared message at its row's length is dropped, as [What crosses the wire](#what-crosses-the-wire) describes. A message is sent as one datagram, so one larger than the operating system sends in a datagram — about 64 KB over IPv4 — is dropped by the sending link, and the messages after it still go.
+
+A datagram peer is connected until the link hangs up on it, whether or not the far end is still there, so its liveness is the game's to read from what arrives: `lan_link --udp` judges its peer gone when no position has arrived for 120 ticks. A datagram peer the link hangs up on is not told; the datagrams it sends from then on are dropped.
+
 ## Try it
 
-`examples/lan_link/` is two copies of one program that find each other on the local network and link. Each player's position travels as a declared message on a link, and each square moves on both screens. Finding a peer is in [networking.md](networking.md#finding-a-peer-on-the-local-network), and the run is described in that page's [Try it](networking.md#try-it). Its `--verify` carries positions between two links over the in-process pair and over a loopback socket, and reads a peer that closed as not connected.
+`examples/lan_link/` is two copies of one program that find each other on the local network and link. Each player's position travels as a declared message on a link, and each square moves on both screens. Finding a peer is in [networking.md](networking.md#finding-a-peer-on-the-local-network), and the run is described in that page's [Try it](networking.md#try-it). With `--udp` on both copies the positions travel in datagrams between datagram peers. Its `--verify` carries positions between two links over the in-process pair, over a loopback socket and over datagram peers, and reads a peer that closed as not connected.
 
 ## Related pages & where to change things
 
@@ -252,4 +280,4 @@ An accepted peer appears at once and reads `WouldBlock`, not connected, while it
 - [run-loop-and-timing.md](run-loop-and-timing.md) — the tick a game handles its messages in.
 - [input.md](input.md) — the action model: a game's own enum as its vocabulary, and a map of rows the game owns.
 - The public header is `include/retropp/messages.h`. The implementation is `src/net/messages.cpp` — the map, and the frame a message crosses the wire as, declared in `src/net/frame.h` — and `src/net/link.cpp`: the link, its peers and its thread.
-- The worked example is `examples/lan_link/main.cpp`: the position message, and the link that carries it between two copies.
+- The worked example is `examples/lan_link/main.cpp`: the position message, and the link that carries it between two copies over TCP or, with `--udp`, between datagram peers.

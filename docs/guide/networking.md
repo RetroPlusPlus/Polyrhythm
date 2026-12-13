@@ -369,15 +369,12 @@ const std::chrono::milliseconds wait = net::backoffDelay(attempt, policy);
 
 ## Finding a peer on the local network
 
-Two copies of a game on one network find each other with a datagram socket on a port both know, the
-broadcast address of each network the machine is on, and the sender every datagram names. The bytes a copy
-sends to be found are the game's own: whatever two copies agree on — here, the port its listener holds and
-a tag that decides which copy dials.
+Two copies of a game on one network find each other with a datagram socket on a port both know, the broadcast address of each network the machine is on, and the sender every datagram names. The bytes a copy sends to be found are the game's own: whatever two copies agree on — here, the port its link holds, a tag that decides which copy dials, and whether the port takes datagrams.
 
-Each copy's link listens on a port the operating system picks ([messages.md](messages.md)), and the copy binds the port both copies know for datagrams. The empty host binds every interface's IPv4 address, which is the family a broadcast travels in. A second copy on the same machine finds that port taken and binds another, and says so in what it sends, because it will hear nothing:
+Each copy's link listens on a TCP port the operating system picks, or with `--udp` binds a UDP port ([messages.md](messages.md)), and the copy binds the port both copies know for datagrams. The empty host binds every interface's IPv4 address, which is the family a broadcast travels in. A second copy on the same machine finds that port taken and binds another, and says so in what it sends, because it will hear nothing:
 
 ```cpp
-const net::Taken taken = link->listen({.port = 0});
+const net::Taken taken = udp ? link->bind({.port = 0}) : link->listen({.port = 0});
 ```
 
 ```cpp
@@ -404,9 +401,7 @@ void announce(net::DatagramSocket& discovery, const Announce& self) {
 }
 ```
 
-To find one, it reads every datagram waiting. `Received::from` is the host that sent it, and the announce
-carries the port that host listens on, so the two together are what to dial. Of two copies that hear each
-other, one dials and the other waits to be dialed, so the pair links once:
+To find one, it reads every datagram waiting. `Received::from` is the host that sent it, and the announce carries the port that host's link holds, so the two together are what to dial. Of two copies that hear each other, one dials and the other waits to be dialed, so the pair links once; a copy passes over an announce from a copy whose link is the other kind:
 
 ```cpp
 [[nodiscard]] std::optional<net::Endpoint> hear(net::DatagramSocket& discovery, const Announce& self) {
@@ -419,7 +414,7 @@ other, one dials and the other waits to be dialed, so the pair links once:
 
         const std::optional<Announce> other =
             readAnnounce(std::span<const std::byte>(buffer).first(heard.bytes));
-        if (!other || other->tag == self.tag) continue;
+        if (!other || other->tag == self.tag || other->datagram != self.datagram) continue;
         if (other->deaf || other->tag > self.tag) {
             target = net::Endpoint{.host = heard.from.host, .port = other->port};
         }
@@ -433,18 +428,20 @@ While a copy has no peer, each tick it checks whether another copy dialed its li
 const std::optional<net::Endpoint> target = join ? join : hear(discovery.socket, self);
 if (target && std::chrono::steady_clock::now() >= notBefore) {
     const net::Joined dialed =
-        link->open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
+        udp ? link->open(net::Udp{.host = target->host, .port = target->port})
+            : link->open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
     if (dialed.status == net::Status::Ok) {
-        peer     = dialed.peer;
-        linkedTo = target->host;
-        attempt  = 0;
+        peer       = dialed.peer;
+        linkedTo   = target->host;
+        attempt    = 0;
+        quietTicks = 0;
     } else {
         notBefore = std::chrono::steady_clock::now() + net::backoffDelay(attempt++, {.seed = self.tag});
     }
 }
 ```
 
-From there each copy's link holds the other as a peer. Until it does, a copy announces every 30 ticks and reads what has arrived on every tick, and it goes back to that with a fresh link when its peer reads as not connected, with a dial allowed at once. Seeding the wait with the copy's tag spaces two copies' dials differently.
+From there each copy's link holds the other as a peer. Until it does, a copy announces every 30 ticks and reads what has arrived on every tick, and it goes back to that with a fresh link when its peer reads as not connected — or, over datagrams, when no position has arrived for 120 ticks — with a dial allowed at once. Seeding the wait with the copy's tag spaces two copies' dials differently.
 
 A network that drops broadcasts is crossed by naming the other copy outright: `parseEndpoint` reads the `host:port` a player types, and that address is the `join` the same dial opens, spaced the same way. A copy given an address neither announces nor reads announces, and its link still takes a copy that dials it.
 
@@ -459,9 +456,15 @@ broadcasts, start one copy with `--join` and the address and port the other show
 retropp-lan_link-demo --join 192.168.1.42:49152
 ```
 
-The first status line reads `SEARCHING` while a copy looks for a peer, and `DIALING` with the address while a copy started with `--join` has no link. Once linked, the copy that dialed reads `LINKED TO` and the host it dialed, and the copy that was dialed reads `A PEER DIALED IN AND LINKED`, since a peer accepted on a listening port has no address. The second line is the copy's own address and port — `YOUR ADDRESS 192.168.1.42 PORT 49152`, the form `--join` takes on the other machine — and reads `NONE` for the address on a machine with no IPv4 address off the loopback.
+With `--udp` on both copies the positions travel in datagrams between datagram peers, and a copy passes over the announces of a copy started without it:
 
-`--verify` runs with no window: positions carried between two links over the in-process pair and over a loopback socket, a peer found from the sender a datagram names and which of two copies dials, a send to the broadcast address, a closed peer, and `--join`'s argument.
+```
+retropp-lan_link-demo --udp
+```
+
+The first status line reads `SEARCHING` while a copy looks for a peer, and `DIALING` with the address while a copy started with `--join` has no link. Once linked, the copy that dialed reads `LINKED TO` and the host it dialed, and the copy that was dialed reads `A PEER DIALED IN AND LINKED`, since a peer accepted on a listening port has no address. The second line is the copy's own address and port — `YOUR ADDRESS 192.168.1.42 PORT 49152`, the form `--join` takes on the other machine — and reads `NONE` for the address on a machine with no IPv4 address off the loopback. With `--udp` it reads `UDP PORT` for `PORT`.
+
+`--verify` runs with no window: positions carried between two links over the in-process pair, over a loopback socket and over datagram peers, a peer found from the sender a datagram names and which of two copies dials, a send to the broadcast address, a closed peer, and `--join`'s argument.
 
 ## Related pages & where to change things
 

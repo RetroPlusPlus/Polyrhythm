@@ -38,13 +38,17 @@ inline constexpr std::size_t kFrameHeaderBytes = 3;
 // The most bytes one message's fields may take on the wire: the largest length the header can carry.
 inline constexpr std::size_t kMaxFrameBytes = 65535;
 
-// The most bytes a link holds for one peer in each direction. Messages that arrived and have not been read
-// may hold more than this only by the frame being read when they reached it; past it, the link reads
-// nothing more from that peer until the game drains its messages, so over TCP the sender is held by the
-// connection's own window and nothing is lost. A send that would take a peer's outgoing bytes past it
-// answers WouldBlock. The largest frame fits well inside it.
+// The most bytes a link holds for one peer in each direction. A send that would take a peer's outgoing
+// bytes past it answers WouldBlock. From a stream peer, messages that arrived and have not been read may
+// hold more than this only by the frame being read when they reached it; past it, the link reads nothing
+// more from that peer until the game drains its messages, so over TCP the sender is held by the
+// connection's own window and nothing is lost. The largest frame fits well inside it.
 inline constexpr std::size_t kStreamBudget = 128 * 1024;
 static_assert(kFrameHeaderBytes + kMaxFrameBytes < kStreamBudget);
+
+// The most messages a link holds from one datagram peer. A message that arrives while this many are waiting
+// to be read pushes out the oldest of them, so a game that reads late reads the newest.
+inline constexpr int kDatagramRing = 128;
 
 // The constraint every message-keyed call places on its parameter: the game's own enum, or a plain
 // integer id. The cast to MessageId happens at the call, never inside the platform.
@@ -207,11 +211,11 @@ private:
 };
 
 // ── A link and its peers ────────────────────────────────────────────────────────────
-// A Link carries the game's messages to the peers on the transports it is handed: a TCP stream it dials, a
-// port it listens on, or one end of an in-process pair. Every peer, dialed or accepted, is in one map,
-// indexed in the order it arrived. The game's tick sends to its peers and reads what arrived from them; the
-// link moves the bytes on a thread of its own, so a send returns at once and a read takes what is already
-// there. A link needs no window and no Platform.
+// A Link carries the game's messages to the peers on the transports it is handed: a TCP stream it dials, a TCP port it
+// listens on, one end of an in-process pair, a datagram peer at an address, or a UDP port it binds. Every peer, dialed
+// or accepted, is in one map, indexed in the order it arrived. The game's tick sends to its peers and reads what
+// arrived from them; the link moves the bytes on a thread of its own, so a send returns at once and a read takes what
+// is already there. A link needs no window and no Platform.
 //
 // A link and its peers are used from one thread at a time, the game's. The link's thread never calls into
 // the game.
@@ -239,11 +243,17 @@ struct Joined {
     int    peer   = -1;
 };
 
-// What listen answers: how the call went, and the port taken when it went Ok — the one the OS chose when
-// the endpoint asked for port 0.
+// What listen and bind answer: how the call went, and the port taken when it went Ok — the one the OS chose
+// when the endpoint asked for port 0.
 struct Taken {
     Status        status = Status::Other;
     std::uint16_t port   = 0;
+};
+
+// A datagram peer at an address: the row open is handed to make a peer this side speaks to first.
+struct Udp {
+    std::string   host{};
+    std::uint16_t port = 0;
 };
 
 class Link;
@@ -288,15 +298,19 @@ template <WireStruct T>
 class Peer {
 public:
     // True while messages reach the peer and arrive from it. A peer reached over TLS is connected once its
-    // handshake settles. A peer that closed, was hung up on, or refused the handshake stays not connected.
+    // handshake settles. A peer that closed, was hung up on, or refused the handshake stays not connected. A
+    // datagram peer is connected from the moment it is a peer until it is hung up on; whether it still
+    // answers is the game's to judge from what arrives.
     [[nodiscard]] bool connected() const noexcept;
 
-    // Ok while connected. WouldBlock while an accepted TLS peer's handshake is still running. Untrusted when
-    // that handshake refused the peer's certificate. Closed once the peer is gone.
+    // For a stream peer: Ok while connected, WouldBlock while an accepted TLS peer's handshake is still
+    // running, Untrusted when that handshake refused the peer's certificate, and Closed once the peer is
+    // gone. For a datagram peer: what the last send to it answered, and Closed once it is hung up on.
     [[nodiscard]] Status status() const noexcept;
 
-    // The endpoint a dialed peer was opened with. Empty for a peer accepted on a listening port and for one
-    // end of an in-process pair.
+    // The endpoint a dialed stream peer was opened with. For a datagram peer, the literal address and port
+    // its datagrams travel to and from — a host name on its row reads as the address it resolved to. Empty
+    // for a peer accepted on a listening port and for one end of an in-process pair.
     [[nodiscard]] Endpoint address() const;
 
     [[nodiscard]] int index() const noexcept { return index_; }
@@ -313,7 +327,7 @@ public:
     [[nodiscard]] std::span<const Arrived<T>> arrived(M message);
 
     // Hang up on this peer. It reads not connected at once and Closed from then on; what it delivered
-    // before stays readable.
+    // before stays readable. A datagram peer is not told: the datagrams it sends from then on are dropped.
     void close();
 
 private:
@@ -353,12 +367,22 @@ public:
     // are taken.
     [[nodiscard]] Joined open(const InProcess& at);
 
+    // Make a datagram peer at `to`. Its host is resolved once, here, and the peer's address is the literal
+    // it resolved to. The link sends to the peer from a datagram socket of its own, on a port the OS picks,
+    // and a datagram reaching that socket is the peer's only when it comes from exactly the peer's address
+    // and port; any other is dropped. Unreachable when the host does not resolve.
+    [[nodiscard]] Joined open(const Udp& to);
+
     // Listen on a TCP port; whoever dials in is a peer. A link may listen on several ports.
     [[nodiscard]] Taken listen(const Endpoint& at, int backlog = 16);
 
     // Listen on a TCP port and present `presenting`'s identity over TLS to whoever dials in. An accepted
     // peer reads WouldBlock until its handshake settles.
     [[nodiscard]] Taken listen(const Endpoint& at, const TlsServerConfig& presenting, int backlog = 16);
+
+    // Bind a UDP port; whoever sends it a declared message is a peer from that datagram on, with the
+    // address it sent from. A link may bind several ports.
+    [[nodiscard]] Taken bind(const Endpoint& at);
 
     // One past the index of the last peer. A peer keeps its index for the link's life, closed or not.
     [[nodiscard]] int peerCount() const noexcept;
