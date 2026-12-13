@@ -510,8 +510,14 @@ TEST(NetLink, ATlsPeerThatPresentsAnUnpinnedCertificateIsUntrusted) {
     EXPECT_EQ(joined.peer, -1);
     EXPECT_EQ(client.peerCount(), 0);
 
+    // The server's handshake may settle before the client judges the certificate — TLS 1.3 lets a server
+    // finish its side first — so the server's peer can read connected until the refusing client hangs up.
+    // Either way it ends refused or closed, and not connected.
     ASSERT_TRUE(waitUntil([&] { return server.peerCount() == 1; }));
-    ASSERT_TRUE(waitUntil([&] { return server.peer(0).status() != net::Status::WouldBlock; }));
+    ASSERT_TRUE(waitUntil([&] {
+        const net::Status status = server.peer(0).status();
+        return status == net::Status::Closed || status == net::Status::Untrusted;
+    }));
     EXPECT_FALSE(server.peer(0).connected());
 }
 
