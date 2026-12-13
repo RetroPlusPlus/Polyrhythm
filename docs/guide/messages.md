@@ -35,6 +35,14 @@ net::MessageMap map{
 - [The vocabulary](#the-vocabulary)
 - [Declaring a wire format](#declaring-a-wire-format)
 - [What crosses the wire](#what-crosses-the-wire)
+- [A link and its peers](#a-link-and-its-peers)
+- [Sending](#sending)
+- [Reading what arrived](#reading-what-arrived)
+- [When a peer stops answering](#when-a-peer-stops-answering)
+- [How much a link holds](#how-much-a-link-holds)
+- [One thread per link](#one-thread-per-link)
+- [TLS peers](#tls-peers)
+- [Try it](#try-it)
 - [Related pages & where to change things](#related-pages--where-to-change-things)
 
 ## The vocabulary
@@ -119,9 +127,129 @@ The `Frame` message of the map above, carrying `LinkFrame{.role = 0x29, .protoco
 
 A receiver that has no row for a frame's message drops the frame: the length tells it where the next header begins, so a stream stays in step. A frame whose length differs from the receiver's row for its message is dropped the same way. A datagram carries exactly one frame, and a datagram that is not one whole frame is dropped.
 
+## A link and its peers
+
+A `Link` carries a map's messages to the peers on the transports it is handed. The game constructs it and hands it a copy of its map with `messages(map)`, which replaces the link's vocabulary wholesale. A link needs no window and no `Platform`, so a server with neither holds one the same way a windowed game does. A link is neither copied nor moved; a game that replaces one holds it in a `std::optional` or a `std::unique_ptr`:
+
+```cpp
+link.emplace();
+link->messages(messages);
+const net::Taken taken = link->listen({.port = 0});
+```
+
+Each transport is a row handed to the link, and each call answers a status beside what it made:
+
+| Call | Answers | What it makes |
+|---|---|---|
+| `open(const Tcp&)` | `Joined{status, peer}` | a dialed TCP stream, waiting at most the row's timeout; its far end is a peer |
+| `open(const Tcp&, const TlsClientConfig&)` | `Joined` | the same with TLS, settled before the far end is a peer |
+| `open(const InProcess&)` | `Joined` | one end of a named in-process pair; the other end is a peer |
+| `listen(const Endpoint&, int backlog = 16)` | `Taken{status, port}` | a listening TCP port; whoever dials in is a peer |
+| `listen(const Endpoint&, const TlsServerConfig&, int backlog = 16)` | `Taken` | the same over TLS |
+
+`Joined::peer` is the new peer's index when the status is `Ok`, and `-1` otherwise: a dial that fails makes no peer. `Taken::port` is the port taken — the one the operating system chose when the endpoint asked for port 0. A link may listen on several ports. An empty host is every interface's IPv4 address when listening and the loopback when dialing, as in [networking.md](networking.md). A dial waits inside the call, as `net::open` does:
+
+```cpp
+const net::Joined dialed =
+    link->open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
+```
+
+The in-process pair carries the same map with no network, which is how a test runs it:
+
+```cpp
+const net::Joined a = first.link.open(net::InProcess{.pair = "lan link verify"});
+const net::Joined b = second.link.open(net::InProcess{.pair = "lan link verify"});
+```
+
+Peers are indexed in the order they arrived, dialed or accepted, from 0, and an index stays with its peer for the link's life. `peerCount()` is one past the last index; a peer that closes keeps its index, and the next peer takes the next one. `peer(n)` answers a `Peer`, a view of the link and that index, with `connected()`, `status()`, `address()`, `index()`, `send`, `arrived` and `close()`. `address()` is the endpoint a dialed peer was opened with, and empty for a peer accepted on a listening port and for the far end of an in-process pair. An index with no peer behind it — `peer(5)` on a link with one peer, or `peer(-1)` — is a view of no peer: `connected()` is false, `status()` is `Closed`, a send answers `Closed`, and nothing arrives from it.
+
+## Sending
+
+`link.send(message, value)` sends to every connected peer, and `link.peer(n).send(message, value)` sends to one. A send encodes the value as a frame and queues it, and the link's thread writes it, so the call returns at once:
+
+```cpp
+(void)link->send(Message::Position, mine);
+```
+
+| `send` answers | When |
+|---|---|
+| `Ok` | the frame is queued to every peer the send addressed |
+| `WouldBlock` | a peer's outgoing bytes have no room for the frame within `kStreamBudget`; on the link's send, the peers with room took it |
+| `Closed` | no peer is connected, or the addressed peer is gone |
+| `Undeclared` | the message is not in the map, or its row declares another struct than the value's; nothing was sent |
+
+A link with no map answers `Undeclared` to every send.
+
+## Reading what arrived
+
+`link.arrived<T>(message)` takes every `message` that arrived from every peer since the last read — peer by peer in index order, and in arrival order within a peer — and `link.peer(n).arrived<T>(message)` takes those from one peer. The frames of other messages stay where they are for their own read. A read of a message the map does not declare, or with a `T` other than its row's struct, takes nothing.
+
+```cpp
+for (const net::Arrived<Position>& arrived : link->arrived<Position>(Message::Position)) {
+    peerAt = arrived.value;
+}
+```
+
+Each `Arrived<T>` carries:
+
+| Field | What it is |
+|---|---|
+| `value` | the message's fields, copied into a default-constructed `T`; a member the wire format does not name keeps its default |
+| `peer` | the index of the peer that sent it |
+| `sequence` | its place among everything that peer delivered, counting every message, 0 for the first |
+| `at` | the instant the link read its bytes off the transport, as `std::chrono::nanoseconds` on `std::chrono::steady_clock`, the clock `SteadyClock` answers; messages cut from one read share one instant |
+
+`sequence` is the order one peer's messages arrived in, which orders two different messages against each other. A game that pairs a reply with the message it answers does so by a field of its own struct.
+
+The span `arrived` answers lies in storage the link keeps for that message. It is valid until the next `arrived` of the same message on the same link, through the link or any of its peers, and the storage is reused, so a game that reads every tick allocates nothing once the storage has grown. A message read is gone from the link: a second read takes only what arrived after the first.
+
+## When a peer stops answering
+
+| `status()` | `connected()` | When |
+|---|---|---|
+| `Ok` | true | messages reach the peer and arrive from it |
+| `WouldBlock` | false | a peer accepted on a TLS port, its handshake still running |
+| `Untrusted` | false | that handshake refused the peer's certificate |
+| `Closed` | false | the peer closed, the link hung up on it, its transport failed, or the index has no peer |
+
+`lan_link` reads its peer gone with `link->peer(peer).connected()` and searches again with a fresh link. `peer(n).close()` hangs up on a peer: it reads not connected at once and `Closed` from then on, and the far end's link reads its own peer closed. What a peer delivered before it closed stays readable, and its index stays its own.
+
+## How much a link holds
+
+A link holds at most `kStreamBudget`, 128 KiB, for each peer in each direction. Messages that arrived and have not been read pass it only by the frame being read when they reached it; from there the link reads nothing more from that peer until the game reads them below it. Over TCP the sender is then held by the connection's own window — its link's outgoing bytes fill and its sends answer `WouldBlock` — and nothing is lost. A send that would take a peer's outgoing bytes past the budget answers `WouldBlock`, and a send after the link's thread has written them is taken. The largest frame, `kFrameHeaderBytes + kMaxFrameBytes` bytes, fits well inside the budget.
+
+## One thread per link
+
+A link moves bytes on one thread of its own, started by the first transport that answers `Ok` and joined when the link is destroyed. The thread waits on every socket the link holds at once, and a send, a new transport, a hang-up and bytes arriving on an in-process pair each wake it, so it takes no time while nothing happens and a send reaches its transport on the wake the send causes. Messages the game sent before it destroyed its link are written on the way out.
+
+A link and its peers are used from one thread at a time, the game's. A send and a read take the link's lock briefly, and encoding and decoding happen on the game's thread. The link's thread never calls into the game: what arrived waits until the game reads it.
+
+## TLS peers
+
+A dialed TLS peer is settled before it is a peer. `open(const Tcp&, const TlsClientConfig&)` dials, brings TLS up and drives the handshake within the row's timeout, as `net::open` does with the same arguments; an empty `hostname` takes the row's host, and `Untrusted` or `TimedOut` makes no peer:
+
+```cpp
+const net::Joined joined = client.open(net::Tcp{.host = "127.0.0.1", .port = taken.port, .timeout = kSettle},
+                                       net::TlsClientConfig{.hostname = "localhost", .pinned = {pinned}});
+```
+
+A port listening with a `TlsServerConfig` presents that identity to whoever dials in:
+
+```cpp
+const net::Taken taken = server.listen({.host = "127.0.0.1", .port = 0},
+                                       net::TlsServerConfig{.identity = identity, .password = kPassword});
+```
+
+An accepted peer appears at once and reads `WouldBlock`, not connected, while its handshake runs; it is connected once the handshake settles, and reads `Untrusted` or `Closed` when it does not. A message sent with `peer(n).send` to a peer whose handshake is running waits and goes once it settles; the link's send reaches connected peers only. Each accepted peer's handshake runs on its own, so a slow client holds back only itself. **On Linux the TLS library is the system's OpenSSL, which the player's machine must have at run time.**
+
+## Try it
+
+`examples/lan_link/` is two copies of one program that find each other on the local network and link. Each player's position travels as a declared message on a link, and each square moves on both screens. Finding a peer is in [networking.md](networking.md#finding-a-peer-on-the-local-network), and the run is described in that page's [Try it](networking.md#try-it). Its `--verify` carries positions between two links over the in-process pair and over a loopback socket, and reads a peer that closed as not connected.
+
 ## Related pages & where to change things
 
 - [networking.md](networking.md) — the streams, datagram sockets and TLS a game opens with `net.h`.
 - [run-loop-and-timing.md](run-loop-and-timing.md) — the tick a game handles its messages in.
 - [input.md](input.md) — the action model: a game's own enum as its vocabulary, and a map of rows the game owns.
-- The public header is `include/retropp/messages.h`. The implementation is `src/net/messages.cpp`: the map, and the frame a message crosses the wire as, declared in `src/net/frame.h`.
+- The public header is `include/retropp/messages.h`. The implementation is `src/net/messages.cpp` — the map, and the frame a message crosses the wire as, declared in `src/net/frame.h` — and `src/net/link.cpp`: the link, its peers and its thread.
+- The worked example is `examples/lan_link/main.cpp`: the position message, and the link that carries it between two copies.

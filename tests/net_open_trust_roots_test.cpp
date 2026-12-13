@@ -43,6 +43,7 @@ const char* name(net::Status s) {
         case net::Status::Other:       return "Other";
         case net::Status::Truncated:   return "Truncated";
         case net::Status::Untrusted:   return "Untrusted";
+        case net::Status::Undeclared:  return "Undeclared";
     }
     return "?";
 }

@@ -38,6 +38,14 @@ inline constexpr std::size_t kFrameHeaderBytes = 3;
 // The most bytes one message's fields may take on the wire: the largest length the header can carry.
 inline constexpr std::size_t kMaxFrameBytes = 65535;
 
+// The most bytes a link holds for one peer in each direction. Messages that arrived and have not been read
+// may hold more than this only by the frame being read when they reached it; past it, the link reads
+// nothing more from that peer until the game drains its messages, so over TCP the sender is held by the
+// connection's own window and nothing is lost. A send that would take a peer's outgoing bytes past it
+// answers WouldBlock. The largest frame fits well inside it.
+inline constexpr std::size_t kStreamBudget = 128 * 1024;
+static_assert(kFrameHeaderBytes + kMaxFrameBytes < kStreamBudget);
+
 // The constraint every message-keyed call places on its parameter: the game's own enum, or a plain
 // integer id. The cast to MessageId happens at the call, never inside the platform.
 template <typename M>
@@ -197,5 +205,211 @@ public:
 private:
     std::vector<MessageRow> rows_;
 };
+
+// ── A link and its peers ────────────────────────────────────────────────────────────
+// A Link carries the game's messages to the peers on the transports it is handed: a TCP stream it dials, a
+// port it listens on, or one end of an in-process pair. Every peer, dialed or accepted, is in one map,
+// indexed in the order it arrived. The game's tick sends to its peers and reads what arrived from them; the
+// link moves the bytes on a thread of its own, so a send returns at once and a read takes what is already
+// there. A link needs no window and no Platform.
+//
+// A link and its peers are used from one thread at a time, the game's. The link's thread never calls into
+// the game.
+
+// One message as it arrived: its fields, the peer that sent it, its place among everything that peer has
+// delivered, and when its bytes were read.
+template <WireStruct T>
+struct Arrived {
+    // The message's fields, copied into a default-constructed T. A member the wire format does not name
+    // keeps its default.
+    T value{};
+    // The index of the peer that sent it.
+    int peer = 0;
+    // Its place in that peer's deliveries, counting every message: 0 for the first. This is the order the
+    // peer's messages arrived in, which a game reads to order two different messages.
+    std::uint64_t sequence = 0;
+    // The instant the link read the bytes off the transport, on std::chrono::steady_clock — the clock
+    // SteadyClock answers. Messages cut from one read share one instant.
+    std::chrono::nanoseconds at{};
+};
+
+// What open answers: how the call went, and the new peer's index when it went Ok, -1 otherwise.
+struct Joined {
+    Status status = Status::Other;
+    int    peer   = -1;
+};
+
+// What listen answers: how the call went, and the port taken when it went Ok — the one the OS chose when
+// the endpoint asked for port 0.
+struct Taken {
+    Status        status = Status::Other;
+    std::uint16_t port   = 0;
+};
+
+class Link;
+
+namespace detail {
+
+struct LinkState;
+
+// How Arrived<T> lies in memory, which is what the untemplated drain needs to build a T's arrivals in
+// storage the link owns.
+struct ArrivedLayout {
+    const void* type           = nullptr;  // the struct's tag, as WireFormat::type answers it
+    const void* blank          = nullptr;  // a default-constructed Arrived<T>
+    std::size_t size           = 0;
+    std::size_t alignment      = 0;
+    std::size_t peerOffset     = 0;
+    std::size_t sequenceOffset = 0;
+    std::size_t atOffset       = 0;
+};
+
+template <WireStruct T>
+[[nodiscard]] const ArrivedLayout& arrivedLayout() noexcept {
+    static_assert(std::is_standard_layout_v<Arrived<T>> && std::is_trivially_copyable_v<Arrived<T>>);
+    static const Arrived<T>    blank{};
+    static const ArrivedLayout layout{
+        .type           = &kWireTypeTag<T>,
+        .blank          = &blank,
+        .size           = sizeof(Arrived<T>),
+        .alignment      = alignof(Arrived<T>),
+        .peerOffset     = offsetof(Arrived<T>, peer),
+        .sequenceOffset = offsetof(Arrived<T>, sequence),
+        .atOffset       = offsetof(Arrived<T>, at),
+    };
+    return layout;
+}
+
+}  // namespace detail
+
+// One peer of a link, as a view of the link and the peer's index. An index with no peer behind it is a
+// view of no peer: it is not connected, its status is Closed, a send answers Closed and nothing arrives
+// from it.
+class Peer {
+public:
+    // True while messages reach the peer and arrive from it. A peer reached over TLS is connected once its
+    // handshake settles. A peer that closed, was hung up on, or refused the handshake stays not connected.
+    [[nodiscard]] bool connected() const noexcept;
+
+    // Ok while connected. WouldBlock while an accepted TLS peer's handshake is still running. Untrusted when
+    // that handshake refused the peer's certificate. Closed once the peer is gone.
+    [[nodiscard]] Status status() const noexcept;
+
+    // The endpoint a dialed peer was opened with. Empty for a peer accepted on a listening port and for one
+    // end of an in-process pair.
+    [[nodiscard]] Endpoint address() const;
+
+    [[nodiscard]] int index() const noexcept { return index_; }
+
+    // Send `value` as `message` to this peer. What it answers is Link::send's answer for one peer. A
+    // message sent to a TLS peer whose handshake is still running waits, and goes once it settles.
+    template <MessageLike M, WireStruct T>
+    Status send(M message, const T& value);
+
+    // Every `message` that arrived from this peer since the last read, in order. The rest of what arrived
+    // stays where it is. The span is valid until the next arrived of `message` on this link, through the
+    // link or any of its peers.
+    template <WireStruct T, MessageLike M>
+    [[nodiscard]] std::span<const Arrived<T>> arrived(M message);
+
+    // Hang up on this peer. It reads not connected at once and Closed from then on; what it delivered
+    // before stays readable.
+    void close();
+
+private:
+    friend class Link;
+
+    Peer(Link* link, int index) noexcept : link_(link), index_(index) {}
+
+    Link* link_  = nullptr;
+    int   index_ = -1;
+};
+
+class Link {
+public:
+    Link();
+    ~Link();
+
+    Link(const Link&)            = delete;
+    Link& operator=(const Link&) = delete;
+    Link(Link&&)                 = delete;
+    Link& operator=(Link&&)      = delete;
+
+    // The vocabulary, replaced wholesale: a copy of `map` is what the link sends and reads from here on.
+    // A message that arrives undeclared, or whose length is not its row's, is dropped, and the messages
+    // after it arrive as sent.
+    void messages(const MessageMap& map);
+
+    // Dial a TCP stream and make its far end a peer. The dial waits at most the row's timeout. A dial that
+    // does not answer Ok makes no peer.
+    [[nodiscard]] Joined open(const Tcp& to);
+
+    // Dial a TCP stream, bring TLS up over it and make its far end a peer once the handshake settles,
+    // within the row's timeout for each. An empty `accepting.hostname` takes the row's host. Untrusted when
+    // the peer's certificate is not one `accepting` accepts.
+    [[nodiscard]] Joined open(const Tcp& to, const TlsClientConfig& accepting);
+
+    // Take one end of an in-process pair and make the far end a peer. Refused when both ends of the name
+    // are taken.
+    [[nodiscard]] Joined open(const InProcess& at);
+
+    // Listen on a TCP port; whoever dials in is a peer. A link may listen on several ports.
+    [[nodiscard]] Taken listen(const Endpoint& at, int backlog = 16);
+
+    // Listen on a TCP port and present `presenting`'s identity over TLS to whoever dials in. An accepted
+    // peer reads WouldBlock until its handshake settles.
+    [[nodiscard]] Taken listen(const Endpoint& at, const TlsServerConfig& presenting, int backlog = 16);
+
+    // One past the index of the last peer. A peer keeps its index for the link's life, closed or not.
+    [[nodiscard]] int peerCount() const noexcept;
+
+    [[nodiscard]] Peer peer(int index) noexcept { return Peer(this, index); }
+
+    // Send `value` as `message` to every connected peer. Ok when every connected peer took it. WouldBlock
+    // when a peer's outgoing bytes have no room for it within kStreamBudget; the peers with room took it.
+    // Closed when no peer is connected. Undeclared when the message is not in the map, or its row declares
+    // another struct than T, and nothing was sent.
+    template <MessageLike M, WireStruct T>
+    Status send(M message, const T& value) {
+        return sendBytes(-1, messageId(message), &value, &detail::kWireTypeTag<T>);
+    }
+
+    // Every `message` that arrived from every peer since the last read, peer by peer in index order and in
+    // arrival order within a peer; each names its peer. The rest of what arrived stays where it is. Nothing,
+    // when the message is undeclared or its row declares another struct than T. The span is valid until the
+    // next arrived of `message` on this link, through the link or any of its peers.
+    template <WireStruct T, MessageLike M>
+    [[nodiscard]] std::span<const Arrived<T>> arrived(M message) {
+        return arrivedFrom<T>(-1, messageId(message));
+    }
+
+    // The untemplated cores the templated calls above cast and forward to. They are public because the
+    // templates are compiled in the game's code. `peer` is a peer's index, or -1 for every peer.
+    Status sendBytes(int peer, MessageId id, const void* value, const void* type);
+    std::span<const std::byte> drain(int peer, MessageId id, const detail::ArrivedLayout& layout);
+
+private:
+    friend class Peer;
+
+    template <WireStruct T>
+    std::span<const Arrived<T>> arrivedFrom(int peer, MessageId id) {
+        const std::span<const std::byte> bytes = drain(peer, id, detail::arrivedLayout<T>());
+        return {reinterpret_cast<const Arrived<T>*>(bytes.data()), bytes.size() / sizeof(Arrived<T>)};
+    }
+
+    std::unique_ptr<detail::LinkState> state_;
+};
+
+template <MessageLike M, WireStruct T>
+Status Peer::send(M message, const T& value) {
+    if (index_ < 0) return Status::Closed;
+    return link_->sendBytes(index_, messageId(message), &value, &detail::kWireTypeTag<T>);
+}
+
+template <WireStruct T, MessageLike M>
+std::span<const Arrived<T>> Peer::arrived(M message) {
+    if (index_ < 0) return {};
+    return link_->arrivedFrom<T>(index_, messageId(message));
+}
 
 }  // namespace retropp::net

@@ -1,12 +1,13 @@
 // LAN link — two copies of one program find each other on the local network and link, and each player's
 // square moves on both screens.
 //
-// Each copy listens for a stream on a port the OS picks, and binds a datagram socket on the discovery port
-// both copies know. While no link is up it announces itself every 30 ticks — its listening port and a tag
-// drawn at start — to the broadcast address of every network this machine is on and to this machine, and
-// it reads the announces it hears. Of two copies that hear each other, the one with the lower tag dials the
-// other. Once the link is up, every tick sends this player's position and reads the peer's; when the link
-// goes down, the copy searches again.
+// Each copy holds a net::Link that listens on a port the OS picks, and binds a datagram socket on the
+// discovery port both copies know. While no peer is linked it announces itself every 30 ticks — its
+// listening port and a tag drawn at start — to the broadcast address of every network this machine is on
+// and to this machine, and it reads the announces it hears. Of two copies that hear each other, the one with
+// the lower tag dials the other, and the other's link takes the call. Once a peer is linked, every tick sends
+// this player's position as a declared message and reads the peer's; when the peer stops answering, the copy
+// searches again with a fresh link.
 //
 // Run one copy on each of two machines on one network, or two copies on one machine. The second copy on a
 // machine finds the discovery port taken, binds another, and says in its announce that it hears none, so
@@ -20,11 +21,11 @@
 // Modes:
 //   (no args)          the window; finds a peer by broadcast
 //   --join host:port   the window; dials that address, and neither announces nor reads announces
-//   --verify           no window: runs the link over the in-process pair and over a loopback socket, finds
-//                      a peer from the sender a datagram names and decides which of two copies dials,
-//                      sends to the broadcast address, reads a closed peer as closed, and reads --join's
-//                      argument. One line per check; exits nonzero on any miss (CI runs this on every
-//                      platform).
+//   --verify           no window: carries positions between two links over the in-process pair and over a
+//                      loopback socket, finds a peer from the sender a datagram names and decides which of
+//                      two copies dials, sends to the broadcast address, reads a closed peer as closed, and
+//                      reads --join's argument. One line per check; exits nonzero on any miss (CI runs this
+//                      on every platform).
 
 #include <algorithm>
 #include <array>
@@ -39,6 +40,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -51,6 +53,7 @@
 #include "retropp/geometry.h"
 #include "retropp/input.h"
 #include "retropp/input_actions.h"
+#include "retropp/messages.h"
 #include "retropp/net.h"
 #include "retropp/palette.h"
 #include "retropp/renderer.h"
@@ -141,101 +144,31 @@ void announce(net::DatagramSocket& discovery, const Announce& self) {
 }
 
 // ── The link ──────────────────────────────────────────────────────────────────────────────────────
-// Each step sends this player's position and reads what the peer has sent. A position is four bytes — x
-// then y, two bytes each, least significant first — and the stream carries them in order, so the peer's
-// position is the last whole four bytes read.
+// A position is the one message two copies exchange: x then y, two bytes each, declared field by field. Each
+// tick sends this player's position, and the copy holds the last one the peer sent.
+enum class Message : std::uint8_t { Position };
+
 struct Position {
-    int x = 0;
-    int y = 0;
+    std::uint16_t x = 0;
+    std::uint16_t y = 0;
 
     bool operator==(const Position&) const = default;
 };
 
-constexpr std::size_t kPositionSize = 4;
-
-[[nodiscard]] std::array<std::byte, kPositionSize> writePosition(Position p) {
-    const auto x = static_cast<std::uint16_t>(p.x);
-    const auto y = static_cast<std::uint16_t>(p.y);
-    return {static_cast<std::byte>(x & 0xFF), static_cast<std::byte>(x >> 8),
-            static_cast<std::byte>(y & 0xFF), static_cast<std::byte>(y >> 8)};
+[[nodiscard]] net::MessageMap linkMessages() {
+    return net::MessageMap{{Message::Position, net::wire(&Position::x, &Position::y)}};
 }
-
-[[nodiscard]] Position readPosition(std::span<const std::byte> bytes) {
-    const auto at = [&](std::size_t i) { return std::to_integer<int>(bytes[i]); };
-    return Position{.x = at(0) | (at(1) << 8), .y = at(2) | (at(3) << 8)};
-}
-
-class Link {
-public:
-    explicit Link(std::unique_ptr<net::Stream> stream) : stream_(std::move(stream)) {}
-
-    void step(Position mine) {
-        if (!up_) return;
-        send(mine);
-        if (up_) receive();
-    }
-
-    // False once a send or a receive has answered Closed, and from then on.
-    [[nodiscard]] bool up() const noexcept { return up_; }
-
-    // The last position the peer sent, once one has arrived.
-    [[nodiscard]] std::optional<Position> peer() const noexcept { return peer_; }
-
-    [[nodiscard]] net::Status waitReadable(std::chrono::milliseconds timeout) {
-        return stream_->waitReadable(timeout);
-    }
-
-private:
-    // The rest of a position a send cut short goes first, so the peer never reads part of one. A position
-    // the stream does not take this tick is dropped, and the next tick's position takes its place.
-    void send(Position mine) {
-        const bool fresh = owed_.empty();
-        if (fresh) {
-            const std::array<std::byte, kPositionSize> bytes = writePosition(mine);
-            owed_.assign(bytes.begin(), bytes.end());
-        }
-        const net::Transfer moved = stream_->send(owed_);
-        if (moved.status == net::Status::Closed) {
-            up_ = false;
-            return;
-        }
-        if (moved.status != net::Status::Ok) {
-            if (fresh) owed_.clear();
-            return;
-        }
-        owed_.erase(owed_.begin(), owed_.begin() + static_cast<std::ptrdiff_t>(moved.bytes));
-    }
-
-    void receive() {
-        std::array<std::byte, 64> chunk{};
-        for (;;) {
-            const net::Transfer moved = stream_->receive(chunk);
-            if (moved.status == net::Status::Closed) {
-                up_ = false;
-                return;
-            }
-            if (moved.status != net::Status::Ok || moved.bytes == 0) break;
-            inbox_.insert(inbox_.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(moved.bytes));
-        }
-        const std::size_t whole = inbox_.size() / kPositionSize;
-        if (whole == 0) return;
-        peer_ = readPosition(std::span<const std::byte>(inbox_).subspan((whole - 1) * kPositionSize, kPositionSize));
-        inbox_.erase(inbox_.begin(), inbox_.begin() + static_cast<std::ptrdiff_t>(whole * kPositionSize));
-    }
-
-    std::unique_ptr<net::Stream> stream_;
-    std::vector<std::byte>       owed_;
-    std::vector<std::byte>       inbox_;
-    std::optional<Position>      peer_;
-    bool                         up_ = true;
-};
 
 // ── --verify ──────────────────────────────────────────────────────────────────────────────────────
 constexpr std::chrono::milliseconds kSettle = 5000ms;
 constexpr int                       kTurns  = 64;
 
-[[nodiscard]] Position firstAt(int i) { return Position{.x = i * 7 + 1, .y = i * 3 + 2}; }
-[[nodiscard]] Position secondAt(int i) { return Position{.x = i * 5 + 3, .y = i * 11 + 4}; }
+[[nodiscard]] Position firstAt(int i) {
+    return Position{.x = static_cast<std::uint16_t>(i * 7 + 1), .y = static_cast<std::uint16_t>(i * 3 + 2)};
+}
+[[nodiscard]] Position secondAt(int i) {
+    return Position{.x = static_cast<std::uint16_t>(i * 5 + 3), .y = static_cast<std::uint16_t>(i * 11 + 4)};
+}
 
 [[nodiscard]] const char* statusName(net::Status status) {
     switch (status) {
@@ -248,6 +181,7 @@ constexpr int                       kTurns  = 64;
         case net::Status::Other:       return "Other";
         case net::Status::Truncated:   return "Truncated";
         case net::Status::Untrusted:   return "Untrusted";
+        case net::Status::Undeclared:  return "Undeclared";
     }
     return "?";
 }
@@ -256,34 +190,69 @@ constexpr int                       kTurns  = 64;
     return p ? std::to_string(p->x) + "," + std::to_string(p->y) : std::string("nothing");
 }
 
+// One copy's end in --verify: a link to one peer, and the last position read from it. A step is what a
+// tick does — send this side's position, then read what arrived.
+struct Side {
+    net::Link               link;
+    std::optional<Position> peerAt;
+    int                     received = 0;
+
+    Side() { link.messages(linkMessages()); }
+
+    void step(Position mine) {
+        (void)link.send(Message::Position, mine);
+        read();
+    }
+
+    void read() {
+        for (const net::Arrived<Position>& arrived : link.arrived<Position>(Message::Position)) {
+            peerAt = arrived.value;
+            ++received;
+        }
+    }
+
+    // The link carries positions on a thread of its own, so a side reads until `count` positions have
+    // arrived in all, or until kSettle passes.
+    void awaitCount(int count) {
+        const auto deadline = std::chrono::steady_clock::now() + kSettle;
+        for (read(); received < count && std::chrono::steady_clock::now() < deadline; read()) {
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+
+    [[nodiscard]] bool up() noexcept { return link.peer(0).connected(); }
+};
+
 // Check 1. Two links over the in-process pair step unevenly for 64 turns: in turn i the first steps
 // 1 + i % 3 times, then the second 1 + (i + 1) % 3 times, each step sending that side's next position. A
-// side's first step of a turn reads everything the other sent in its last run of steps — one, two or three
-// positions — and the side holds the last of them. Empty when every turn reads right; otherwise the first
-// miss.
+// side reads everything the other sent in its last run of steps — one, two or three positions — before its
+// own first step of a turn, and holds the last of them. Empty when every turn reads right; otherwise the
+// first miss.
 [[nodiscard]] std::string overTheInProcessPair() {
-    net::Opened a = net::open(net::InProcess{.pair = "lan link verify"});
-    net::Opened b = net::open(net::InProcess{.pair = "lan link verify"});
+    Side              first;
+    Side              second;
+    const net::Joined a = first.link.open(net::InProcess{.pair = "lan link verify"});
+    const net::Joined b = second.link.open(net::InProcess{.pair = "lan link verify"});
     if (a.status != net::Status::Ok || b.status != net::Status::Ok) {
         return std::string("open answered ") + statusName(a.status) + " and " + statusName(b.status);
     }
-    Link first(std::move(a.stream));
-    Link second(std::move(b.stream));
 
     int                     firstSent  = 0;
     int                     secondSent = 0;
     std::optional<Position> secondLast;  // the last position the second sent, as of the turn before
     for (int i = 0; i < kTurns; ++i) {
+        first.awaitCount(secondSent);
         for (int s = 0; s < 1 + i % 3; ++s) first.step(firstAt(firstSent++));
-        if (first.peer() != secondLast) {
-            return "turn " + std::to_string(i) + ": the first holds " + said(first.peer()) + ", want " +
+        if (first.peerAt != secondLast) {
+            return "turn " + std::to_string(i) + ": the first holds " + said(first.peerAt) + ", want " +
                    said(secondLast);
         }
 
+        second.awaitCount(firstSent);
         for (int s = 0; s < 1 + (i + 1) % 3; ++s) second.step(secondAt(secondSent++));
         const Position firstLast = firstAt(firstSent - 1);
-        if (second.peer() != firstLast) {
-            return "turn " + std::to_string(i) + ": the second holds " + said(second.peer()) + ", want " +
+        if (second.peerAt != firstLast) {
+            return "turn " + std::to_string(i) + ": the second holds " + said(second.peerAt) + ", want " +
                    said(firstLast);
         }
         secondLast = secondAt(secondSent - 1);
@@ -292,56 +261,59 @@ constexpr int                       kTurns  = 64;
     return {};
 }
 
-// Check 2. Two links step in turn, the first then the second, for 64 turns, each read preceded by a wait
-// for the bytes so a socket's delivery is never raced. After each turn the second holds the first's
-// position from this turn, and the first holds the second's from the turn before — the latest each had
-// sent when the other read. Empty when every turn reads right; otherwise the first miss.
-[[nodiscard]] std::string stepInTurn(Link& first, Link& second) {
+// The two ends of a loopback stream: the first dialed the port the second's link listens on.
+struct LinkedPair {
+    std::unique_ptr<Side> first  = std::make_unique<Side>();
+    std::unique_ptr<Side> second = std::make_unique<Side>();
+};
+
+[[nodiscard]] std::optional<LinkedPair> overLoopback(std::string& why) {
+    LinkedPair       pair;
+    const net::Taken taken = pair.second->link.listen({.host = "127.0.0.1", .port = 0});
+    if (taken.status != net::Status::Ok) {
+        why = std::string("listen answered ") + statusName(taken.status);
+        return std::nullopt;
+    }
+    const net::Joined dialed = pair.first->link.open(net::Tcp{.host = "127.0.0.1", .port = taken.port});
+    if (dialed.status != net::Status::Ok) {
+        why = std::string("open answered ") + statusName(dialed.status);
+        return std::nullopt;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + kSettle;
+    while (pair.second->link.peerCount() == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    if (pair.second->link.peerCount() == 0) {
+        why = "the listening link took no peer";
+        return std::nullopt;
+    }
+    return pair;
+}
+
+// Check 2. Two links step in turn, the first then the second, for 64 turns, each step preceded by a read of
+// every position the other has sent so far. After each turn the second holds the first's position from this
+// turn, and the first holds the second's from the turn before — the latest each had sent when the other
+// read. Empty when every turn reads right; otherwise the first miss.
+[[nodiscard]] std::string stepInTurn(Side& first, Side& second) {
     for (int i = 0; i < kTurns; ++i) {
-        if (i > 0) (void)first.waitReadable(kSettle);
+        first.awaitCount(i);
         first.step(firstAt(i));
-        (void)second.waitReadable(kSettle);
+        second.awaitCount(i + 1);
         second.step(secondAt(i));
 
         const std::optional<Position> firstWants =
             i == 0 ? std::nullopt : std::optional<Position>(secondAt(i - 1));
-        if (second.peer() != firstAt(i)) {
-            return "turn " + std::to_string(i) + ": the second holds " + said(second.peer()) + ", want " +
+        if (second.peerAt != firstAt(i)) {
+            return "turn " + std::to_string(i) + ": the second holds " + said(second.peerAt) + ", want " +
                    said(firstAt(i));
         }
-        if (first.peer() != firstWants) {
-            return "turn " + std::to_string(i) + ": the first holds " + said(first.peer()) + ", want " +
+        if (first.peerAt != firstWants) {
+            return "turn " + std::to_string(i) + ": the first holds " + said(first.peerAt) + ", want " +
                    said(firstWants);
         }
     }
     if (!first.up() || !second.up()) return "a link went down";
     return {};
-}
-
-// The two ends of a loopback stream, as links.
-struct LinkedPair {
-    Link first;
-    Link second;
-};
-
-[[nodiscard]] std::optional<LinkedPair> overLoopback(std::string& why) {
-    net::Listening listening = net::listen({.host = "127.0.0.1", .port = 0});
-    if (listening.status != net::Status::Ok) {
-        why = std::string("listen answered ") + statusName(listening.status);
-        return std::nullopt;
-    }
-    net::Opened dialed = net::open(net::Tcp{.host = "127.0.0.1", .port = listening.listener.port()});
-    if (dialed.status != net::Status::Ok) {
-        why = std::string("open answered ") + statusName(dialed.status);
-        return std::nullopt;
-    }
-    (void)listening.listener.waitReadable(kSettle);
-    net::Opened accepted = listening.listener.accept();
-    if (accepted.status != net::Status::Ok) {
-        why = std::string("accept answered ") + statusName(accepted.status);
-        return std::nullopt;
-    }
-    return LinkedPair{.first = Link(std::move(dialed.stream)), .second = Link(std::move(accepted.stream))};
 }
 
 // Check 3.
@@ -444,19 +416,19 @@ struct LinkedPair {
     return {};
 }
 
-// Check 5. The first end of a loopback link is destroyed; the second reads it as closed within 100 steps,
-// and stays down.
+// Check 5. The first end of a loopback link is destroyed; the second reads its peer as not connected within
+// 100 steps, and it stays that way.
 [[nodiscard]] std::string aClosedPeerReadsAsClosed(std::optional<LinkedPair>& pair) {
     if (!pair) return "no loopback link to close";
-    Link second = std::move(pair->second);
+    std::unique_ptr<Side> second = std::move(pair->second);
     pair.reset();
-    for (int i = 0; i < 100 && second.up(); ++i) {
-        (void)second.waitReadable(100ms);
-        second.step(secondAt(i));
+    for (int i = 0; i < 100 && second->up(); ++i) {
+        std::this_thread::sleep_for(100ms);
+        second->step(secondAt(i));
     }
-    if (second.up()) return "the link is up after 100 steps";
-    second.step(secondAt(0));
-    if (second.up()) return "the link came back up";
+    if (second->up()) return "the peer is connected after 100 steps";
+    second->step(secondAt(0));
+    if (second->up()) return "the peer came back";
     return {};
 }
 
@@ -487,7 +459,7 @@ int runVerify() {
     std::string                why;
     std::optional<LinkedPair>  loopback = overLoopback(why);
     report(2, "the link over a loopback socket",
-           loopback ? stepInTurn(loopback->first, loopback->second) : why);
+           loopback ? stepInTurn(*loopback->first, *loopback->second) : why);
 
     report(3, "a peer found from the sender a datagram names", aPeerFoundFromItsSender());
     report(4, "a send to the broadcast address is accepted", aBroadcastSendIsAccepted());
@@ -648,38 +620,53 @@ int main(int argc, char** argv) {
                                            0, AssetPolicy::Embed);
     const Scene scene = uploadScene(renderer);
 
-    // This copy's listener, its discovery socket and its announce.
-    net::Listening listening = net::listen({.port = 0});
-    if (listening.status != net::Status::Ok) {
+    // This copy's link, listening on a port the OS picks; its discovery socket; its announce. A link that
+    // loses its peer is replaced by a fresh one, which listens on a fresh port.
+    const net::MessageMap    messages = linkMessages();
+    std::optional<net::Link> link;
+    const auto               listenAnew = [&]() -> std::uint16_t {
+        link.emplace();
+        link->messages(messages);
+        const net::Taken taken = link->listen({.port = 0});
+        return taken.status == net::Status::Ok ? taken.port : std::uint16_t{0};
+    };
+
+    Announce self{.port = listenAnew(), .tag = std::random_device{}(), .deaf = false};
+    if (self.port == 0) {
         std::fprintf(stderr, "lan link: listening on a port failed\n");
         return 1;
     }
-    Announce   self{.port = listening.listener.port(), .tag = std::random_device{}(), .deaf = false};
     net::Bound discovery = net::bindDatagram({.port = kDiscoveryPort});
     if (discovery.status != net::Status::Ok) {
         discovery = net::bindDatagram({.port = 0});
         self.deaf = true;
     }
 
-    std::optional<Link>                   link;
-    std::string                           linkedTo;  // the host this copy dialed; empty when it accepted
+    int                                   peer = -1;  // the linked peer's index; -1 while searching
+    std::optional<Position>               peerAt;     // the last position the peer sent
+    std::string                           linkedTo;   // the host this copy dialed; empty when it was dialed
     std::optional<std::string>            address     = networkAddress();
     int                                   searchTicks = 0;
     int                                   attempt     = 0;  // dials that failed since the last link
     std::chrono::steady_clock::time_point notBefore{};      // the next dial waits until then
-    Position mine{.x = 40 + static_cast<int>(self.tag % (kViewW - 80 - kSquare)),
-                  .y = kPlayTop + static_cast<int>((self.tag >> 16) % (kPlayBottom - kPlayTop - kSquare))};
+    Position mine{.x = static_cast<std::uint16_t>(40 + self.tag % (kViewW - 80 - kSquare)),
+                  .y = static_cast<std::uint16_t>(kPlayTop + (self.tag >> 16) % (kPlayBottom - kPlayTop - kSquare))};
 
     loop.simTick([&](const InputState& in) {
         const int dx = (in.isHeld(Action::Right) ? kSpeed : 0) - (in.isHeld(Action::Left) ? kSpeed : 0);
         const int dy = (in.isHeld(Action::Down) ? kSpeed : 0) - (in.isHeld(Action::Up) ? kSpeed : 0);
-        mine.x       = std::clamp(mine.x + dx, 0, kViewW - kSquare);
-        mine.y       = std::clamp(mine.y + dy, kPlayTop, kPlayBottom - kSquare);
+        mine.x       = static_cast<std::uint16_t>(std::clamp(mine.x + dx, 0, kViewW - kSquare));
+        mine.y       = static_cast<std::uint16_t>(std::clamp(mine.y + dy, kPlayTop, kPlayBottom - kSquare));
 
-        if (link) {
-            link->step(mine);
-            if (!link->up()) {
-                link.reset();
+        if (peer >= 0) {
+            (void)link->send(Message::Position, mine);
+            for (const net::Arrived<Position>& arrived : link->arrived<Position>(Message::Position)) {
+                peerAt = arrived.value;
+            }
+            if (!link->peer(peer).connected()) {
+                self.port = listenAnew();
+                peer      = -1;
+                peerAt.reset();
                 linkedTo.clear();
                 searchTicks = 0;
                 notBefore   = {};
@@ -692,9 +679,9 @@ int main(int argc, char** argv) {
             if (!join) announce(discovery.socket, self);
         }
 
-        net::Opened accepted = listening.listener.accept();
-        if (accepted.status == net::Status::Ok) {
-            link.emplace(std::move(accepted.stream));
+        // A copy that dialed this one is a peer already.
+        if (link->peerCount() > 0) {
+            peer    = 0;
             attempt = 0;
             return;
         }
@@ -703,9 +690,10 @@ int main(int argc, char** argv) {
         // waits backoffDelay before the next.
         const std::optional<net::Endpoint> target = join ? join : hear(discovery.socket, self);
         if (target && std::chrono::steady_clock::now() >= notBefore) {
-            net::Opened opened = net::open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
-            if (opened.status == net::Status::Ok) {
-                link.emplace(std::move(opened.stream));
+            const net::Joined dialed =
+                link->open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
+            if (dialed.status == net::Status::Ok) {
+                peer     = dialed.peer;
                 linkedTo = target->host;
                 attempt  = 0;
             } else {
@@ -718,7 +706,7 @@ int main(int argc, char** argv) {
     loop.renderLoop([&]() {
         std::vector<Sprite> sprites;
         const std::string   status =
-            link ? (linkedTo.empty() ? std::string("A PEER DIALED IN AND LINKED") : "LINKED TO " + linkedTo)
+            peer >= 0 ? (linkedTo.empty() ? std::string("A PEER DIALED IN AND LINKED") : "LINKED TO " + linkedTo)
             : join ? "DIALING " + join->host + " PORT " + std::to_string(join->port)
                    : std::string("SEARCHING");
         const std::string where = "YOUR ADDRESS " + address.value_or("NONE") + " PORT " + std::to_string(self.port);
@@ -726,7 +714,7 @@ int main(int argc, char** argv) {
         write(sprites, fonts, 36, where, fonts.dim, "where");
         write(sprites, fonts, kViewH - 28, "ARROWS MOVE YOUR SQUARE", fonts.dim, "keys");
 
-        if (link && link->peer()) sprites.push_back(square("peer", *link->peer(), scene, scene.peer));
+        if (peer >= 0 && peerAt) sprites.push_back(square("peer", *peerAt, scene, scene.peer));
         sprites.push_back(square("mine", mine, scene, scene.mine));
 
         DrawLayer top{.key = "top"};

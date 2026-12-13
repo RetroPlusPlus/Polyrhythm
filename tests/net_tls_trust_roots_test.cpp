@@ -61,6 +61,7 @@ const char* name(Status s) {
         case Status::Other:       return "Other";
         case Status::Truncated:   return "Truncated";
         case Status::Untrusted:   return "Untrusted";
+        case Status::Undeclared:  return "Undeclared";
     }
     return "?";
 }

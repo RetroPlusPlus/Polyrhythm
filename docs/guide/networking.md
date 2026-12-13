@@ -2,13 +2,7 @@
 
 `net.h`
 
-`<retropp/net.h>` is the platform's networking surface, in namespace `retropp::net`: a byte stream
-between two parties, over TCP or over a pair inside one process; a listener that accepts streams; a
-datagram socket; TLS over any stream; and the helpers a game composes them with — an address read from
-text, the addresses this machine holds, an interface's broadcast address, and the wait between attempts.
-A game links it with the platform and configures nothing. A
-binary carries the transport when its code calls it, and the operating system's TLS library when its code
-names TLS.
+`<retropp/net.h>` is the platform's networking surface, in namespace `retropp::net`: a byte stream between two parties, over TCP or over a pair inside one process; a listener that accepts streams; a datagram socket; TLS over any stream; and the helpers a game composes them with — an address read from text, the addresses this machine holds, an interface's broadcast address, and the wait between attempts. A game links it with the platform and configures nothing. A binary carries the transport when its code calls it, and the operating system's TLS library when its code names TLS. Two copies of a game built on this platform declare the messages they exchange, field by field, and a link carries them: [messages.md](messages.md).
 
 ```cpp
 #include "retropp/net.h"
@@ -380,13 +374,10 @@ broadcast address of each network the machine is on, and the sender every datagr
 sends to be found are the game's own: whatever two copies agree on — here, the port its listener holds and
 a tag that decides which copy dials.
 
-Each copy listens for a stream on a port the operating system picks, and binds the port both copies know
-for datagrams. The empty host binds every interface's IPv4 address, which is the family a broadcast travels
-in. A second copy on the same machine finds that port taken and binds another, and says so in what it
-sends, because it will hear nothing:
+Each copy's link listens on a port the operating system picks ([messages.md](messages.md)), and the copy binds the port both copies know for datagrams. The empty host binds every interface's IPv4 address, which is the family a broadcast travels in. A second copy on the same machine finds that port taken and binds another, and says so in what it sends, because it will hear nothing:
 
 ```cpp
-net::Listening listening = net::listen({.port = 0});
+const net::Taken taken = link->listen({.port = 0});
 ```
 
 ```cpp
@@ -436,17 +427,15 @@ other, one dials and the other waits to be dialed, so the pair links once:
 }
 ```
 
-While a copy holds no stream, each tick it takes one another copy dialed with `accept`, then dials what it
-heard. One place dials, for a copy heard announcing and for an address the player names. A dial waits
-inside the tick for at most its timeout, so a dial that fails sets the earliest time of the next with
-`backoffDelay`, and the copy keeps the count of dials that failed since its last link:
+While a copy has no peer, each tick it checks whether another copy dialed its link, then dials what it heard. One place dials, for a copy heard announcing and for an address the player names. A dial waits inside the tick for at most its timeout, so a dial that fails sets the earliest time of the next with `backoffDelay`, and the copy keeps the count of dials that failed since its last link:
 
 ```cpp
 const std::optional<net::Endpoint> target = join ? join : hear(discovery.socket, self);
 if (target && std::chrono::steady_clock::now() >= notBefore) {
-    net::Opened opened = net::open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
-    if (opened.status == net::Status::Ok) {
-        link.emplace(std::move(opened.stream));
+    const net::Joined dialed =
+        link->open(net::Tcp{.host = target->host, .port = target->port, .timeout = 1000ms});
+    if (dialed.status == net::Status::Ok) {
+        peer     = dialed.peer;
         linkedTo = target->host;
         attempt  = 0;
     } else {
@@ -455,19 +444,13 @@ if (target && std::chrono::steady_clock::now() >= notBefore) {
 }
 ```
 
-From there both ends hold a `Stream`. Until a copy holds one, it announces every 30 ticks and reads what has
-arrived on every tick, and it goes back to that when the stream reads as closed, with a dial allowed at once.
-Seeding the wait with the copy's tag spaces two copies' dials differently.
+From there each copy's link holds the other as a peer. Until it does, a copy announces every 30 ticks and reads what has arrived on every tick, and it goes back to that with a fresh link when its peer reads as not connected, with a dial allowed at once. Seeding the wait with the copy's tag spaces two copies' dials differently.
 
-A network that drops broadcasts is crossed by naming the other copy outright: `parseEndpoint` reads the
-`host:port` a player types, and that address is the `join` the same dial opens, spaced the same way. A copy
-given an address neither announces nor reads announces, and it still accepts.
+A network that drops broadcasts is crossed by naming the other copy outright: `parseEndpoint` reads the `host:port` a player types, and that address is the `join` the same dial opens, spaced the same way. A copy given an address neither announces nor reads announces, and its link still takes a copy that dials it.
 
 ## Try it
 
-`examples/lan_link/` is two copies of one program that find each other this way and link. Each player
-moves a square with the arrow keys, and each square moves on both screens; the second square appears when
-the link comes up and goes when it drops.
+`examples/lan_link/` is two copies of one program that find each other this way and link. Each player moves a square with the arrow keys, and each player's position travels as a declared message on a link ([messages.md](messages.md)), so each square moves on both screens; the second square appears when the link comes up and goes when it drops.
 
 Run one copy on each of two machines on one network, or two copies on one machine. On a network that drops
 broadcasts, start one copy with `--join` and the address and port the other shows:
@@ -476,22 +459,16 @@ broadcasts, start one copy with `--join` and the address and port the other show
 retropp-lan_link-demo --join 192.168.1.42:49152
 ```
 
-The first status line reads `SEARCHING` while a copy looks for a peer, and `DIALING` with the address while
-a copy started with `--join` has no link. Once linked, the copy that dialed reads `LINKED TO` and the host
-it dialed, and the copy that accepted reads `A PEER DIALED IN AND LINKED`, since an accepted stream carries
-no peer address. The second line is the copy's own address and port — `YOUR ADDRESS 192.168.1.42 PORT
-49152`, the form `--join` takes on the other machine — and reads `NONE` for the address on a machine with
-no IPv4 address off the loopback.
+The first status line reads `SEARCHING` while a copy looks for a peer, and `DIALING` with the address while a copy started with `--join` has no link. Once linked, the copy that dialed reads `LINKED TO` and the host it dialed, and the copy that was dialed reads `A PEER DIALED IN AND LINKED`, since a peer accepted on a listening port has no address. The second line is the copy's own address and port — `YOUR ADDRESS 192.168.1.42 PORT 49152`, the form `--join` takes on the other machine — and reads `NONE` for the address on a machine with no IPv4 address off the loopback.
 
-`--verify` runs the link with no window: over the in-process pair, over a loopback socket, a peer found from
-the sender a datagram names and which of two copies dials, a send to the broadcast address, a closed peer,
-and `--join`'s argument.
+`--verify` runs with no window: positions carried between two links over the in-process pair and over a loopback socket, a peer found from the sender a datagram names and which of two copies dials, a send to the broadcast address, a closed peer, and `--join`'s argument.
 
 ## Related pages & where to change things
 
 - [build-and-consume.md](build-and-consume.md) — linking the platform, which carries the networking
   surface with it.
 - [environment-setup.md](environment-setup.md) — the OpenSSL development headers a Linux build needs.
+- [messages.md](messages.md) — messages declared field by field, and a link that carries them to its peers.
 - [run-loop-and-timing.md](run-loop-and-timing.md) — the tick a game polls its streams and sockets from.
 - The public header is `include/retropp/net.h`. The implementation is `src/net/`: the socket calls per
   operating system in `socket_posix.cpp` and `socket_win32.cpp`, which also answer `localAddresses`; the
@@ -499,5 +476,4 @@ and `--join`'s argument.
   dialing with TLS in `open_tls.cpp`; TLS per operating system in `tls_securetransport.cpp`,
   `tls_schannel.cpp` and `tls_openssl.cpp`; and `parseEndpoint`, `broadcastAddress` and `backoffDelay`,
   which ask the operating system nothing, in `address.cpp`.
-- The worked example is `examples/lan_link/main.cpp`: the announce, finding a peer, and the link that
-  carries each player's position.
+- The worked example is `examples/lan_link/main.cpp`: the announce and finding a peer, and each player's position carried as a declared message on a link.

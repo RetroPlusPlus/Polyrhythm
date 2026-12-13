@@ -81,6 +81,21 @@ struct SocketOptions {
 // answer for a quiet socket, not a failure.
 [[nodiscard]] Status waitReadable(SocketHandle socket, std::chrono::milliseconds timeout);
 
+// One socket in a wait on many: what to wait for on it, and what the wait answered.
+struct Waiting {
+    SocketHandle socket{};
+    bool         forRead  = false;
+    bool         forWrite = false;
+    bool         readable = false;  // answered
+    bool         writable = false;  // answered
+    bool         failed   = false;  // answered: the OS reports an error or a hang-up on it
+};
+
+// Wait until any socket in `on` is readable or writable as asked, or until the timeout expires. Ok when at
+// least one answered; TimedOut when none did within the timeout, or when the wait was interrupted before
+// any did. A negative timeout waits without bound.
+[[nodiscard]] Status waitAny(std::span<Waiting> on, std::chrono::milliseconds timeout);
+
 void closeSocket(SocketHandle& socket) noexcept;
 
 // Owns a handle and closes it once. Moving one hands the handle over; the source is left naming

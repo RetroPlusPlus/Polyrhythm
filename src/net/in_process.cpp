@@ -25,6 +25,8 @@ struct InProcessPair {
     Pipe                    toSecond;  // the first end writes here, the second reads
     Pipe                    toFirst;
     int                     ends = 0;
+    std::function<void()>   wakeFirst;   // called when bytes arrive for the first end, or the second closes
+    std::function<void()>   wakeSecond;
 };
 
 }  // namespace detail
@@ -53,18 +55,30 @@ detail::Pipe& outbound(detail::InProcessPair& pair, bool second) {
     return second ? pair.toFirst : pair.toSecond;
 }
 
+std::function<void()>& ownWake(detail::InProcessPair& pair, bool second) {
+    return second ? pair.wakeSecond : pair.wakeFirst;
+}
+
+std::function<void()>& farWake(detail::InProcessPair& pair, bool second) {
+    return second ? pair.wakeFirst : pair.wakeSecond;
+}
+
 }  // namespace
 
 InProcessStream::~InProcessStream() {
     if (pair_ == nullptr) return;
+    std::function<void()> wake;
     {
         const std::lock_guard<std::mutex> guard(pair_->mutex);
         // The far side reads what is already queued and then reads Closed, which is what a peer sees
         // when a socket closes in an orderly way.
         outbound(*pair_, second_).closed = true;
         --pair_->ends;
+        ownWake(*pair_, second_) = nullptr;
+        wake                     = farWake(*pair_, second_);
     }
     pair_->arrived.notify_all();
+    if (wake) wake();
 }
 
 InProcessStream::InProcessStream(InProcessStream&& other) noexcept
@@ -89,6 +103,7 @@ InProcessStream& InProcessStream::operator=(InProcessStream&& other) noexcept {
 Transfer InProcessStream::send(std::span<const std::byte> bytes) {
     if (pair_ == nullptr) return Transfer{.status = Status::Closed, .bytes = 0};
 
+    std::function<void()> wake;
     {
         const std::lock_guard<std::mutex> guard(pair_->mutex);
         if (inbound(*pair_, second_).closed) {
@@ -97,8 +112,10 @@ Transfer InProcessStream::send(std::span<const std::byte> bytes) {
         }
         detail::Pipe& out = outbound(*pair_, second_);
         out.bytes.insert(out.bytes.end(), bytes.begin(), bytes.end());
+        wake = farWake(*pair_, second_);
     }
     pair_->arrived.notify_all();
+    if (wake) wake();
     return Transfer{.status = Status::Ok, .bytes = bytes.size()};
 }
 
@@ -140,6 +157,12 @@ Status InProcessStream::waitReadable(std::chrono::milliseconds timeout) {
 }
 
 bool InProcessStream::closed() const noexcept { return closed_; }
+
+void InProcessStream::wakeOnArrival(std::function<void()> wake) {
+    if (pair_ == nullptr) return;
+    const std::lock_guard<std::mutex> guard(pair_->mutex);
+    ownWake(*pair_, second_) = std::move(wake);
+}
 
 Status openInProcessStream(std::string_view pair, InProcessStream& out) {
     std::shared_ptr<detail::InProcessPair> joined;

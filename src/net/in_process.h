@@ -14,6 +14,7 @@
 
 #include "src/net/socket.h"
 
+#include <functional>
 #include <memory>
 #include <string_view>
 
@@ -39,6 +40,11 @@ public:
     // True once this end is joined to a pair. An unopened stream is inert rather than invalid: it
     // answers every call the way a stream with nothing on the far side does.
     [[nodiscard]] bool open() const noexcept { return pair_ != nullptr; }
+
+    // Call `wake` after bytes arrive for this end and when the far end closes, from whichever thread sent
+    // them or closed it, outside the pair's lock. An empty function removes it. Destroying this end removes
+    // it too.
+    void wakeOnArrival(std::function<void()> wake);
 
 private:
     friend Status openInProcessStream(std::string_view pair, InProcessStream& out);
