@@ -6,6 +6,7 @@
 #include "sdl_platform_testing.h"
 #include "source_capture.h"
 #include "typing_keys.h"
+#include "window_size_request.h"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +18,11 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#if defined(__APPLE__)
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 
 namespace retropp {
 
@@ -80,6 +86,35 @@ void contribute(Vec2& value, Dir component, float magnitude) noexcept {
         case Dir::Left:  value.x -= magnitude; break;
         case Dir::Right: value.x += magnitude; break;
     }
+}
+
+// While a window changes size, macOS shows the last frame drawn into it until the first frame at the new size
+// arrives, and by default stretches that frame to the window's new size. NSViewLayerContentsPlacementTopLeft keeps it
+// at its own size, pinned to the top-left corner, the corner a resize leaves in place. Set on the window's content
+// view and every view in it, the Metal view the GPU device draws into included. On other platforms the call does
+// nothing.
+void holdContentsAtTopLeftWhileResizing(SDL_Window* window) noexcept {
+#if defined(__APPLE__)
+    constexpr long kTopLeft = 11;  // NSViewLayerContentsPlacementTopLeft
+    void* const nswindow =
+        SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+    if (nswindow == nullptr) return;
+    const auto send      = reinterpret_cast<id (*)(id, SEL)>(objc_msgSend);
+    const auto count     = reinterpret_cast<unsigned long (*)(id, SEL)>(objc_msgSend);
+    const auto at        = reinterpret_cast<id (*)(id, SEL, unsigned long)>(objc_msgSend);
+    const auto placement = reinterpret_cast<void (*)(id, SEL, long)>(objc_msgSend);
+    const SEL  setPlacement = sel_registerName("setLayerContentsPlacement:");
+    const id   content      = send(static_cast<id>(nswindow), sel_registerName("contentView"));
+    if (content == nullptr) return;
+    placement(content, setPlacement, kTopLeft);
+    const id subviews = send(content, sel_registerName("subviews"));
+    const unsigned long n = count(subviews, sel_registerName("count"));
+    for (unsigned long i = 0; i < n; ++i) {
+        placement(at(subviews, sel_registerName("objectAtIndex:"), i), setPlacement, kTopLeft);
+    }
+#else
+    (void)window;
+#endif
 }
 }  // namespace
 
@@ -162,6 +197,8 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
         SDL_Quit();
         fail("SDL_ClaimWindowForGPUDevice failed");
     }
+
+    holdContentsAtTopLeftWhileResizing(window_);
 
     // Pace presentation to the display refresh. VSYNC is SDL_GPU's default and is
     // guaranteed supported, but it is set explicitly because the host loop has no
@@ -333,6 +370,10 @@ void SdlPlatform::pumpEvents() {
     pumpTypedKeys_.clear();
     lastKeyDown_ = SDL_SCANCODE_UNKNOWN;
 
+    // A window size recorded since the last pump and not taken by a renderer's frame: a window no renderer draws
+    // takes it here.
+    detail::applyRequestedWindowSize(window_);
+
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         switch (event.type) {
@@ -470,6 +511,11 @@ IntRect SdlPlatform::blitRect() const {
     return drawn.width > 0 && drawn.height > 0 ? drawn : integerScaleToFitRect(drawableSize(), viewport_);
 }
 
+PixelSize SdlPlatform::blitViewport() const {
+    const PixelSize drawn = outputViewport();
+    return drawn.width > 0 && drawn.height > 0 ? drawn : viewport_;
+}
+
 void SdlPlatform::sampleSlot(int slot, const bool* keys,
                              const std::array<std::uint8_t, kMaxActions>& qualifiedMasks) {
     PlayerSample& out = sample_.players[static_cast<std::size_t>(slot)];
@@ -491,14 +537,15 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
 
         // Map the pointer into viewport space by inverting the renderer's blit. The blit destination is
         // the rect the renderer published for the frame it drew (blitRect(), read from output_rect.h),
-        // whole multiples or a fractional fit, so the mapped coordinate matches what is actually drawn.
-        // The rect is PHYSICAL pixels (HIGH_PIXEL_DENSITY window); the mouse event position is LOGICAL
-        // points, so it is scaled by the window's pixel density before inversion.
+        // whole multiples or a fractional fit, and the viewport is the one it published with that rect
+        // (blitViewport()), so the mapped coordinate matches what is actually drawn at whatever size the
+        // picture is. The rect is PHYSICAL pixels (HIGH_PIXEL_DENSITY window); the mouse event position is
+        // LOGICAL points, so it is scaled by the window's pixel density before inversion.
         const IntRect blit = blitRect();
         const float density = SDL_GetWindowPixelDensity(window_);
         const Vec2i winPx{static_cast<int>(mouseWinX_ * density),
                           static_cast<int>(mouseWinY_ * density)};
-        const ViewportHit hit = windowToViewport(winPx, blit, viewport_);
+        const ViewportHit hit = windowToViewport(winPx, blit, blitViewport());
         a.cursor = hit.pos;
         // There is no meaningful absolute cursor while captured (the OS position is pinned); report
         // off-screen so a consumer doesn't draw a stale reticle during a spinner level.
@@ -712,8 +759,17 @@ PixelSize SdlPlatform::windowSize() const {
 }
 
 void SdlPlatform::windowSize(PixelSize size) {
-    // Logical points (SDL window size is logical); the drawable follows at × the display density.
-    SDL_SetWindowSize(window_, size.width, size.height);
+    // Logical points (SDL window size is logical); the drawable follows at × the display density. In fullscreen
+    // SDL holds the size for the windowed state, so it is applied at once. Otherwise it is recorded
+    // (window_size_request.h): the renderer drawing the window takes it into the change that waits for its first
+    // frame, together with a picture size set in the same tick, and applies it once that frame is submitted, so
+    // the frame drawn from the next tick is the first in the resized window (Renderer::viewport); on a window no
+    // renderer draws, the next pump applies it.
+    if (fullscreen_) {
+        SDL_SetWindowSize(window_, size.width, size.height);
+        return;
+    }
+    detail::requestWindowSize(window_, size);
 }
 
 PixelSize SdlPlatform::usableDisplaySize() const {
@@ -761,14 +817,15 @@ SDL_HitTestResult SDLCALL SdlPlatform::hitTest(SDL_Window* /*window*/, const SDL
     auto* self = static_cast<SdlPlatform*>(data);
     // The hit-test point arrives in window LOGICAL points, exactly like a mouse-motion event. Map it into
     // viewport space through the same blit inversion the cursor uses: scale by the window's pixel density
-    // to physical pixels, then invert the rect the renderer drew (blitRect(), read from output_rect.h). A
-    // press in the bars maps off-content (hit.inside == false) and never drags; a press in the content asks
-    // the registered drag predicate (WindowLoop's shape containment) through the seam's dragHit.
+    // to physical pixels, then invert the rect the renderer drew (blitRect(), read from output_rect.h) into
+    // the viewport it published with it (blitViewport()). A press in the bars maps off-content
+    // (hit.inside == false) and never drags; a press in the content asks the registered drag predicate
+    // (WindowLoop's shape containment) through the seam's dragHit.
     const IntRect   blit    = self->blitRect();
     const float     density = SDL_GetWindowPixelDensity(self->window_);
     const Vec2i     winPx{static_cast<int>(static_cast<float>(area->x) * density),
                           static_cast<int>(static_cast<float>(area->y) * density)};
-    const ViewportHit hit = windowToViewport(winPx, blit, self->viewport_);
+    const ViewportHit hit = windowToViewport(winPx, blit, self->blitViewport());
     return (hit.inside && self->dragHit(hit.pos)) ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL;
 }
 

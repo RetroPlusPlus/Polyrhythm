@@ -96,8 +96,12 @@ public:
     [[nodiscard]] Vec2i position() const;
     void position(Vec2i pos);
 
-    // The window's size in logical points. size(s) resizes it (the OS may clamp to its min/max);
-    // size() reads the actual current size, user resizes included.
+    // The window's size in logical points. size(s) resizes it (the OS may clamp to its min/max): outside
+    // fullscreen, once the frame drawn from the calling tick is submitted, so the frame drawn from the next tick
+    // is the first in the resized window, together with a picture size set in the same tick (Renderer::viewport);
+    // on a window no renderer draws, at the next event pump. While the window changes size, the last frame drawn
+    // into it stays at its own size, pinned to the top-left corner. size() reads the actual current size, user
+    // resizes included.
     [[nodiscard]] PixelSize size() const;
     void size(PixelSize size);
 

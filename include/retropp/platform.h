@@ -107,7 +107,8 @@ public:
     // Seam primitive behind Window::size — the window's size in LOGICAL points. Logical points (not
     // physical pixels) so the perceived size is the same on any display density; the drawable the
     // renderer fills is this × the display's pixel density. The OS may clamp a resize to its min/max
-    // window size; the read reports the realized size. The developer surface is window().size().
+    // window size; the read reports the realized size. When the resize lands is as Window::size states. The
+    // developer surface is window().size().
     // Host-OS-agnostic — a backend with no resizable window reports its fixed size and no-ops the
     // resize.
     [[nodiscard]] virtual PixelSize windowSize() const = 0;

@@ -24,6 +24,7 @@
 #include "retropp/interpolation.h"  // Interpolator (the per-id retained mirror)
 #include "retropp/literal_path.h"  // LiteralPath (registerPostProcessStage path must be a string literal)
 #include "retropp/output.h"
+#include "retropp/output_change.h"  // detail::PendingOutputChange (a size change waiting for its frame)
 #include "retropp/palette.h"
 #include "retropp/shader_format.h"
 #include "retropp/shader_registry.h"  // EffectPacker (custom-shader cbuffer packers)
@@ -62,6 +63,7 @@ public:
     // `Renderer{device, window}` inherits the host's configured resolution instead of having it
     // threaded to every ctor. ViewportResolution lives in viewport.h (already included). Initializes
     // to GameBoyColor (160×144) — the faithful default until setActive() changes it.
+    // viewport(ViewportResolution) is the per-renderer runtime override.
     static inline ViewportResolution defaultViewport = ViewportResolution::GameBoyColor;
 
     // The settable default blit sampling mode — seeded by EngineConfig::setActive() so a bare
@@ -444,6 +446,28 @@ public:
     void pixelAspect(PixelAspect aspect) noexcept { pixelAspect_ = aspect; }
     [[nodiscard]] PixelAspect pixelAspect() const noexcept { return pixelAspect_; }
 
+    // The picture's size, runtime-dynamic beside the fill and the sampling. A renderer starts at the viewport it
+    // is constructed with (defaultViewport unless the constructor is given one). A size set during a tick goes
+    // into force with the next tick, together with a window size asked for in the same tick through
+    // platform.window().size(…): the picture and the window change on one frame. The rest of the setting tick,
+    // and every frame drawn from it, keep the sizes they were built for, so nothing the tick laid out or read is
+    // drawn into a picture of another shape. The frame drawn from the setting tick publishes (output_rect.h) the
+    // rect and viewport the new sizes draw with, so the next tick reads the pointer in the new picture's pixels,
+    // under the window size it is about to have; once that frame is submitted, the window takes its new size.
+    // Every frame until the next tick draws the picture in force where the last frame drew it. The next tick reads
+    // the size from viewport(), and the frame drawn from it, the first in the resized window, recreates the
+    // compose targets and composes whatever the submission. Every object in that frame is placed where its tick
+    // puts it, with no ease from the previous picture's pixels; easing resumes from there. The same value as the
+    // size in force changes nothing, and drops a waiting size. A change of size releases every
+    // `// @retropp:history` stage's retained image, so the first frame at the new size reads the source. Without
+    // a window size asked for, the window keeps its size and the fill draws the picture set into it. The setter
+    // allocates and submits nothing; a GPU resource-creation failure at the first frame at the new size throws
+    // std::runtime_error, as at construction. The renderer reads the tick count from the frame-timing channel
+    // (frame_timing.h), which RunLoop publishes; a program that drives renderFrame without RunLoop publishes it
+    // itself with publishFrameTiming. viewport() reads the size in force for the tick or frame it is called from.
+    void viewport(ViewportResolution viewport) noexcept;
+    [[nodiscard]] ViewportResolution viewport() const noexcept;
+
     // The renderer's diagnostic surface: cumulative work counters since construction, plus what the most
     // recent frame spent phase by phase.
     //
@@ -685,13 +709,25 @@ private:
     // passes the window's pixel size ({} with no window) and captureOutput its output size; captureViewport
     // does not call this (it composes at the scale it is given).
     [[nodiscard]] int resolveComposeScale(PixelSize drawable) const;
+    // The same for `viewport` in place of viewport_: the scale the first frame of the waiting change will compose
+    // at.
+    [[nodiscard]] int resolveComposeScale(PixelSize drawable, ViewportResolution viewport) const;
 
     // Point composeScale_/composeW_/composeH_ at `scale` and (re)create the four offscreen targets
-    // (target_/post0_/post1_/layerScratch_) at the new compose grid. A no-op when `scale` already
-    // matches and the targets exist — guarded so a steady window never reallocates. Called from the
-    // ctor (scale 1), from renderFrame and captureOutput after resolveComposeScale, and from
-    // captureViewport (at the scale it is given).
+    // (target_/post0_/post1_/layerScratch_) at the compose grid viewport_ × `scale`. A no-op when `scale`
+    // already matches composeScale_, the grid's dimensions already match composeW_ × composeH_ and the targets
+    // exist — guarded so a steady window at a steady viewport never reallocates, while a window resize or a
+    // viewport put in force through viewport(ViewportResolution) does. Called from the ctor (scale 1), from
+    // renderFrame and captureOutput after resolveComposeScale, and from captureViewport (at the scale it is
+    // given).
     void resizeComposeTargets(int scale);
+
+    // When the waiting change (change_) is due for the tick the frame-timing channel names, put it in force:
+    // viewport_ takes its picture size, releasing every custom-stage history and the interpolator's retained
+    // positions when that size differs; its window size was applied at the end of its first frame. Called by the
+    // setter before it records a size, and at the top of renderFrame, captureViewport and captureOutput; a no-op
+    // unless a change is due.
+    void settleDueChange();
 
     // The pipelines one blit target format takes: the passthrough blit (blit.frag) and the fractional fill's
     // crisp filter (blit_fractional.frag). The swapchain has one pair, captureOutput's offscreen target another.
@@ -704,6 +740,10 @@ private:
     // compose grid under ScaleMode::Integer, fractionalScaleToFitRect of the viewport under the pixel aspect
     // under ScaleMode::Fractional. detail::blitToOutput (output_blit.h) computes the same rect.
     [[nodiscard]] IntRect blitDestination(PixelSize target) const noexcept;
+    // The same for a picture of `viewport` composed at `composeScale`: where the first frame of the waiting change
+    // will draw, which renderFrame publishes ahead of that frame.
+    [[nodiscard]] IntRect blitDestination(PixelSize target, ViewportResolution viewport,
+                                          int composeScale) const noexcept;
 
     // Draw `source` (the composed viewport, composeW_ × composeH_) into the open render pass's color target of
     // `target` pixels, at `dest`: the GPU viewport and scissor set to `dest`, then the pipeline and sampler the
@@ -829,6 +869,7 @@ private:
 
     SDL_GPUDevice*           device_;
     SDL_Window*              window_;
+    // The size in force: the constructor's until a size set through viewport(ViewportResolution) is due.
     ViewportResolution       viewport_;
     // The compose grid content is rasterized onto: viewport × composeScale_. Held distinct from the
     // viewport's normalization role — effects and regions measure against the viewport (invViewportW/H,
@@ -838,7 +879,7 @@ private:
     // ScaleMode::Integer, the smaller axis's whole scale of the fractional fit under ScaleMode::Fractional —
     // pinned to 1 otherwise (interpolation off, no window / headless, or captureViewport — the faithful,
     // byte-identical path). resolveComposeScale() computes it; resizeComposeTargets() reallocates the
-    // offscreen targets when it changes. composeW_/composeH_ are viewport × composeScale_.
+    // offscreen targets when the grid's dimensions change. composeW_/composeH_ are viewport × composeScale_.
     int                      composeScale_ = 1;
     int                      composeW_     = 0;   // viewport_.width  * composeScale_
     int                      composeH_     = 0;   // viewport_.height * composeScale_
@@ -1212,6 +1253,17 @@ private:
     SDL_GPUTexture* spriteHistoryIdleStore_    = nullptr;
     SDL_GPUTexture* spriteHistoryIdleCoverage_ = nullptr;
     SDL_GPUTexture* spriteHistoryIdleRects_    = nullptr;
+
+    // The picture size set through viewport(ViewportResolution) and the window size the platform was asked for
+    // (window_size_request.h), waiting together for the frame drawn for them (output_change.h). Every presented
+    // frame while they wait publishes the rect and viewport that frame will draw with.
+    detail::PendingOutputChange change_;
+    // The window size the waiting change's first frame applied once it was submitted, so the event pump puts the
+    // resized window on screen before the first frame at the change's sizes; cleared when the change is in force.
+    std::optional<PixelSize> windowSizeApplied_;
+    // Where the last frame before a window resize drew the picture: the frames between the resize and the first
+    // frame at the change's sizes draw there.
+    IntRect heldDest_{};
 };
 
 // Order-sensitive structural fingerprint of a frame's draw state: every compose-consumed field — per-layer

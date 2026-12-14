@@ -15,6 +15,7 @@
 #include "retropp/frame_timing.h"    // frameTiming() — the run loop's sub-tick factor + tick signal
 #include "retropp/geometry.h"
 #include "retropp/output_rect.h"     // publishOutputRect() — the rect the blit drew, for the pointer map
+#include "window_size_request.h"     // a window size the platform was asked for, taken into the waiting change
 #include "retropp/postprocess.h"
 #include "retropp/shader_format.h"
 #include "retropp/shader_registry.h"
@@ -2312,18 +2313,55 @@ Renderer::Renderer(SDL_GPUDevice* device, SDL_Window* window, ViewportResolution
     }
 }
 
+void Renderer::viewport(ViewportResolution viewport) noexcept {
+    // A change due for this tick is in force for it: the size is set against that, and starts a change of its own.
+    settleDueChange();
+    change_.viewport(viewport, viewport_);
+}
+
+ViewportResolution Renderer::viewport() const noexcept {
+    if (change_.due(frameTiming().tick)) return change_.viewport().value_or(viewport_);
+    return viewport_;
+}
+
+void Renderer::settleDueChange() {
+    if (!change_.due(frameTiming().tick)) return;
+    if (const std::optional<ViewportResolution> size = change_.viewport(); size && !(*size == viewport_)) {
+        viewport_ = *size;
+        // What a history stage retained belongs to a picture of the previous size; the first frame at this one
+        // reads the source. The release is deferred by SDL_GPU past any in-flight command buffer. The compose
+        // targets follow at the next frame or capture, through resizeComposeTargets.
+        releaseHistories();
+        // The positions the interpolator holds from earlier ticks are in the previous picture's pixels; easing from
+        // them would carry an object across the screen. The first frame at this size places every object where its
+        // tick puts it, and easing resumes from there.
+        interp_.clear();
+    }
+    // The window took the change's size at the end of the change's first frame; a change put in force without one
+    // takes it here.
+    if (window_ != nullptr && change_.windowSize() && windowSizeApplied_ != change_.windowSize()) {
+        SDL_SetWindowSize(window_, change_.windowSize()->width, change_.windowSize()->height);
+    }
+    windowSizeApplied_.reset();
+    change_.clear();
+}
+
 void Renderer::resizeComposeTargets(int scale) {
-    if (scale == composeScale_ && target_ != nullptr) return;  // already at this grid — no reallocation
+    // The guard compares the scale and the compose dimensions, so a change of either operand — the window's scale
+    // or the viewport — reallocates, including a change of both whose product is the same grid, and a steady
+    // window at a steady viewport does not.
+    const PixelSize compose = composeDimensions(viewport_, scale);
+    if (scale == composeScale_ && compose == PixelSize{composeW_, composeH_} && target_ != nullptr) return;
 
     lastComposed_ = nullptr;  // the retained blit source is one of the targets recreated below — drop the stale handle
     composeScale_ = scale;
-    const PixelSize compose = composeDimensions(viewport_, composeScale_);
-    composeW_ = compose.width;
-    composeH_ = compose.height;
+    composeW_     = compose.width;
+    composeH_     = compose.height;
 
     // Release the old targets (if any) before recreating at the new compose grid. SDL_GPU defers the
     // actual free until any in-flight command buffer referencing them completes, so releasing here is
-    // safe even mid-loop; a resize only fires on a window-size change, never per steady frame.
+    // safe even mid-loop; a resize fires on a window-size change or a viewport change
+    // (Renderer::viewport), never per steady frame.
     releaseEmissionTargets();  // sized off the compose grid; the next Bloom/Glow reallocates at the new one
     if (layerScratch_) { SDL_ReleaseGPUTexture(device_, layerScratch_); layerScratch_ = nullptr; }
     if (post1_)        { SDL_ReleaseGPUTexture(device_, post1_);        post1_        = nullptr; }
@@ -2515,10 +2553,12 @@ bool Renderer::ensureEmissionTargets() {
     return true;
 }
 
-int Renderer::resolveComposeScale(PixelSize drawable) const {
+int Renderer::resolveComposeScale(PixelSize drawable) const { return resolveComposeScale(drawable, viewport_); }
+
+int Renderer::resolveComposeScale(PixelSize drawable, ViewportResolution picture) const {
     // Faithful path: compose at viewport resolution.
     if (!interpolation_ || drawable.width <= 0 || drawable.height <= 0) return 1;
-    const PixelSize viewport{viewport_.width, viewport_.height};
+    const PixelSize viewport = picture.size();
     if (scaleMode_ == ScaleMode::Fractional) {
         // The smaller axis's whole scale of the fractional fit (clamped): the blit is then an upscale on both
         // axes, by the fraction each leaves over, which keeps every viewport cell a solid block.
@@ -2531,11 +2571,15 @@ int Renderer::resolveComposeScale(PixelSize drawable) const {
 }
 
 IntRect Renderer::blitDestination(PixelSize target) const noexcept {
+    return blitDestination(target, viewport_, composeScale_);
+}
+
+IntRect Renderer::blitDestination(PixelSize target, ViewportResolution viewport, int composeScale) const noexcept {
     if (scaleMode_ == ScaleMode::Fractional) {
-        return fractionalScaleToFitRect(target, PixelSize{viewport_.width, viewport_.height}, pixelAspect_);
+        return fractionalScaleToFitRect(target, viewport.size(), pixelAspect_);
     }
-    // The scale is relative to the compose grid (== the viewport at composeScale_ 1).
-    return integerScaleToFitRect(target, PixelSize{composeW_, composeH_});
+    // The scale is relative to the compose grid (== the viewport at a compose scale of 1).
+    return integerScaleToFitRect(target, composeDimensions(viewport, composeScale));
 }
 
 void Renderer::drawBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* source,
@@ -7859,6 +7903,16 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     };
     RenderStats::PhaseTimings phase{};
 
+    // The waiting change (output_change.h). A change due for the tick this frame is drawn from goes into force: its
+    // picture size here, its window size having been applied at the end of its first frame. Then a window size the
+    // platform was asked for since the previous frame joins the change that waits, or starts one.
+    settleDueChange();
+    if (window_ != nullptr) {
+        if (const std::optional<PixelSize> size = detail::takeRequestedWindowSize(window_)) change_.windowSize(*size);
+    }
+    // In fullscreen the window's size is held for the windowed state, so the drawable stays the display's.
+    const bool fullscreen = window_ != nullptr && (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+
     const auto acquireStart = Clock::now();
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_);
     phase.acquireMs = elapsedMs(acquireStart, Clock::now());
@@ -7888,11 +7942,11 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     // interpolation path this composites at the output resolution's whole scale (the drawn region exactly under
     // ScaleMode::Integer, the floor of the fit under ScaleMode::Fractional) so sub-pixel motion has a finer grid
     // to land on; off / headless it stays 1 (viewport res, blit upscales) — the faithful, byte-identical path.
-    // A recreate here nulls lastComposed_, so a window resize this frame forces a recompose.
+    // The targets are recreated when the compose grid changes — a window resize, or a change of size going into
+    // force at the top of this frame — and a recreate here nulls lastComposed_, so that frame recomposes.
     PixelSize drawable{};
     if (window_ != nullptr) {
-        int w = 0, h = 0;
-        if (SDL_GetWindowSizeInPixels(window_, &w, &h)) drawable = PixelSize{w, h};
+        if (int w = 0, h = 0; SDL_GetWindowSizeInPixels(window_, &w, &h)) drawable = PixelSize{w, h};
     }
     resizeComposeTargets(resolveComposeScale(drawable));
 
@@ -7965,19 +8019,42 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         // applied (Fractional). Output SIZE is the window's size (Platform owns it, via window().size(), sized
         // to viewport × the chosen scale); the blit fills whatever window it's given.
         const PixelSize target{static_cast<int>(width), static_cast<int>(height)};
-        const IntRect   dest = blitDestination(target);
+        // Between a window resize and the first frame at the change's sizes, a frame draws the picture in force
+        // where the last frame before the resize drew it, as the platform holds that frame while the window changes
+        // size (pinned to the top-left corner a resize leaves in place); nothing moves until the change is in force.
+        const IntRect dest = windowSizeApplied_ ? heldDest_ : blitDestination(target);
+        if (!windowSizeApplied_) heldDest_ = dest;
         drawBlit(pass, cmd, blitSource, BlitPipelines{.passthrough = blit_, .fractional = blitFractional_}, dest,
                  target);
 
         SDL_EndGPURenderPass(pass);
-        // The rect the viewport went into this frame, for the platform's pointer map (output_rect.h).
-        publishOutputRect(dest);
+        // The rect the viewport went into this frame and the viewport it holds, for the platform's pointer map
+        // (output_rect.h). With a change waiting, the rect and viewport its first frame will draw with, in the
+        // window at the size the change gives it: the input the next tick samples is mapped into the picture that
+        // tick builds for. SDL keeps a resized window's top-left corner in place, so a pointer that stays where it
+        // is keeps its window position across the resize.
+        if (change_.waiting()) {
+            const ViewportResolution picture = change_.viewport().value_or(viewport_);
+            const PixelSize          output =
+                change_.windowSize() && !fullscreen ? detail::drawableAt(window_, *change_.windowSize()) : target;
+            publishOutputRect(blitDestination(output, picture, resolveComposeScale(output, picture)), picture.size());
+        } else {
+            publishOutputRect(dest, viewport_.size());
+        }
     }
+    // The first frame drawn while a change waits names the tick it was drawn from; a later tick goes into force.
+    change_.drawn(timing.tick);
 
     // Submit even with no swapchain texture (e.g. minimized) so the command buffer is never
     // leaked; then release this frame's staged scratch — upload transfer buffers plus any transient
     // textures/buffers a degenerate-keyed layer needed (both were used by the just-submitted buffer).
     SDL_SubmitGPUCommandBuffer(cmd);
+    // The window takes a waiting change's size once this frame, the last at the size it has, is submitted, so the
+    // frame drawn from the next tick, the first at the change's sizes, is drawn into the resized window.
+    if (window_ != nullptr && change_.windowSize() && windowSizeApplied_ != change_.windowSize()) {
+        SDL_SetWindowSize(window_, change_.windowSize()->width, change_.windowSize()->height);
+        windowSizeApplied_ = change_.windowSize();
+    }
     phase.presentMs = elapsedMs(presentStart, Clock::now());
     phase.presented = acquired && swapchain != nullptr;
     if (phase.presented) ++renderStats_.presentPasses;
@@ -7993,6 +8070,7 @@ std::vector<Rgba8> Renderer::captureViewport(const FrameDrawState& frame) {
 }
 
 std::vector<Rgba8> Renderer::captureViewport(const FrameDrawState& frame, int composeScale) {
+    settleDueChange();  // a capture draws at the size in force for the tick it is called from
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_);
     if (!cmd) fail("SDL_AcquireGPUCommandBuffer (captureViewport) failed");
 
@@ -8077,6 +8155,7 @@ std::vector<Rgba8> Renderer::captureViewport(const FrameDrawState& frame, int co
 
 std::vector<Rgba8> Renderer::captureOutput(const FrameDrawState& frame, PixelSize output) {
     if (output.width <= 0 || output.height <= 0) return {};
+    settleDueChange();  // a capture draws at the size in force for the tick it is called from
 
     // The blit pipelines for the offscreen format, made once, on the first capture.
     if (blitOutput_ == nullptr) {

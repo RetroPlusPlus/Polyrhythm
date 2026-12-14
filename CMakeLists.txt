@@ -1977,6 +1977,8 @@ if(RETROPP_BUILD_TESTS)
         tests/exit_multitick_test.cpp
         tests/fractional_scaling_test.cpp
         tests/fractional_scaling_device_test.cpp
+        tests/viewport_resize_test.cpp
+        tests/viewport_resize_device_test.cpp
         tests/vibration_shutdown_stop_test.cpp
         tests/text_input_test.cpp
         tests/pointer_modes_test.cpp)
@@ -2934,6 +2936,14 @@ if(RETROPP_BUILD_EXAMPLES)
     # each change prints the rect the renderer drew into. Dev-run only; the device cases in
     # fractional_scaling_device_test.cpp prove the blit.
     retropp_add_example(fractional_scaling)
+
+    # ── Viewport-resize demo — the picture's size changed during play: a 160×144 picture of one well with a
+    # falling block, which Space widens to 256×144 with a second well beside the first and narrows back, through
+    # Renderer::viewport; outside fullscreen the demo sizes its window to each picture, and in fullscreen the
+    # bars move with the shape. A crosshair follows the mouse in both pictures. F fullscreen, Escape quits.
+    # Dev-run only; the device cases in viewport_resize_device_test.cpp and the cursor case in
+    # viewport_resize_test.cpp prove the change.
+    retropp_add_example(viewport_resize)
 
     # ── Cracked-wall demo — a brick wall over a drifting background, colored through three 16-bit RGBA
     # palette images (loadPaletteImage). The holes are the palette entries' own alpha: an alpha-0 entry

@@ -156,15 +156,7 @@ printed-letter aliases and family-qualified rows against it at sample time. Ever
 player slot 0 until `assignGamepad` / `assignKeyboard` routes it elsewhere. See
 [input.md](input.md) for the whole binding surface.
 
-**Window scale.** The presentation scale is *window size*, expressed as an integer multiple of the
-viewport in **logical points**: the window opens at `viewport × enhancements.windowScale` (default
-**4×**), and the renderer auto-fills it crisply. Logical points (not physical pixels) keep the
-perceived size the same on any display density — "4×" reads the same on a Retina laptop and a 1080p
-monitor. The size is always **clamped down to fit the usable display** (`fitWindowScale` in
-[geometry.h](rendering.md), fed by `usableDisplaySize()`), so even a large viewport never opens a
-window bigger than the screen — it steps down to the nearest ratio that fits (floor 1×). At runtime,
-`window().size(viewport × N)` resizes to a new scale; a settings menu computes the clamped `N` the
-same way and calls it.
+**Window scale.** The presentation scale is *window size*, expressed as an integer multiple of the viewport in **logical points**: the window opens at `viewport × enhancements.windowScale` (default **4×**), and the renderer auto-fills it crisply. Logical points (not physical pixels) keep the perceived size the same on any display density — "4×" reads the same on a Retina laptop and a 1080p monitor. The size is always **clamped down to fit the usable display** (`fitWindowScale` in [geometry.h](rendering.md), fed by `usableDisplaySize()`), so even a large viewport never opens a window bigger than the screen — it steps down to the nearest ratio that fits (floor 1×). At runtime, `window().size(viewport × N)` resizes to a new scale; a settings menu computes the clamped `N` the same way and calls it. Called in a tick, the window takes the new size once the frame drawn from that tick is submitted, so the frame drawn from the next tick is the first in the resized window — together with a picture size set in the same tick through `Renderer::viewport` ([rendering.md](rendering.md#the-internal-viewport-viewportresolution)). While the window changes size, the last frame drawn into it stays at its own size, pinned to the top-left corner, the corner a resize leaves in place. A window no renderer draws takes the size at the platform's next event pump.
 
 Under `ScaleMode::Fractional` (`enhancements.scale`, or `Renderer::scaleMode` at runtime) the window may be any size: the renderer fills it at the largest scale that fits, whole or not, with the pixel aspect applied (`enhancements.pixelAspect`) — see [rendering.md](rendering.md#filling-the-window-scalemode).
 
@@ -429,10 +421,7 @@ Threading the fields explicitly still works and overrides the defaults per objec
 `WorkerPool{platform, count}` — so a program that needs two differently-configured objects can still
 construct them directly.
 
-**Dynamic vs startup.** `viewport`, `timing` and `workers` are consumed once at construction
-(startup-only). `portable` is read each time a store or `userDataDir()` resolves its directory, so every store
-constructed after `setActive()` follows the placement it published.
-The action map is runtime-dynamic (`SdlPlatform::actions`). The `enhancements` toggles are read at startup (`windowScale` sizes the initial window in the platform ctor; `sampling`, `scale` and `pixelAspect` seed `Renderer::defaultSamplingMode` / `defaultScaleMode` / `defaultPixelAspect`, per-type defaults the renderer reads at construction — not setter calls) and then driven live at runtime — `window().size()` / `window().fullscreen()` on the platform, `samplingMode` / `scaleMode` / `pixelAspect` on the renderer. `interpolation` and `evaluationGrid` are seeded the same way (`Renderer::defaultInterpolation` / `defaultEvaluationGrid`).
+**Dynamic vs startup.** `timing` and `workers` are consumed once at construction (startup-only). `viewport` seeds `Renderer::defaultViewport`, and `Renderer::viewport` changes the picture's size during play ([rendering.md](rendering.md#the-internal-viewport-viewportresolution)). `portable` is read each time a store or `userDataDir()` resolves its directory, so every store constructed after `setActive()` follows the placement it published. The action map is runtime-dynamic (`SdlPlatform::actions`). The `enhancements` toggles are read at startup (`windowScale` sizes the initial window in the platform ctor; `sampling`, `scale` and `pixelAspect` seed `Renderer::defaultSamplingMode` / `defaultScaleMode` / `defaultPixelAspect`, per-type defaults the renderer reads at construction — not setter calls) and then driven live at runtime — `window().size()` / `window().fullscreen()` on the platform, `samplingMode` / `scaleMode` / `pixelAspect` on the renderer. `interpolation` and `evaluationGrid` are seeded the same way (`Renderer::defaultInterpolation` / `defaultEvaluationGrid`).
 
 ```cpp
 EngineConfig config{
@@ -449,9 +438,7 @@ EngineConfig::setActive(config);   // a renderer made after this fills at the la
 - **Application identity (required):** `EngineConfig::identity` (`AppIdentity` — organization +
   application). Set it once, keep it stable forever; it names the per-user save directory
   ([persistence.md](persistence.md)).
-- **Window title:** `EngineConfig::window.title`. The window *size* is `enhancements.windowScale ×
-  viewport` (clamped to the display), not a `WindowConfig` field — change the scale, or the viewport
-  (`EngineConfig::viewport`) to change what the game renders into.
+- **Window title:** `EngineConfig::window.title`. The window *size* is `enhancements.windowScale × viewport` (clamped to the display), not a `WindowConfig` field — change the scale, or the viewport (`EngineConfig::viewport` at startup, `Renderer::viewport` during play) to change what the game renders into.
 - **Input bindings:** no config field — hand the game's `ActionMap` to the platform
   (`SdlPlatform::actions`; see [input.md](input.md)).
 - **Presentation scale / fullscreen / sampling / the fill / the pixel aspect:** start from `EngineConfig::enhancements` (`windowScale` / `fullscreen` / `sampling` / `scale` / `pixelAspect`); toggle live via `window().size()` (size to `viewport × N`, clamp with `fitWindowScale` + `usableDisplaySize()`), `window().fullscreen()`, and the renderer's `samplingMode` / `scaleMode` / `pixelAspect` (details in [rendering.md](rendering.md)).

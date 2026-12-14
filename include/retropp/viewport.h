@@ -7,7 +7,8 @@ namespace retropp {
 // The platform's internal render resolution — the offscreen target the game draws into, before
 // it is scaled/letterboxed to the window. Defaults to the original Game Boy 160×144 (the
 // faithful default); configurable so a game can request a larger internal viewport (e.g. a
-// wider visible world for a zoom-out feature) without the platform assuming a fixed size.
+// wider visible world for a zoom-out feature) at construction, and during play through
+// `Renderer::viewport`, without the platform assuming a fixed size.
 // Identity is the named fields.
 //
 // Common-platform resolutions are named presets — static members of the type
@@ -35,6 +36,8 @@ struct ViewportResolution {
     // odd dimension centers on a half-pixel (a 257-wide viewport at 128.5). Feed it to a sprite's placement
     // to sit content dead-center; even dimensions — every named preset — give a whole number.
     [[nodiscard]] constexpr Vec2 center() const noexcept { return {width / 2.0f, height / 2.0f}; }
+
+    [[nodiscard]] constexpr bool operator==(const ViewportResolution&) const noexcept = default;
 
     static const ViewportResolution GameBoy;
     static const ViewportResolution GameBoyColor;
