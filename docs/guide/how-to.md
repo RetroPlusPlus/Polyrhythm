@@ -31,6 +31,7 @@ Recipes:
 - [Keep the player's other files](#user-files)
 - [Ship an asset inside the binary](#embed-an-asset)
 - [Go fullscreen, or scale the window](#fullscreen)
+- [Change the picture's size during play](#resize-the-viewport)
 - [Rumble the controller](#rumble)
 - [Read what the player types](#read-typed-text)
 - [Hide the cursor, or read the mouse as a spinner](#pointer-modes)
@@ -616,6 +617,24 @@ what the display can actually show. The viewport itself is unchanged by any of t
 renders at its internal resolution and blits, so going fullscreen changes how many screen pixels a
 game pixel covers, never how much of the world is visible. See
 [platform-and-windowing.md](platform-and-windowing.md).
+
+## Change the picture's size during play <a id="resize-the-viewport"></a>
+
+A game whose picture changes shape, a second field beside the first, sets the viewport on the renderer; the window is the game's to size, as for a scale change:
+
+```cpp
+// At the start of a two-player round the picture widens; at the round's end it returns.
+void enterRound(bool twoPlayer) {
+    const ViewportResolution picture = twoPlayer ? ViewportResolution{256, 144} : ViewportResolution::GameBoy;
+    renderer.viewport(picture);                                           // in force from the next tick
+    if (!platform.window().fullscreen()) {                                // the window is the game's: size it as for a scale setting
+        const int n = fitWindowScale(picture.size(), platform.usableDisplaySize(), scale);
+        platform.window().size({picture.width * n, picture.height * n});  // in force with the picture
+    }
+}
+```
+
+Both sizes go into force with the next tick: the window takes its new size once the frame drawn from the calling tick is out, the frame drawn from the next tick is the first at the new picture, and that tick reads the cursor in the new picture's pixels. Every object in that frame is placed where its tick puts it, and a stage declaring `// @retropp:history` starts afresh. See [rendering.md](rendering.md#the-internal-viewport-viewportresolution).
 
 ## Rumble the controller <a id="rumble"></a>
 

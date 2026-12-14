@@ -44,6 +44,9 @@ void RunLoop::advance() {
             pendingText_[s].clear();
         }
         input_.sampleTick(tickSample, heldUnion_);
+        FrameTiming running = frameTiming();  // the tick's number, every other field as last published
+        running.tick        = tickCount_ + 1;
+        publishFrameTiming(running);
         if (tick_) tick_(input_);
         ++tickCount_;
         accumulator_ -= tickPeriod_;
@@ -73,7 +76,8 @@ void RunLoop::advance() {
     publishFrameTiming(FrameTiming{.alpha        = alpha,
                                    .tickAdvanced = ticksThisFrame > 0,
                                    .subTick      = raw,
-                                   .commitSpan   = static_cast<std::uint32_t>(commitSpan_)});
+                                   .commitSpan   = static_cast<std::uint32_t>(commitSpan_),
+                                   .tick         = tickCount_});
     if (render_) render_();
 
     resolveExitAtBoundary();

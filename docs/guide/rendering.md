@@ -33,7 +33,7 @@
 
 ## The model
 
-The renderer draws every frame into an **offscreen internal viewport** at a fixed retro resolution (160×144 by default), then **blits that viewport onto the window**, centered, with bars filling any leftover — at the largest whole multiple that fits by default (`ScaleMode::Integer`), or at the largest scale that fits, whole or not, with the console's pixel aspect (`ScaleMode::Fractional`). Game content is authored once at the small native resolution; the renderer fills whatever window it's given. This two-stage path (render small → fill window) is what keeps every viewport pixel a solid block at any window size. The presentation *size* — how big that window is — is the window-scale concern owned by the platform (`EngineConfig::enhancements.windowScale` + `window().size()`, see [platform-and-windowing.md](platform-and-windowing.md)); the renderer's output knobs are the **fill**, the **pixel aspect** and the **sampling** (nearest/bilinear), below. Post-process display filters (CRT and friends) are a later stage (planned — see the Coverage table in the [guide index](README.md)).
+The renderer draws every frame into an **offscreen internal viewport** at its internal resolution (160×144 by default), then **blits that viewport onto the window**, centered, with bars filling any leftover — at the largest whole multiple that fits by default (`ScaleMode::Integer`), or at the largest scale that fits, whole or not, with the console's pixel aspect (`ScaleMode::Fractional`). Game content is authored once at the small native resolution; the renderer fills whatever window it's given. This two-stage path (render small → fill window) is what keeps every viewport pixel a solid block at any window size. The presentation *size* — how big that window is — is the window-scale concern owned by the platform (`EngineConfig::enhancements.windowScale` + `window().size()`, see [platform-and-windowing.md](platform-and-windowing.md)); the renderer's output knobs are the **fill**, the **pixel aspect** and the **sampling** (nearest/bilinear), below. Post-process display filters (CRT and friends) are a later stage (planned — see the Coverage table in the [guide index](README.md)).
 
 The renderer is constructed from a live device + window (handed out by `SdlPlatform`) — drawing is
 the renderer's job, the platform owns the window/device/input.
@@ -97,6 +97,9 @@ public:
     ScaleMode   scaleMode() const noexcept;
     void        pixelAspect(PixelAspect) noexcept;      // a viewport pixel's shape, under Fractional
     PixelAspect pixelAspect() const noexcept;
+
+    void               viewport(ViewportResolution) noexcept;  // the picture's size, in force from the next tick
+    ViewportResolution viewport() const noexcept;
 };
 ```
 
@@ -140,6 +143,8 @@ the picture drawn in half-pixels — `SnesInterlaced` 256×448 — two fields wo
 512×448. A viewport that holds the largest shows every size such a cartridge draws exactly, through a
 raster layer's `fit` ([draw-state.md](draw-state.md#rastercontent--a-raster-of-pixels)).
 
+**The viewport changes during play.** `renderer.viewport({256, 144})`, called in a tick, sets the size the next tick draws at: the rest of that tick and every frame drawn from it keep the size they were built for, so nothing the tick laid out or read lands in a picture of another shape. `viewport()` reads the size in force for the tick or frame it is called from, so a game that lays its frame out against it lays out each frame for the picture it is drawn into. A window size asked for in the same tick with `platform.window().size(…)` goes into force with it: the window takes the new size once the frame drawn from the setting tick is submitted, and the frame drawn from the next tick is the first at both sizes ([platform-and-windowing.md](platform-and-windowing.md)). The setting tick's frame publishes the rect and viewport the new sizes draw with, so the next tick reads the cursor in the new picture's pixels. The first frame at the new size composes into a target of that size, `captureViewport` returns that many pixels, effect regions and `center()` measure against it, and every object in it is placed where its tick puts it, with no ease from the previous picture's pixels; easing resumes from there. Without a window size asked for — in fullscreen, for one — the window keeps its size and the fill draws the new picture into it, the bars changing with the shape. A stage declaring `// @retropp:history` retains nothing across the change: its first frame at the size set reads the source. Setting the size in force again changes nothing, and drops a waiting size. A program that drives `renderFrame` without `RunLoop` publishes the tick count itself with `publishFrameTiming` (`FrameTiming::tick`).
+
 ## Filling the window: `ScaleMode`
 
 ```cpp
@@ -149,6 +154,7 @@ IntRect fractionalScaleToFitRect(PixelSize drawable, PixelSize viewport, PixelAs
 void      Renderer::scaleMode(ScaleMode) noexcept;   // runtime-dynamic
 ScaleMode Renderer::scaleMode() const noexcept;
 IntRect   outputRect() noexcept;                     // output_rect.h — the rect the last presented frame drew into
+PixelSize outputViewport() noexcept;                 // output_rect.h — the viewport that rect holds
 ```
 
 Each frame the renderer reads the window's `drawableSize()` and fills it with the viewport, centered, the leftover split into bars. It tracks resizes, so the content follows the window live. There are two fills:
@@ -163,7 +169,7 @@ renderer.scaleMode(ScaleMode::Fractional);           // or switch it live, from 
 
 For a 160×144 viewport in a 1920×1080 drawable, `Integer` draws 1120×1008 (7×) with bars of 400 pixels left and right and 36 above and below; `Fractional` draws 1200×1080 (7.5×) with bars of 360 pixels left and right and none above or below.
 
-Both helpers are pure and GPU-independent, so a program can compute where the picture lands without a window. After each frame it presents, the renderer publishes the rect it drew into on the rendering thread, and `outputRect()` returns it — the rect the platform maps the pointer against ([input.md](input.md)); before a first frame is presented it is empty.
+Both helpers are pure and GPU-independent, so a program can compute where the picture lands without a window. After each frame it presents, the renderer publishes the rect it drew into and the viewport it drew — or, with a change of size waiting (a size set through `viewport`, a window size asked for, or both), the rect and viewport the first frame at the new sizes draws with, in the window at the size it is about to have — on the rendering thread, and `outputRect()` and `outputViewport()` return them — what the platform maps the pointer against ([input.md](input.md)); before a first frame is presented both are empty.
 
 This is *fill*, not *size* — the renderer fills whatever window it's handed. Choosing how big that window is (the presentation scale) is `windowScale` on the platform side; see [platform-and-windowing.md](platform-and-windowing.md). The two compose: the window opens at an integer multiple of the viewport, which `Integer` — and `Fractional` at a square pixel aspect — fills exactly with no bars, and under `Fractional` a window resized to any size is still filled at the largest scale that fits.
 
@@ -643,7 +649,7 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
 
 The history advances once per frame in which the run loop committed a tick. Between ticks the stage reads the same image, so the decay runs in game time, at the same rate on every display; an iteration that commits several ticks advances it once. `captureViewport` and `captureOutput` read the history and never advance or write it, so a capture between two ticks leaves the next tick reading what the last `renderFrame` wrote. A program that drives `renderFrame` without `RunLoop` publishes the tick itself with `publishFrameTiming`.
 
-Where the stage retained nothing — the first frame it runs, a pixel it did not write on the previous frame, a region that moved onto new ground — `sampleHistory` answers `sampleSource` at that `uv`, so the first frame shows the source as it is and a moving region has no edge. A window resize keeps the history: the retained image is read at its own size until the next tick replaces it.
+Where the stage retained nothing — the first frame it runs, a pixel it did not write on the previous frame, a region that moved onto new ground — `sampleHistory` answers `sampleSource` at that `uv`, so the first frame shows the source as it is and a moving region has no edge. A window resize keeps the history: the retained image is read at its own size until the next tick replaces it. A change of viewport retains nothing: the first frame at the new size reads the source.
 
 A history stage runs wherever a custom stage runs: in the frame's `postEffects`, in a `DrawLayer::effects` chain at either scope, in a region on either, gathered or batched. Each layer keeps its own history per stage, and the frame its own; two uses of one stage at one site share one, and where they overlap the next tick reads what the last of them wrote. A region-confined stage runs over its shape's bounding box and retains what it wrote there. An additive stage retains its delta: the retained value is evaluated with `sampleSource` reading zero, which is what its batched pass binds, and `sampleHistory` answers zero where the stage retained nothing, so the delta is the same on every path. On a sprite, a Layer-scope history stage keeps its history in the sprite's own pixels — it moves with the sprite, as its `sampleSource` reads the sprite's art — and a Below-scope lens keeps its history on the screen, as its `sampleSource` reads the scene; a sprite stage that retains its own output evaluates `main()` a second time per pixel to write it.
 
@@ -818,8 +824,7 @@ A custom shader stage neither includes nor is included by anything in `shaders/c
 
 ## Where to change things
 
-- **Internal render resolution:** the `Renderer` constructor's `ViewportResolution` (or
-  `EngineConfig::viewport`).
+- **Internal render resolution:** the `Renderer` constructor's `ViewportResolution` (or `EngineConfig::viewport`); during play, `Renderer::viewport`.
 - **A new shader / shader edit:** edit the HLSL under `shaders/src/` — the next build regenerates the
   affected per-platform header automatically (`shaders/README.md`).
 - **Sampling (crisp vs smoothed):** `Renderer::samplingMode` (`Nearest` / `Bilinear`), or seed it

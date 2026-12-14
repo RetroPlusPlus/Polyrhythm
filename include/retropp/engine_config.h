@@ -55,14 +55,16 @@ struct EnhancementToggles {
 // platform directly (SdlPlatform::actions) — an unconfigured platform simply reports no actions.
 //
 // Dynamic vs startup:
-//   * STARTUP-ONLY (consumed once at construction): window title, viewport, timing, workers.
+//   * STARTUP-ONLY (consumed once at construction): window title, timing, workers.
 //   * PER RESOLUTION: portable — setActive() publishes it, and every store resolving its directory and every
 //     userDataDir() call reads it, so a store constructed after setActive() follows the placement it publishes.
 //   * RUNTIME-DYNAMIC: the action map (actions on the platform); enhancements — windowScale
 //     seeds the initial window size and is then re-applied live via window().size(),
 //     fullscreen via window().fullscreen(), sampling seeded from config by setActive() (so the call
-//     site need not apply it) and overridable at runtime via Renderer::samplingMode, and scale and
-//     pixelAspect seeded the same way and overridable via Renderer::scaleMode / Renderer::pixelAspect.
+//     site need not apply it) and overridable at runtime via Renderer::samplingMode, scale and
+//     pixelAspect seeded the same way and overridable via Renderer::scaleMode / Renderer::pixelAspect, and
+//     viewport seeded from config by setActive() (Renderer::defaultViewport) and changed during play via
+//     Renderer::viewport.
 struct EngineConfig {
     // The application's identity (app_identity.h) — REQUIRED, and the FIRST member: identity is a
     // typed, first-class field and leads the aggregate, the same law as ObjectKey on every drawable.

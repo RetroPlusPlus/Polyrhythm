@@ -223,9 +223,13 @@ private:
     void sampleSlot(int slot, const bool* keys,
                     const std::array<std::uint8_t, kMaxActions>& qualifiedMasks);
     // The rect the renderer drew the viewport into this frame (output_rect.h), or — before a first frame is
-    // presented, and on a platform with no renderer — the whole-multiple fit of the window's drawable, which
-    // is what an Integer-mode renderer draws.
+    // presented, and on a platform with no renderer — the whole-multiple fit of the window's drawable at the
+    // startup viewport, which is what an Integer-mode renderer draws.
     [[nodiscard]] IntRect blitRect() const;
+    // The viewport that rect holds: the one the renderer published with it (output_rect.h), or — when it
+    // published none — viewport_, the startup viewport. The cursor map and the OS hit-test both invert
+    // blitRect() into it.
+    [[nodiscard]] PixelSize blitViewport() const;
 
     // Start or stop SDL's text input on the window so it matches what the keyboard's slot wants
     // (SDL_StartTextInput / SDL_StopTextInput, called only when the window's state differs).
@@ -233,7 +237,8 @@ private:
 
     SDL_Window*    window_  = nullptr;
     SDL_GPUDevice* gpu_     = nullptr;
-    PixelSize      viewport_;           // internal render size — the cursor map inverts the drawn rect into it
+    // The startup viewport: what the cursor map inverts into when the renderer has published none.
+    PixelSize      viewport_;
 
     ActionMap            actions_;      // the last-submitted map (a replaceable copy; game owns its value)
     AnalogResponse       analogResponse_;  // the last-submitted analog processing (dead-zone + gate)
