@@ -64,6 +64,9 @@ cbuffer SpriteFragUniforms : register(b0, space3) {
     float uPaletteStoreW;   // palette-store row width (colors)
     float uComposeScale;    // compose grid ÷ viewport (1 = faithful); output pixel → viewport
     float uEvalSnap;        // register 1: 1 = Viewport grid (snap the field read to the cell center), 0 = Output
+#ifdef RETROPP_SPRITE_CUSTOM_HISTORY
+    float uHistorySpan;     // the game time since the previous frame, in ticks — historySpan() in a history stage
+#endif
 };
 
 // Steps per texel the emission read quantizes its sample point to — mirrors retropp::kEmissionSampleSteps.

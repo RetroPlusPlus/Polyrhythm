@@ -142,7 +142,7 @@ planned, never implied to work.
 | `stencil()` see-through helper (a `Transparency` effect in a region: make a layer transparent inside or outside a shape, feathered — reveal the layers below or the backdrop; each side an optional effect-able region) | available | draw-state.md |
 | Custom shader-stage hook (game-registered fragment as a first-class effect) | available | rendering.md / draw-state.md |
 | Per-row effect data table (`ScreenSpaceEffect::paramTable` — an array the game fills each frame, read per-row by a custom effect via `paramRow` / `paramRowAtUv`) | available | draw-state.md |
-| A custom stage's previous frame (`// @retropp:history`: `sampleHistory`, the stage's own output retained per tick, or what a `history()` body returns, at every site a custom stage runs) | available | rendering.md |
+| A custom stage's previous frame (`// @retropp:history`: `sampleHistory`, the stage's own output retained per frame, or what a `history()` body returns, and `historySpan()`, the game time since that frame in ticks, at every site a custom stage runs) | available | rendering.md |
 | Built-in post-process display filters (CRT, scanlines) | planned (author as a custom stage today) | rendering.md |
 | VM host (run an extracted routine as a typed function) + Game Boy RNG presets | available | vm/vm-and-routines.md |
 | VM host hardware-speed throttle (audio-driver path) | available | audio.md |

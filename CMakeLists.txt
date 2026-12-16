@@ -2021,11 +2021,13 @@ if(RETROPP_BUILD_TESTS)
     # extract variant); emission_probe_nobody carries the declaration only (the stock-brightpass default).
     # emission_layer_probe is the Layer-scope consumer (its sprite variant reads the art-brightpass field back
     # through sampleEmission); emission_layer_probe_plain is its non-emission control (art, no halo).
-    # custom_history_test's device-free registry round-trip reads the four history probes by PATH with no
-    # registration call of its own; declared here (the EXTRA-path arg), they are compiled and registered
+    # custom_history_test's device-free registry round-trip reads the history probes by PATH with no
+    # registration call of its own; declared here (the EXTRA-path arg), the seven are compiled and registered
     # whether or not the device tests run. history_probe retains its own output, history_probe_input carries a
     # history() body retaining its source, history_emission_probe declares both emission and history, and
-    # history_additive_probe declares both additive and history.
+    # history_additive_probe declares both additive and history. history_span_probe writes historySpan() beside
+    # what it retained, history_span_additive_probe adds historySpan() as an additive stage, and
+    # history_span_emission_probe returns historySpan() from its emission() body.
     # sprite_region_custom_test drives recolor_probe's generated packer directly (device-free), and
     # emission_below_gain_probe is a lens stage whose emission() body reads one of its own parameters.
     retropp_autocompile_shaders(retroppengine-tests
@@ -2040,6 +2042,9 @@ if(RETROPP_BUILD_TESTS)
         tests/shaders/history_probe_input.frag.hlsl
         tests/shaders/history_emission_probe.frag.hlsl
         tests/shaders/history_additive_probe.frag.hlsl
+        tests/shaders/history_span_probe.frag.hlsl
+        tests/shaders/history_span_additive_probe.frag.hlsl
+        tests/shaders/history_span_emission_probe.frag.hlsl
         tests/shaders/recolor_probe.frag.hlsl
         tests/shaders/emission_below_gain_probe.frag.hlsl)
     # The region-batching equivalence twins (tests/shaders/additive_glow{,_plain}.frag.hlsl) need no entry
@@ -2794,9 +2799,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # frame postEffect and on a Below-scope sprite lens. The shader scan + the emission-consumer variants on
     # SPIR-V + DXIL + MSL are the CI compile signal.
     retropp_add_example(custom_emission)
-    # ── Custom-history demo — a game-registered custom shader reads what it wrote on the previous tick with a
+    # ── Custom-history demo — a game-registered custom shader reads what it wrote on the previous frame with a
     # `// @retropp:history` line: two stages (examples/custom_history/*.frag.hlsl), one retaining its own output
-    # (a decaying trail), one whose history() body retains its input (a one-tick echo), each run on the frame and
+    # (a decaying trail), one whose history() body retains its input (a one-frame echo), each run on the frame and
     # on a sprite's own effects. The shader scan + the history variants on SPIR-V + DXIL + MSL are the CI compile
     # signal.
     retropp_add_example(custom_history)

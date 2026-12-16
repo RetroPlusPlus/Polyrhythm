@@ -6,17 +6,19 @@
 //   Part 1 (device-free): a history stage has the two variants that fill a sprite's retained image, one for each
 //     scope; a plain stage has neither.
 //
-//   Part 2 (device-backed): a windowless renderer driven by renderFrame, with each frame's tick signal published
-//     first. A solid sprite changes color between ticks by changing its palette, and every expected pixel is the
+//   Part 2 (device-backed): a windowless renderer driven by renderFrame, with each frame's timing published first.
+//     A solid sprite changes color between frames by changing its palette, and every expected pixel is the
 //     float16 arithmetic of history_probe's blend at persistence 0.5: the sprite's own art retained, the retained
 //     image following the sprite, two sprites keeping their own, a sprite that appears reading its art, a
 //     history() body retaining the art, an additive stage reading zero where it retained nothing and retaining its
-//     delta, a lens retaining the scene where it stood and nowhere else, a region effect retaining the sprite, and
-//     a compose-grid change keeping what was retained.
+//     delta, a lens retaining the scene where it stood and nowhere else, a region effect retaining the sprite, a
+//     compose-grid change keeping what was retained, and the span history_span_probe reads in a sprite stage, in
+//     a lens and in the fill that retains each.
 //
 // The expected values. The compose target is R16G16B16A16_FLOAT and captureViewport quantizes
 // uint8(clamp(v, 0, 1) · 255 + 0.5): 240/255 stores as 0.94140625 (240) and half of it as 0.470703125 (120),
-// whether a GPU rounds a float16 store to nearest or toward zero.
+// whether a GPU rounds a float16 store to nearest or toward zero. A span is a quarter of itself in the span
+// probe's red, exact in float16: 1.5 → 0.375 (96), 0.25 → 0.0625 (16), 0 → 0.
 
 #include <array>
 #include <cstdint>
@@ -42,6 +44,7 @@ constexpr LiteralPath kHistory{"tests/shaders/history_probe.frag.hlsl"};        
 constexpr LiteralPath kInput{"tests/shaders/history_probe_input.frag.hlsl"};       // + a history() body
 constexpr LiteralPath kBoth{"tests/shaders/history_emission_probe.frag.hlsl"};     // emission + history
 constexpr LiteralPath kAdditive{"tests/shaders/history_additive_probe.frag.hlsl"}; // additive + history
+constexpr LiteralPath kSpan{"tests/shaders/history_span_probe.frag.hlsl"};          // the span and the history
 
 TEST(CustomHistorySpriteRegistry, AHistoryStageHasItsFillVariants) {
     for (const LiteralPath path : {kHistory, kInput, kBoth}) {
@@ -52,7 +55,7 @@ TEST(CustomHistorySpriteRegistry, AHistoryStageHasItsFillVariants) {
     EXPECT_EQ(detail::findHistoryRectBelowShaderVariants("tests/shaders/effect_probe.frag.hlsl"), nullptr);
 }
 
-// ── Part 2: a sprite's retained image across ticks (device-backed) ──────────────────────────────
+// ── Part 2: a sprite's retained image across frames (device-backed) ─────────────────────────────
 
 constexpr int kW = 160, kH = 144;
 
@@ -89,7 +92,7 @@ protected:
                              << initError_ << ")";
             FAIL() << "no GPU device reachable — " << initError_;
         }
-        publishFrameTiming(FrameTiming{});  // each case starts with no tick published on this thread
+        publishFrameTiming(FrameTiming{});  // each case starts from the zero timing on this thread
     }
     void TearDown() override { publishFrameTiming(FrameTiming{}); }
 };
@@ -111,7 +114,7 @@ struct Rig {
     Art                a, b, c, white;
     Rig(SDL_GPUDevice* device, LiteralPath path)
         : r{device, nullptr, ViewportResolution{kW, kH}} {   // windowless: renderFrame composes, no blit
-        r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+        r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
         id    = r.registerPostProcessStage(path);
         a     = uploadSolid(r, kA);
         b     = uploadSolid(r, kB);
@@ -157,9 +160,16 @@ FrameDrawState spriteFrame(const Art& world, std::vector<Sprite> sprites, Scene&
     return f;
 }
 
-// A frame in which the run loop committed a tick.
+// A frame in which the run loop committed a tick. The history advances on every frame, a tick or not.
 void tick(Renderer& r, const FrameDrawState& frame) {
     publishFrameTiming(FrameTiming{.tickAdvanced = true});
+    r.renderFrame(frame);
+}
+
+// A frame rendered at game time `tick` − 1 + `subTick`: the span a history stage reads is the difference from the
+// previous frame's.
+void composeAt(Renderer& r, std::uint64_t tick, float subTick, const FrameDrawState& frame) {
+    publishFrameTiming(FrameTiming{.subTick = subTick, .tick = tick});
     r.renderFrame(frame);
 }
 
@@ -237,8 +247,8 @@ TEST_F(CustomHistorySprite, ASpriteThatAppearsReadsItsArt) {
         EXPECT_TRUE(isColor(at(g.r.captureViewport(frameB), 44, 44), kB)) << "nothing retained: the art";
     }
     {
-        // A sprite that comes back after a tick without it. The store's two halves alternate, so the half its
-        // first tick wrote is written again two ticks later — for "pip2" alone — and is what the fourth tick
+        // A sprite that comes back after a frame without it. The store's two halves alternate, so the half its
+        // first frame wrote is written again two frames later — for "pip2" alone — and is what the fourth frame
         // reads. "pip" is absent from that pack, so it reads its art; "pip2" stands where "pip" does.
         Rig   g{device_, kHistory};
         Scene keepA, keepC, keepB;
@@ -249,7 +259,7 @@ TEST_F(CustomHistorySprite, ASpriteThatAppearsReadsItsArt) {
         tick(g.r, frameC);
         tick(g.r, frameC);
         tick(g.r, frameB);
-        EXPECT_TRUE(isColor(at(g.r.captureViewport(frameB), 44, 44), kB)) << "back after a tick away: the art";
+        EXPECT_TRUE(isColor(at(g.r.captureViewport(frameB), 44, 44), kB)) << "back after a frame away: the art";
     }
 }
 
@@ -298,7 +308,7 @@ TEST_F(CustomHistorySprite, ALensThatMovedReadsTheSceneWhereItWasNot) {
     tick(g.r, frameA);
     tick(g.r, frameB);
     const std::vector<Rgba8> px = g.r.captureViewport(frameB);
-    EXPECT_TRUE(isColor(at(px, 6, 6), kHalf)) << "where the lens stood on the previous tick";
+    EXPECT_TRUE(isColor(at(px, 6, 6), kHalf)) << "where the lens stood on the previous frame";
     EXPECT_TRUE(isColor(at(px, 10, 10), kB)) << "where it did not: the scene";
 }
 
@@ -329,6 +339,37 @@ TEST_F(CustomHistorySprite, ASpriteHistorySurvivesAComposeGridChange) {
     const std::vector<Rgba8> px = g.r.captureViewport(frameB, 2);
     ASSERT_EQ(px.size(), static_cast<std::size_t>(2 * kW) * static_cast<std::size_t>(2 * kH));
     EXPECT_TRUE(isColor(at(px, 88, 88, 2 * kW), kHalf));
+}
+
+// history_span_probe's red is the span over four and its green the red the stage retained on the previous frame.
+// A sprite stage's sampleSource reads its kB art, a lens's the kC scene: red 0 either way, so green is the span
+// lane of the previous frame's output, which the fill retained.
+TEST_F(CustomHistorySprite, TheSpanReachesASpriteStageAndItsFill) {
+    Rig   g{device_, kSpan};
+    Scene keep;
+    const FrameDrawState frame = spriteFrame(g.c, {withStage(g, "pip", 40, 40, g.b)}, keep);
+    composeAt(g.r, 1, 0.0f, frame);
+    EXPECT_TRUE(isColor(at(g.r.captureViewport(frame), 44, 44), Rgba8{0, 0, 0, 255})) << "the first frame: span 0";
+    composeAt(g.r, 2, 0.5f, frame);
+    EXPECT_TRUE(isColor(at(g.r.captureViewport(frame), 44, 44), Rgba8{96, 0, 0, 255})) << "span 1.5";
+    composeAt(g.r, 2, 0.75f, frame);
+    EXPECT_TRUE(isColor(at(g.r.captureViewport(frame), 44, 44), Rgba8{16, 96, 0, 255}))
+        << "span 0.25 over the 1.5 the fill retained";
+}
+
+TEST_F(CustomHistorySprite, TheSpanReachesALensAndItsFill) {
+    Rig    g{device_, kSpan};
+    Scene  keep;
+    Sprite lens = g.sprite("pip", 40, 40, g.b);
+    lens.effects = {g.stage(ScreenSpaceEffectScope::Below)};
+    const FrameDrawState frame = spriteFrame(g.c, {lens}, keep);
+    composeAt(g.r, 1, 0.0f, frame);
+    EXPECT_TRUE(isColor(at(g.r.captureViewport(frame), 44, 44), Rgba8{0, 0, 0, 255})) << "the first frame: span 0";
+    composeAt(g.r, 2, 0.5f, frame);
+    EXPECT_TRUE(isColor(at(g.r.captureViewport(frame), 44, 44), Rgba8{96, 0, 0, 255})) << "span 1.5";
+    composeAt(g.r, 2, 0.75f, frame);
+    EXPECT_TRUE(isColor(at(g.r.captureViewport(frame), 44, 44), Rgba8{16, 96, 0, 255}))
+        << "span 0.25 over the 1.5 the fill retained";
 }
 
 }  // namespace

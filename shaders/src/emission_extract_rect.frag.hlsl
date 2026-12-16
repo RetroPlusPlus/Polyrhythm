@@ -32,7 +32,11 @@ SamplerState      SourceSampler : register(s0, space2);
 
 cbuffer EmissionExtractRectUniforms : register(b0, space3) {
     float uComposeScale;   // compose grid ÷ viewport — viewport cell → accumulator position
+#ifdef RETROPP_SPRITE_CUSTOM_HISTORY
+    float uHistorySpan;    // the game time since the previous frame, in ticks — historySpan() in a history stage
+#else
     float _pad0;
+#endif
     float _pad1;
     float _pad2;
 };

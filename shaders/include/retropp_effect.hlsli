@@ -26,7 +26,9 @@
 // sampleSource (0 = Blank, the default; 1 = Stretch/clamp). uRowTableY / uRowTableRows locate this
 // effect's per-row data table in the shared data store (see RowDataTexture below); uRowTableRows == 0
 // means the effect carries no table. uSnap selects the evaluation grid (1 = Viewport/crisp, 0 = Output/
-// smooth); uViewportW/uViewportH are the logical viewport dimensions the snap math needs.
+// smooth); uViewportW/uViewportH are the logical viewport dimensions the snap math needs. On a stage that declares
+// `// @retropp:history` the seventh lane is uHistorySpan, the game time since the previous frame in ticks, which
+// historySpan() returns; on any other stage it is padding.
 cbuffer RetroppEngineEffect : register(b0, space3) {
     uint  uEdgeClamp;
     uint  uRowTableY;
@@ -34,7 +36,11 @@ cbuffer RetroppEngineEffect : register(b0, space3) {
     uint  uSnap;
     float uViewportW;
     float uViewportH;
+#ifdef RETROPP_HISTORY
+    float uHistorySpan;
+#else
     float uEnginePad0;
+#endif
     float uEnginePad1;
 };
 
@@ -123,7 +129,7 @@ Texture2D<float4> RowDataTexture : register(t1, space2);
 #endif
 
 // History consumer (an `// @retropp:history`-declared stage, compiled with `#define RETROPP_HISTORY`): the
-// engine keeps what this stage wrote at its site on the previous tick and binds it, with a coverage mask of
+// engine keeps what this stage wrote at its site on the previous frame and binds it, with a coverage mask of
 // the pixels it wrote there, as the two storage textures after RowDataTexture — t2 and t3, or t3 and t4 on a
 // stage that also declares emission. No sampler slot moves.
 #ifdef RETROPP_HISTORY
@@ -135,12 +141,12 @@ Texture2D<float4> HistoryTexture  : register(t2, space2);
 Texture2D<float>  HistoryCoverage : register(t3, space2);
 #endif
 
-// What this stage retained at `uv` on the previous tick, in the sampling space sampleSource() takes: the
+// What this stage retained at `uv` on the previous frame, in the sampling space sampleSource() takes: the
 // requested displacement is quantized on the Viewport grid and the edge rule applied exactly as sampleSource()
 // does (Blank → transparent outside [0,1]; Stretch → the coordinate clamped into [0,1]), then the nearest texel
 // of the retained image is read at its own size. By default the stage retains its own output; a
 // `float4 history(float2 uv)` body beside main() retains what that body returns. Where the stage retained
-// nothing — the first frame it runs at its site, a pixel it did not write on the previous tick — the answer is
+// nothing — the first frame it runs at its site, a pixel it did not write on the previous frame — the answer is
 // sampleSource()'s at the same coordinate. On an `// @retropp:additive` stage that answer is zero, the source
 // its batched pass reads, and the value it retains is evaluated with sampleSource() reading zero, so what it
 // retains and what it reads back are its delta on every path.
@@ -164,6 +170,14 @@ float4 sampleHistory(float2 uv) {
 #else
     return SourceTexture.Sample(SourceSampler, uv);
 #endif
+}
+
+// The game time between the previous frame and this one, in ticks: about 1 at a display refreshing at the tick
+// rate, about 0.5 at twice it, about 2 on a frame that carried two ticks, 0 on the first frame a renderer draws.
+// A decay that runs in game time raises its factor to it — lerp(sampleSource(uv), sampleHistory(uv),
+// pow(persistence, historySpan())) — and a factor used bare decays once per frame.
+float historySpan() {
+    return uHistorySpan;
 }
 #endif
 

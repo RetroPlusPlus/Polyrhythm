@@ -1,29 +1,32 @@
-// A custom post-process stage that declares `// @retropp:history` reads what it retained on the previous tick
-// through sampleHistory(uv). Coverage:
+// A custom post-process stage that declares `// @retropp:history` reads what it retained on the previous frame
+// through sampleHistory(uv), and the game time since that frame, in ticks, through historySpan(). Coverage:
 //
 //   Part 1 (device-free): the registry round-trip — a declared stage is a history consumer, a plain or
 //     emission-only stage is not, a stage declaring both is both, and a history stage keeps every variant a
 //     custom stage of its kind has (sprite, sprite-below and gather; batched when it is additive).
 //
-//   Part 2 (device-backed): a windowless renderer driven by renderFrame, with each frame's tick signal
-//     published first. A solid frame changes color between ticks, and every expected pixel is the float16
-//     arithmetic of the probe's blend: what is retained (the stage's output, or its history() body), when it
-//     advances (once per tick frame, never between ticks), whose it is (the frame's and each layer's own, and
+//   Part 2 (device-backed): a windowless renderer driven by renderFrame, with each frame's timing published
+//     first. A solid frame changes color between frames, and every expected pixel is the float16 arithmetic of
+//     the probe's blend: what is retained (the stage's output, or its history() body), when it advances (on
+//     every frame, whether the frame carried a tick or not), whose it is (the frame's and each layer's own, and
 //     none for a layer whose key is degenerate), what a region keeps (its box), the first frame and a pixel
 //     nothing was written to (the source, or zero on an additive stage), what an additive stage retains (its
 //     delta, on the batched and the per-region path alike), a stage absent for a compose, a compose-grid change,
-//     a capture (it reads the history and writes nothing to it), a frame composed between two ticks (the next
-//     tick reads what it wrote), the gathered and batched region paths, a
-//     gathered run as a layer's last step, the emission extract's read, and the compose skip on tick and
-//     between-tick frames.
+//     a capture (it reads the history and writes nothing to it), the gathered and batched region paths, a
+//     gathered run as a layer's last step, the emission extract's read, a frame carrying a history stage
+//     composing on every frame, and the span each site reads (history_span_probe, its additive and emission
+//     siblings: the frame's chain, a gathered run, a batched run, a lone region, the emission extract).
 //
 // The expected values. The compose target is R16G16B16A16_FLOAT and captureViewport quantizes
 // uint8(clamp(v, 0, 1) · 255 + 0.5): 240/255 → 0.94140625 (240); half 0.470703125 (120); quarter 0.2353515625
-// (60); (0.94140625 + 0.470703125) / 2 = 0.7060546875 (180); 0.11767578125 (30); (0.94140625 + 0.7060546875)
-// / 2 = 0.82373046875 (210); 0.35302734375 (90); 0.58837890625 (150); (0.35302734375 + 0.7060546875) / 2 =
-// 0.529541015625, a float16 tie either neighbor of which reads 135; (0.58837890625 + 0.2353515625) / 2 =
-// 0.411865234375, a tie either neighbor of which reads 105; 0.25 (64), 0.375 (96), 0.4375 (112). A GPU may
-// round a float16 store to nearest or toward zero; each of these values reads the same byte under both.
+// (60); (0.94140625 + 0.470703125) / 2 = 0.7060546875 (180); 0.11767578125 (30); 0.058837890625 (15);
+// (0.94140625 + 0.7060546875) / 2 = 0.82373046875 (210); (0.94140625 + 0.82373046875) / 2 = 0.882568359375, a
+// float16 tie either neighbor of which reads 225; 0.35302734375 (90); 0.58837890625 (150); (0.35302734375 +
+// 0.7060546875) / 2 = 0.529541015625, a float16 tie either neighbor of which reads 135; (0.58837890625 +
+// 0.2353515625) / 2 = 0.411865234375, a tie either neighbor of which reads 105; 0.25 (64), 0.375 (96), 0.4375
+// (112). A span is a quarter of itself in the span probes' red: 1.5 → 0.375 (96), 0.25 → 0.0625 (16), 0 → 0, each
+// exact in float16. A GPU may round a float16 store to nearest or toward zero; each of these values reads the same
+// byte under both.
 // EmissionAndHistoryBindInOrderAndTheExtractReadsHistory works in channels of exactly 1 and 0, where every
 // intermediate is a dyadic fraction float16 holds exactly, so its value reads the same byte under both roundings.
 
@@ -86,7 +89,7 @@ TEST(CustomHistoryRegistry, AnUnregisteredPathIsNot) {
     EXPECT_FALSE(detail::isHistoryConsumer("tests/shaders/does_not_exist.frag.hlsl"));
 }
 
-// ── Part 2: the retained image across ticks (device-backed) ─────────────────────────────────────
+// ── Part 2: the retained image across frames (device-backed) ────────────────────────────────────
 
 constexpr int kW = 160, kH = 144;
 
@@ -122,7 +125,7 @@ protected:
                                 "x64. (" << initError_ << ")";
             FAIL() << "no GPU device reachable — " << initError_;
         }
-        publishFrameTiming(FrameTiming{});  // each case starts with no tick published on this thread
+        publishFrameTiming(FrameTiming{});  // each case starts from the zero timing on this thread
     }
     void TearDown() override { publishFrameTiming(FrameTiming{}); }
 };
@@ -168,13 +171,20 @@ ScreenSpaceEffect historyStage(PostProcessStageId id, float persistence) {
     return e;
 }
 
-// A frame in which the run loop committed a tick, and one in which it did not.
+// A frame in which the run loop committed a tick, and one in which it did not. The history advances on both.
 void tick(Renderer& r, const FrameDrawState& frame) {
     publishFrameTiming(FrameTiming{.tickAdvanced = true});
     r.renderFrame(frame);
 }
 void hold(Renderer& r, const FrameDrawState& frame) {
     publishFrameTiming(FrameTiming{});
+    r.renderFrame(frame);
+}
+
+// A frame rendered at game time `tick` − 1 + `subTick`: the span a history stage reads is the difference from the
+// previous frame's.
+void composeAt(Renderer& r, std::uint64_t tick, float subTick, const FrameDrawState& frame) {
+    publishFrameTiming(FrameTiming{.subTick = subTick, .tick = tick});
     r.renderFrame(frame);
 }
 
@@ -194,7 +204,7 @@ constexpr std::array<std::array<int, 2>, 5> kSamples{{{0, 0}, {40, 40}, {80, 72}
 
 TEST_F(CustomHistory, NothingRetainedAnswersTheSource) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -208,7 +218,7 @@ TEST_F(CustomHistory, NothingRetainedAnswersTheSource) {
 
 TEST_F(CustomHistory, ATickBlendsWhatTheStageWrote) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -223,9 +233,9 @@ TEST_F(CustomHistory, ATickBlendsWhatTheStageWrote) {
     EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), Rgba8{60, 0, 180, 255}));
 }
 
-TEST_F(CustomHistory, WithoutATickTheHistoryHolds) {
+TEST_F(CustomHistory, AFrameWithoutATickAdvancesTheHistory) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -235,15 +245,17 @@ TEST_F(CustomHistory, WithoutATickTheHistoryHolds) {
     const FrameDrawState frameB = solidFrame(c.b, cellsB, &stage);
     tick(r, frameA);
     tick(r, frameB);
-    hold(r, frameB);
-    hold(r, frameB);
-    hold(r, frameB);
     EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), Rgba8{120, 0, 120, 255}));
+    hold(r, frameB);
+    hold(r, frameB);
+    hold(r, frameB);
+    EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), Rgba8{15, 0, 225, 255}))
+        << "three frames without a tick, each blending B over the frame before it";
 }
 
 TEST_F(CustomHistory, ABodyRetainsTheInput) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe_input.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -260,7 +272,7 @@ TEST_F(CustomHistory, ABodyRetainsTheInput) {
 
 TEST_F(CustomHistory, TwoLayersWithOneStageKeepSeparateHistories) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -293,7 +305,7 @@ TEST_F(CustomHistory, TwoLayersWithOneStageKeepSeparateHistories) {
 
 TEST_F(CustomHistory, ARegionRetainsItsBoxAndNothingElsewhere) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -330,7 +342,7 @@ TEST_F(CustomHistory, ARegionRetainsItsBoxAndNothingElsewhere) {
 
 TEST_F(CustomHistory, ATickFrameWithAHistoryStageComposes) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -349,9 +361,9 @@ TEST_F(CustomHistory, ATickFrameWithAHistoryStageComposes) {
     EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), Rgba8{30, 0, 210, 255}));
 }
 
-TEST_F(CustomHistory, ABetweenTicksFrameMaySkip) {
+TEST_F(CustomHistory, AFrameCarryingAHistoryStageNeverSkips) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -361,14 +373,17 @@ TEST_F(CustomHistory, ABetweenTicksFrameMaySkip) {
     const FrameDrawState frameB = solidFrame(c.b, cellsB, &stage);
     tick(r, frameA);
     tick(r, frameB);
-    const std::uint64_t skipsBefore = r.renderStats().composeSkips;
+    const Renderer::RenderStats before = r.renderStats();
     hold(r, frameB);
-    EXPECT_EQ(r.renderStats().composeSkips, skipsBefore + 1) << "settled, identical, no tick: the skip holds";
+    const Renderer::RenderStats after = r.renderStats();
+    EXPECT_EQ(after.composeSkips, before.composeSkips) << "an identical frame without a tick still composes";
+    EXPECT_EQ(after.composePasses, before.composePasses + 1);
+    EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), Rgba8{60, 0, 180, 255}));
 }
 
 TEST_F(CustomHistory, EmissionAndHistoryBindInOrderAndTheExtractReadsHistory) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_emission_probe.frag.hlsl");
     const Art fullA = uploadSolid(r, Rgba8{255, 0, 0, 255});  // channels of exactly 1 and 0
     const Art fullB = uploadSolid(r, Rgba8{0, 0, 255, 255});
@@ -390,7 +405,7 @@ TEST_F(CustomHistory, EmissionAndHistoryBindInOrderAndTheExtractReadsHistory) {
 
 TEST_F(CustomHistory, AStageAbsentForAComposeStartsAfresh) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -409,7 +424,7 @@ TEST_F(CustomHistory, AStageAbsentForAComposeStartsAfresh) {
 
 TEST_F(CustomHistory, AComposeGridChangeKeepsTheHistory) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -429,7 +444,7 @@ TEST_F(CustomHistory, AComposeGridChangeKeepsTheHistory) {
 
 TEST_F(CustomHistory, AGatheredRunRetainsWhatThePerRegionPathRetains) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -456,7 +471,7 @@ TEST_F(CustomHistory, AGatheredRunRetainsWhatThePerRegionPathRetains) {
 
 TEST_F(CustomHistory, AnAdditiveHistoryStageBatchesItsDeltaAndRetainsItsBox) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_additive_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage{.kind = ScreenSpaceEffectKind::Custom, .customShader = id};
@@ -485,7 +500,7 @@ TEST_F(CustomHistory, AnAdditiveHistoryStageBatchesItsDeltaAndRetainsItsBox) {
 
 TEST_F(CustomHistory, AGatheredRunOnALayerKeepsTheLayerOutsideItsBoxes) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -519,7 +534,7 @@ TEST_F(CustomHistory, AGatheredRunOnALayerKeepsTheLayerOutsideItsBoxes) {
 
 TEST_F(CustomHistory, ACaptureReadsTheHistoryAndWritesNothingToIt) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
@@ -540,7 +555,7 @@ TEST_F(CustomHistory, ACaptureReadsTheHistoryAndWritesNothingToIt) {
 
 TEST_F(CustomHistory, AnAdditiveHistoryStageRetainsItsDeltaOnThePerRegionPath) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_additive_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage{.kind = ScreenSpaceEffectKind::Custom, .customShader = id};
@@ -559,7 +574,7 @@ TEST_F(CustomHistory, AnAdditiveHistoryStageRetainsItsDeltaOnThePerRegionPath) {
 
 TEST_F(CustomHistory, ALayerWithADegenerateKeyRetainsNothing) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     r.setLayerCollisionPolicy(LayerKeyCollisionPolicy::WarnAndResolve);  // an empty key throws under Throw
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
@@ -580,27 +595,138 @@ TEST_F(CustomHistory, ALayerWithADegenerateKeyRetainsNothing) {
     EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), kB));
 }
 
-TEST_F(CustomHistory, AFrameComposedBetweenTicksIsWhatTheNextTickReads) {
+TEST_F(CustomHistory, EveryFrameReadsThePreviousFrame) {
     Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
-    r.automaticInterpolation(false);  // the submission composes verbatim; the history still reads the tick
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
     const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
     const Colors c = uploadColors(r);
     const ScreenSpaceEffect stage = historyStage(id, 0.5f);
 
-    // Frame C differs from frame A, so the frame between the two ticks composes rather than skips. It reads
-    // nothing retained (the first tick's A is retained only at the next tick) and writes C, which is what the
-    // next tick reads.
+    // A frame without a tick between two that carry one: it reads what the first wrote, and the next reads what
+    // it wrote.
     std::vector<TileCell> cellsA, cellsB, cellsC;
     const FrameDrawState frameA = solidFrame(c.a, cellsA, &stage);
     const FrameDrawState frameB = solidFrame(c.b, cellsB, &stage);
     const FrameDrawState frameC = solidFrame(c.c, cellsC, &stage);
     tick(r, frameA);
-    const std::uint64_t composedBefore = r.renderStats().composePasses;
     hold(r, frameC);
-    EXPECT_EQ(r.renderStats().composePasses, composedBefore + 1) << "the frame between the ticks composes";
+    EXPECT_TRUE(isColor(at(r.captureViewport(frameC), 40, 40), Rgba8{120, 120, 0, 255}))
+        << "the C of this frame over the A before it";
     tick(r, frameB);
-    EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), Rgba8{0, 120, 120, 255}))
-        << "the B of this tick over the C composed before it";
+    EXPECT_TRUE(isColor(at(r.captureViewport(frameB), 40, 40), Rgba8{60, 60, 120, 255}))
+        << "the B of this frame over what the frame before it wrote";
+}
+
+TEST_F(CustomHistory, TheSpanIsTheGameTimeSinceThePreviousFrame) {
+    Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
+    r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame either way
+    const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_span_probe.frag.hlsl");
+    const Colors c = uploadColors(r);
+    const ScreenSpaceEffect stage{.kind = ScreenSpaceEffectKind::Custom, .customShader = id};
+
+    // Red is the span over four; green is the red the stage wrote on the previous frame.
+    std::vector<TileCell> cells;
+    const FrameDrawState frame = solidFrame(c.b, cells, &stage);
+    auto expectEverywhere = [&](Rgba8 want, const char* what) {
+        const std::vector<Rgba8> px = r.captureViewport(frame);
+        for (const auto& [x, y] : kSamples)
+            EXPECT_TRUE(isColor(at(px, x, y), want)) << what << " at (" << x << ", " << y << ")";
+    };
+    composeAt(r, 1, 0.0f, frame);
+    expectEverywhere(Rgba8{0, 0, 0, 255}, "the first frame: span 0, nothing retained");
+    composeAt(r, 2, 0.5f, frame);
+    expectEverywhere(Rgba8{96, 0, 0, 255}, "span 1.5");
+    expectEverywhere(Rgba8{96, 0, 0, 255}, "a capture: the last frame's span, the same retained image");
+    expectEverywhere(Rgba8{96, 0, 0, 255}, "a second capture: the last frame's span, the same retained image");
+    composeAt(r, 2, 0.75f, frame);
+    expectEverywhere(Rgba8{16, 96, 0, 255}, "span 0.25 over the previous frame's 1.5");
+    composeAt(r, 4, 0.25f, frame);
+    expectEverywhere(Rgba8{96, 16, 0, 255}, "span 1.5 across two ticks");
+}
+
+TEST_F(CustomHistory, TheSpanReachesAGatheredRunAndABatchedRun) {
+    // Two circles of one stage (Normal, alpha 1, the same parameters) over a kB world: one gathered run for the
+    // span probe, one batched run for its additive sibling. One region of the additive probe alone runs on the
+    // per-region path.
+    // Renders the two frames of span 0 and 1.5 on `r`, whose stage is `id`, and checks each circle and outside.
+    auto run = [](Renderer& r, PostProcessStageId id, bool both, Rgba8 inside, const char* what) {
+        r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame
+        const Colors c = uploadColors(r);
+        const ScreenSpaceEffect stage{.kind = ScreenSpaceEffectKind::Custom, .customShader = id};
+        std::vector<TileCell> cells;
+        FrameDrawState frame = solidFrame(c.b, cells, nullptr);
+        frame.regions = {Region{.key = "left", .shape = ShapePoints::circle(Point{40, 72}, 20), .effects = {stage}}};
+        if (both)
+            frame.regions.push_back(
+                Region{.key = "right", .shape = ShapePoints::circle(Point{120, 72}, 20), .effects = {stage}});
+        composeAt(r, 1, 0.0f, frame);
+        composeAt(r, 2, 0.5f, frame);
+        const std::vector<Rgba8> px = r.captureViewport(frame);
+        EXPECT_TRUE(isColor(at(px, 40, 72), inside)) << what << ": inside the left circle";
+        if (both) EXPECT_TRUE(isColor(at(px, 120, 72), inside)) << what << ": inside the right circle";
+        EXPECT_TRUE(isColor(at(px, 80, 20), kB)) << what << ": outside both";
+    };
+    {
+        Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
+        run(r, r.registerPostProcessStage("tests/shaders/history_span_probe.frag.hlsl"), true, Rgba8{96, 0, 0, 255},
+            "the gathered run");
+    }
+    {
+        Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
+        run(r, r.registerPostProcessStage("tests/shaders/history_span_additive_probe.frag.hlsl"), true,
+            Rgba8{96, 0, 240, 255}, "the batched run");
+    }
+    {
+        Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
+        run(r, r.registerPostProcessStage("tests/shaders/history_span_additive_probe.frag.hlsl"), false,
+            Rgba8{96, 0, 240, 255}, "the lone region");
+    }
+}
+
+TEST_F(CustomHistory, TheSpanReachesTheEmissionChainAndTheRectFill) {
+    // history_span_emission_probe's emission() is the span over four in red and main() shows the field; at
+    // radius 0 the field is that value unblurred.
+    {
+        Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
+        r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame
+        const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_span_emission_probe.frag.hlsl");
+        const Colors c = uploadColors(r);
+        const ScreenSpaceEffect stage{.kind = ScreenSpaceEffectKind::Custom, .customShader = id, .radius = 0.0f};
+        std::vector<TileCell> cells;
+        const FrameDrawState frame = solidFrame(c.b, cells, &stage);
+        composeAt(r, 1, 0.0f, frame);
+        EXPECT_TRUE(isColor(at(r.captureViewport(frame), 40, 40), Rgba8{0, 0, 0, 255})) << "the first frame: span 0";
+        composeAt(r, 2, 0.5f, frame);
+        EXPECT_TRUE(isColor(at(r.captureViewport(frame), 40, 40), Rgba8{96, 0, 0, 255}))
+            << "the extract pass ran with span 1.5";
+    }
+    {
+        // The same stage on a kB sprite at Below scope over a kC world: a lens, whose field the rect fill writes
+        // from the emission() body. The inside pixel shows the lens's main(), the field's red.
+        Renderer r{device_, nullptr, ViewportResolution{kW, kH}};  // windowless: renderFrame composes, no blit
+        r.automaticInterpolation(false);  // the submission composes verbatim; the history advances per frame
+        const PostProcessStageId id = r.registerPostProcessStage("tests/shaders/history_span_emission_probe.frag.hlsl");
+        const Colors c = uploadColors(r);
+        const ScreenSpaceEffect stage{.kind         = ScreenSpaceEffectKind::Custom,
+                                      .customShader = id,
+                                      .scope        = ScreenSpaceEffectScope::Below,
+                                      .radius       = 0.0f};
+        Sprite pip{.key = "pip", .x = 40, .y = 40, .atlas = c.b.atlas, .tile = 0, .palette = c.b.palette};
+        pip.effects = {stage};
+        const std::vector<Sprite> sprites{pip};
+        std::vector<TileCell> cells;
+        DrawLayer pips{.key = "pips"};
+        pips.z       = 10;
+        pips.size    = PixelSize{kW, kH};
+        pips.content = SpriteContent{.sprites = std::span<const Sprite>(sprites)};
+        FrameDrawState frame;
+        frame.layers = {solidLayer(c.c, cells), pips};
+        composeAt(r, 1, 0.0f, frame);
+        EXPECT_TRUE(isColor(at(r.captureViewport(frame), 44, 44), Rgba8{0, 0, 0, 255})) << "the first frame: span 0";
+        composeAt(r, 2, 0.5f, frame);
+        EXPECT_TRUE(isColor(at(r.captureViewport(frame), 44, 44), Rgba8{96, 0, 0, 255}))
+            << "the rect fill ran with span 1.5";
+    }
 }
 
 }  // namespace

@@ -1,12 +1,13 @@
-// Custom-history demo — a game-registered custom stage reads what it wrote on the previous tick.
+// Custom-history demo — a game-registered custom stage reads what it wrote on the previous frame.
 //
 // A custom stage becomes a history stage with one declaration line in its .hlsl, `// @retropp:history`. The
-// platform keeps what the stage wrote on the previous tick and hands it back through `sampleHistory(uv)`, which
+// platform keeps what the stage wrote on the previous frame and hands it back through `sampleHistory(uv)`, which
 // takes the same uv `sampleSource(uv)` does. The demo registers two history stages and runs one of them at a time:
 //
-//   • lcd_ghost.frag.hlsl retains its own output, so its blend decays exponentially by `persistence`: a trail.
+//   • lcd_ghost.frag.hlsl retains its own output, so its blend decays exponentially by `persistence` per tick of
+//     game time, raised to `historySpan()`: a trail.
 //   • frame_echo.frag.hlsl has a `history()` body that retains its input, so its blend by `mix` lays the previous
-//     tick's picture over the current one: one echo.
+//     frame's picture over the current one: one echo.
 //
 // The running stage sits at two sites at once. On the frame (FrameDrawState::postEffects) its history is the
 // screen, so the falling piece leaves its trail or its echo behind on the backdrop. On the crossing piece (a
@@ -191,7 +192,7 @@ int main() {
                                 .atlas = pieceAtlas, .tile = 0, .palette = piecePalId});
 
         // The crossing piece carries the stage in its own effects: at Layer scope sampleSource reads the sprite's
-        // art and sampleHistory reads what the stage wrote over that art on the previous tick, so the blend of its
+        // art and sampleHistory reads what the stage wrote over that art on the previous frame, so the blend of its
         // two frames is kept in the sprite's own pixels and moves with it.
         Sprite crossing{.key = "crossing-" + std::to_string(blinkLap), .x = blinkX, .y = 96,
                         .size = AssetDimensions{.width = kBlink, .height = kBlink},
@@ -212,12 +213,12 @@ int main() {
         renderer.renderFrame(frame);
     });
 
-    std::printf("custom-history demo — a game shader reads what it wrote on the previous tick with one line:\n"
+    std::printf("custom-history demo — a game shader reads what it wrote on the previous frame with one line:\n"
                 "  // @retropp:history   (declares the stage a history stage; sampleHistory(uv) reads it)\n"
-                "lcd_ghost retains its own output, so a change decays across ticks: a trail. frame_echo defines\n"
-                "float4 history(float2 uv) to retain its input, so the previous tick shows once: an echo. The\n"
-                "stage runs on the frame (a trail behind the falling piece) and on the crossing piece itself\n"
-                "(the blend of its two frames, moving with it).\n");
+                "lcd_ghost retains its own output, so a change decays by its factor per tick: a trail.\n"
+                "frame_echo defines float4 history(float2 uv) to retain its input, so the previous frame shows\n"
+                "once: an echo. The stage runs on the frame (a trail behind the falling piece) and on the crossing\n"
+                "piece itself (the blend of its two frames, moving with it).\n");
     std::printf("[demo] Space = swap lcd_ghost / frame_echo, Up/Down = the factor (0.6 at start), "
                 "Tab (held) = neither stage, Backspace = fullscreen. Close to quit.\n");
     WindowedHost host{loop, platform};

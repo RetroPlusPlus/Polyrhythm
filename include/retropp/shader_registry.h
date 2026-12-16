@@ -43,7 +43,7 @@ namespace detail {
 // in the extract pass — when an emission-declared shader defines one, else nullptr), and `emissionConsumer`
 // (whether the shader carries a `// @retropp:emission` declaration; when true the renderer runs the
 // extract → blur → stage chain for it), and `historyConsumer` (whether the shader carries a
-// `// @retropp:history` declaration; when true the renderer keeps what the stage wrote on the previous tick and
+// `// @retropp:history` declaration; when true the renderer keeps what the stage wrote on the previous frame and
 // binds it for sampleHistory), and `historyRect` / `historyRectBelow` (the variants that write a history stage's
 // retained value for a sprite at Layer scope and at Below scope, compiled for a history stage that has a sprite
 // variant, else nullptr). All extra variants reflect the SAME cbuffer, so they reuse `packer`.

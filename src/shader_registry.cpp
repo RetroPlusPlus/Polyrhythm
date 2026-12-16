@@ -16,7 +16,7 @@ struct Entry {
     const ShaderVariants* emission = nullptr;  // emission() extract variant; null = stock brightpass extract
     const ShaderVariants* emissionRect = nullptr;  // emission() over the below rect; null = stock rect brightpass
     bool emissionConsumer          = false;    // carries // @retropp:emission — runs the emission chain
-    bool historyConsumer           = false;    // carries // @retropp:history — keeps its previous tick's output
+    bool historyConsumer           = false;    // carries // @retropp:history — keeps its previous frame's output
     const ShaderVariants* historyRect      = nullptr;  // a sprite's retained value at Layer scope; null = none
     const ShaderVariants* historyRectBelow = nullptr;  // a lens's retained value at Below scope; null = none
 };
