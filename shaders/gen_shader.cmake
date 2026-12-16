@@ -120,17 +120,17 @@ endif()
 # custom shader evaluates exactly like the composeScale = 1 rasterization. On the Output grid the wrapper
 # passes the true uv through — smooth output-resolution evaluation, wholesale.
 set(_compile_src "${SRC}")
-# HISTORY_CONSUMER (the SPRITE, SPRITE_BELOW and EMISSION_RECT variants of a `// @retropp:history` stage, and
-# both HISTORY_RECT variants): the variant defines RETROPP_SPRITE_CUSTOM_HISTORY ahead of its preamble, which then
-# declares the sprite-history store, its coverage and its rect table, and sampleHistory(uv) is defined beside the
-# body. The stage's record carries its retained row plus one — a chain step in its gate's last lane, a region step
-# in its second parameter lane — which the wrapper reads into retroppHistoryRow (`_history_consumer_wrap`); 0 is a
-# stage that retained nothing for this sprite. A row's five texels are the rect's offset and inner box, its size
-# and sheet, then the three rows of the map from `uv` to the viewport pixel it covered on the tick that wrote the
-# rect. sampleHistory maps `uv` through that map and reads the store there when the pixel is inside the rect's
-# box and covered. Everywhere else it answers sampleSource(uv), or zero on a stage that also declares
-# `// @retropp:additive` (ADDITIVE, which defines RETROPP_ADDITIVE ahead of the preamble), as the fullscreen
-# paths answer.
+# HISTORY_CONSUMER (the SPRITE, SPRITE_BELOW and EMISSION_RECT variants of a `// @retropp:history` stage, and both
+# HISTORY_RECT variants): the variant defines RETROPP_SPRITE_CUSTOM_HISTORY ahead of its base text, so the base's
+# cbuffer declares the span lane uHistorySpan, and the preamble, which follows the cbuffer at the hook, returns it from
+# historySpan() and declares the sprite-history store, its coverage and its rect table; sampleHistory(uv) is defined
+# beside the body. The stage's record carries its retained row plus one — a chain step in its gate's last lane, a region
+# step in its second parameter lane — which the wrapper reads into retroppHistoryRow (`_history_consumer_wrap`); 0 is a
+# stage that retained nothing for this sprite. A row's five texels are the rect's offset and inner box, its size and
+# sheet, then the three rows of the map from `uv` to the viewport pixel it covered on the frame that wrote the rect.
+# sampleHistory maps `uv` through that map and reads the store there when the pixel is inside the rect's box and
+# covered. Everywhere else it answers sampleSource(uv), or zero on a stage that also declares `// @retropp:additive`
+# (ADDITIVE, which defines RETROPP_ADDITIVE beside RETROPP_SPRITE_CUSTOM_HISTORY), as the fullscreen paths answer.
 set(_history_consumer_define "")
 set(_history_consumer_decl "")
 set(_history_consumer_wrap "")
@@ -324,7 +324,7 @@ ${_sprite_emission_decls}")
 ")
         endif()
         set(_sprite_inject "
-${_history_rect_define}${_history_consumer_define}${_sprite_preamble_text}
+${_history_rect_define}${_sprite_preamble_text}
 ${_sprite_emission_decls}${_history_consumer_decl}${_sp_statics}void retroppLoadSpriteParams(int ri) {
 ${_sp_loader}}
 ${_body_text}
@@ -337,11 +337,12 @@ ${_sprite_emission_wrap}${_history_consumer_wrap}    retroppLoadSpriteParams(par
 ${_history_rect_eval}}
 ")
         file(READ "${HISTORY_RECT_BASE}" _sprite_base_text)
+        set(_sprite_base_text "${_history_consumer_define}${_sprite_base_text}")
         string(REPLACE "// @retropp:history-rect-hook" "${_sprite_inject}" _sprite_base_text "${_sprite_base_text}")
     else()
         set(_sprite_inject "
 #define RETROPP_SPRITE_CUSTOM
-${_sprite_emission_define}${_history_consumer_define}${_sprite_preamble_text}
+${_sprite_emission_define}${_sprite_preamble_text}
 ${_sprite_emission_decls}${_history_consumer_decl}${_sp_statics}void retroppLoadSpriteParams(int ri) {
 ${_sp_loader}}
 ${_body_text}
@@ -355,6 +356,7 @@ ${_sprite_emission_wrap}${_history_consumer_wrap}    retroppLoadSpriteParams(par
 }
 ")
         file(READ "${SPRITE_BASE}" _sprite_base_text)
+        set(_sprite_base_text "${_history_consumer_define}${_sprite_base_text}")
         string(REPLACE "// @retropp:sprite-custom-hook" "${_sprite_inject}" _sprite_base_text "${_sprite_base_text}")
     endif()
     set(_compile_src "${TMP}/${TAG}.wrapped.hlsl")
@@ -473,7 +475,7 @@ float4 sampleEmission(float2 uv) {
         set(_sb_define "${_history_rect_define}")
     endif()
     set(_sb_inject "
-${_sb_define}${_history_consumer_define}${_sb_preamble_text}
+${_sb_define}${_sb_preamble_text}
 ${_sb_emission_decls}${_history_consumer_decl}${_sb_statics}void retroppLoadSpriteParams(int ri) {
 ${_sb_loader}}
 ${_sb_body_text}
@@ -494,6 +496,7 @@ ${_sb_base_text}")
     else()
         file(READ "${SPRITE_BELOW_BASE}" _sb_base_text)
     endif()
+    set(_sb_base_text "${_history_consumer_define}${_sb_base_text}")
     string(REPLACE "${_sb_hook}" "${_sb_inject}" _sb_base_text "${_sb_base_text}")
     set(_compile_src "${TMP}/${TAG}.wrapped.hlsl")
     file(WRITE "${_compile_src}" "${_sb_base_text}")
@@ -566,7 +569,7 @@ elseif(DEFINED EMISSION_RECT)
     string(REGEX REPLACE "cbuffer[^{]*{[^}]*}[ \t\r\n]*;?" "" _er_body_text "${_er_body_text}")
     set(_er_inject "
 #define RETROPP_EMISSION_RECT_CUSTOM
-${_history_consumer_define}${_er_preamble_text}
+${_er_preamble_text}
 float4 sampleEmission(float2 uv) { return float4(0.0f, 0.0f, 0.0f, 0.0f); }
 ${_history_consumer_decl}${_er_statics}void retroppLoadSpriteParams(int ri) {
 ${_er_loader}}
@@ -584,6 +587,7 @@ ${_history_consumer_wrap}\
 }
 ")
     file(READ "${EMISSION_RECT_BASE}" _er_base_text)
+    set(_er_base_text "${_history_consumer_define}${_er_base_text}")
     string(REPLACE "// @retropp:emission-rect-hook" "${_er_inject}" _er_base_text "${_er_base_text}")
     set(_compile_src "${TMP}/${TAG}.wrapped.hlsl")
     file(WRITE "${_compile_src}" "${_er_base_text}")
@@ -595,7 +599,7 @@ elseif(DEFINED PREAMBLE)
     # HISTORY (every fullscreen variant of a `// @retropp:history` stage): the preamble compiles with
     # RETROPP_HISTORY, declaring HistoryTexture + HistoryCoverage after the row-data store and sampleHistory(),
     # and the entry point writes three color targets — SV_Target0 the color the variant writes, SV_Target1 the
-    # value retained for the next tick's sampleHistory(), SV_Target2 a coverage of 1 over every pixel it
+    # value retained for the next frame's sampleHistory(), SV_Target2 a coverage of 1 over every pixel it
     # retains. The retained value is the stage's own output, or `history(retroppEvalUv)` when HISTORY_BODY
     # marks a shader that defines that body. ADDITIVE (passed only beside HISTORY) adds RETROPP_ADDITIVE, under
     # which sampleHistory() answers zero where the stage retained no pixel and the main variant evaluates the

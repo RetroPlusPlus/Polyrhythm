@@ -20,6 +20,7 @@
 #include "retropp/asset_policy.h"  // AssetPolicy (loadAtlas's optional embed/load override)
 #include "retropp/atlas_pack.h"  // detail::AtlasShelves (where the next sheet lands in the store)
 #include "retropp/draw_state.h"
+#include "retropp/frame_timing.h"  // FrameTiming (the last compose's, which historySpan_ is measured from)
 #include "retropp/image.h"        // AssetSlot, ContentKind, ReadOrder, sliceLayout
 #include "retropp/interpolation.h"  // Interpolator (the per-id retained mirror)
 #include "retropp/literal_path.h"  // LiteralPath (registerPostProcessStage path must be a string literal)
@@ -695,8 +696,9 @@ private:
     // output-resolution grid; the frame's integer fields are the fallback for an id with no history.
     // Off (captureViewport, interpolation disabled) places at the frame's integer positions.
     // `capture` (captureViewport and captureOutput pass true) leaves every custom-stage history as it is: a
-    // history stage's pass reads its site's retained image, or the 1×1 stand-ins where the site has none, and
-    // writes textures released with `scratch`, so no slot is made, written or advanced.
+    // history stage's pass reads its site's retained image, or the 1×1 stand-ins where the site has none, and the
+    // last frame's historySpan(), and writes textures released with `scratch`, so no slot is made, written or
+    // advanced and the span stays as the last frame measured it.
     SDL_GPUTexture* composeViewport(SDL_GPUCommandBuffer* cmd, const FrameDrawState& frame,
                                     FrameScratch& scratch,
                                     const FrameTiming& timing, bool interpolate, bool capture = false);
@@ -858,12 +860,13 @@ private:
 
     // Whether `frame` carries a Custom effect whose stage declares `// @retropp:history` anywhere a custom stage
     // runs: the frame's postEffects and regions, each layer's effects and regions, each sprite's effects and
-    // regions. renderFrame composes such a frame on every tick frame, so the history advances.
+    // regions. renderFrame composes such a frame on every frame: what the stage reads is the frame before it.
     [[nodiscard]] bool frameCarriesHistoryStage(const FrameDrawState& frame) const;
 
-    // The tick: every history slot written by the last compose swaps its retained and pending pair, so what
-    // that compose wrote is what the next one reads; a slot it did not write is released, since nothing the
-    // viewer saw came from it. Every slot's `written` clears. composeViewport calls it before any site runs.
+    // Once per compose that is not a capture: every history slot written by the previous compose swaps its
+    // retained and pending pair, so what that compose wrote is what this one reads; a slot it did not write is
+    // released, since nothing the viewer saw came from it. Every slot's `written` clears, and the sprite-history
+    // store swaps its halves. composeViewport calls it before any site runs.
     void advanceHistories();
     void releaseHistories();
 
@@ -1158,9 +1161,8 @@ private:
     // recreate so a stale pointer never blits).
     // `lastFingerprint_` is hashFrameStructure of the last SETTLED compose; `lastComposeSettled_` records
     // whether that retained frame was composed settled — a mid-ease frame is never re-blitted as if settled.
-    // A frame that carries a `// @retropp:history` stage (frameCarriesHistoryStage) is never skipped on a frame
-    // in which the run loop committed a tick, since the tick advances what the stage reads; between ticks it
-    // skips like any other frame.
+    // A frame that carries a `// @retropp:history` stage (frameCarriesHistoryStage) is never skipped: what the
+    // stage reads is the frame before it, so its output can change on every frame.
     std::uint64_t   storeGeneration_       = 0;
     SDL_GPUTexture* lastComposed_          = nullptr;
     std::uint64_t   lastFingerprint_       = 0;
@@ -1174,12 +1176,12 @@ private:
     std::vector<unsigned char> customHistoryConsumer_;
     // One history per site and stage: the frame (its chain and its regions) or a layer by its key (its chain
     // at either scope and its regions). `retained` and `retainedCoverage` are what the stage wrote at the site
-    // in the last compose before the latest tick — the image sampleHistory() reads and the mask of the pixels
-    // it wrote — read at their own size, `retainedSize`. `pending` and `pendingCoverage` are what the current
+    // in the previous compose — the image sampleHistory() reads and the mask of the pixels it wrote — read at
+    // their own size, `retainedSize`. `pending` and `pendingCoverage` are what the current
     // compose writes: at a slot's first write in a compose both are made at the compose size, or made again
     // when that differs, and cleared (transparent black; 0), and every later write in the same compose loads
-    // them, so pending holds exactly what this compose wrote. `written` records a write since the tick.
-    // advanceHistories() swaps the pairs at a tick; the destructor releases every slot (releaseHistories). A
+    // them, so pending holds exactly what this compose wrote. `written` records a write by the current compose.
+    // advanceHistories() swaps the pairs at each compose; the destructor releases every slot (releaseHistories). A
     // layer whose key is degenerate keeps no slot: its passes write per-frame textures released with the frame.
     // A capture (composeViewport's `capture`) reads the slots and makes, writes and advances none of them.
     struct HistoryKey {
@@ -1214,12 +1216,12 @@ private:
     std::vector<SDL_GPUGraphicsPipeline*> customHistoryRectBelow_;
     // A history stage on a sprite keeps its history in the sprite-history store, one image per (sprite key, stage,
     // scope): a rect at viewport resolution over the sprite's drawn footprint, packed the way emission fields are
-    // and found through a rect table (retropp::HistoryRectEntry). `retained` is what the last compose before the
-    // latest tick wrote — the half every sprite pass reads — and `pending` is what the current compose writes:
-    // each compose packs every history sprite of the frame into it afresh, `rowOf` naming each key's row, and a
-    // fill pass per layer writes its images. At a tick the halves swap, so a key absent from the last compose's
-    // pack has no row and its stage reads the source; a half not written since the previous tick holds no rows
-    // when it swaps in. Each half's store grows to the pack and steps back down after `kSpriteHistoryQuietFrames`
+    // and found through a rect table (retropp::HistoryRectEntry). `retained` is what the previous compose wrote —
+    // the half every sprite pass reads — and `pending` is what the current compose writes: each compose packs
+    // every history sprite of the frame into it afresh, `rowOf` naming each key's row, and a fill pass per layer
+    // writes its images. At each compose the halves swap, so a key absent from the previous compose's pack has no
+    // row and its stage reads the source; a half the previous compose did not pack holds no rows when it swaps
+    // in. Each half's store grows to the pack and steps back down after `kSpriteHistoryQuietFrames`
     // composes that fit in half of it; a capture reads `retained` and writes neither half. A sprite whose key is
     // empty or shared frame-wide retains nothing.
     struct SpriteHistoryKey {
@@ -1239,7 +1241,7 @@ private:
         SDL_GPUTexture* rects    = nullptr;  // R32G32B32A32_FLOAT, kHistoryRectTexels × `rows`
         int             width = 0, height = 0, sheets = 0, rows = 0;
         std::unordered_map<SpriteHistoryKey, int, SpriteHistoryKeyHash> rowOf;
-        bool            written = false;     // packed by a compose since the last tick
+        bool            written = false;     // packed by the current compose
     };
     struct SpriteHistoryStore {
         SpriteHistoryHalf retained;
@@ -1264,6 +1266,12 @@ private:
     // Where the last frame before a window resize drew the picture: the frames between the resize and the first
     // frame at the change's sizes draw there.
     IntRect heldDest_{};
+    // The timing the last compose that was not a capture rendered at, and the game time between the compose
+    // before it and that one, in ticks — the difference of their rendered sim times, tick − 1 + subTick. Every
+    // pass of a compose pushes historySpan_ for historySpan(); a capture pushes it as it stands and changes
+    // neither. It is 0 until a renderer has composed twice.
+    std::optional<FrameTiming> lastComposeTiming_;
+    float                      historySpan_ = 0.0f;
 };
 
 // Order-sensitive structural fingerprint of a frame's draw state: every compose-consumed field — per-layer

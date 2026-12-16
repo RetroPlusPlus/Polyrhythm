@@ -2290,8 +2290,8 @@ struct EmissionRectEntry {
 // A `// @retropp:history` stage on a sprite keeps what it retained there in a rect of the sprite-history store at
 // VIEWPORT resolution, screen-aligned over the sprite's drawn footprint, packed the way emission fields are. The
 // rect is found through a table of its own: the emission entry's fields, then the map from the stage's `uv` to the
-// viewport pixel it covered on the tick that wrote the rect. A Layer-scope stage's `uv` is the sprite's quad
-// coordinate, so its map is the sprite's forward map of that tick and the retained image moves with the sprite; a
+// viewport pixel it covered on the frame that wrote the rect. A Layer-scope stage's `uv` is the sprite's quad
+// coordinate, so its map is the sprite's forward map of that frame and the retained image moves with the sprite; a
 // lens's `uv` is the screen's, so its map is the viewport size and the image stays where it was written.
 //
 //   texel 0 : (offsetX, offsetY, innerX, innerY) — viewport position + offset = store position

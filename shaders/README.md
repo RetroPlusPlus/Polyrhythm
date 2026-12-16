@@ -135,7 +135,7 @@ correctly across backends:
 - A fragment shader's read-only **storage** textures continue the `t` register file in
   `space2` *after* the sampled textures (sampled first, then storage).
 - A fragment shader's **uniform** buffers live in `space3` (`register(b0, space3)`).
-- A custom stage's sampled textures are the source, then the emission field when the stage declares `// @retropp:emission`; its storage textures are the row-data store, then the retained image and its coverage when it declares `// @retropp:history`. A history stage's sprite and lens variants read three storage textures after their rect table: the sprite-history store, its coverage, and the table that finds each sprite's image in it.
+- A custom stage's sampled textures are the source, then the emission field when the stage declares `// @retropp:emission`; its storage textures are the row-data store, then the retained image and its coverage when it declares `// @retropp:history`. A history stage's engine cbuffer (`RetroppEngineEffect`, `b0, space3`) carries `uHistorySpan`, the game time since the previous frame in ticks, in its seventh lane, which `historySpan()` returns; on any other stage that lane is padding. A history stage's sprite and lens variants read three storage textures after their rect table: the sprite-history store, its coverage, and the table that finds each sprite's image in it.
 
 ## The tile shaders
 
@@ -188,7 +188,7 @@ stages, not here.
 | atlas-region table | `t3, space2` | read-only storage texture (fragment) | `R32G32B32A32_UINT`, one texel per `AtlasId` → `(place, cols, transpMaskLo, transpMaskHi)`; `place` carries the sheet's column in its low 16 bits and its row in the high 16 |
 | sprite-effect records | `t4, space2` | read-only storage texture (fragment) | `R32G32B32A32_FLOAT`, ten texels per record, one record per row (`retropp::SpriteFxRecord`); a sprite's slice is `fxOffset`/`fxCount` in its `GpuSprite` |
 | emission rect table | `t5, space2` | read-only storage texture (fragment) | `R32G32B32A32_FLOAT`, two texels per field (`retropp::EmissionRectEntry`) |
-| `SpriteFragUniforms` | `b0, space3` | uniform buffer (fragment) | tile px, layer alpha, palette-store width, compose scale, the evaluation grid; 32 bytes |
+| `SpriteFragUniforms` | `b0, space3` | uniform buffer (fragment) | tile px, layer alpha, palette-store width, compose scale, the evaluation grid, and in a history stage's sprite, lens and history-fill variants `uHistorySpan`, the game time since the previous frame in ticks; 32 bytes |
 
 Vertex stage: `num_storage_buffers = 1`, `num_uniform_buffers = 0`. Fragment stage: `num_samplers = 1`, `num_storage_textures = 5`, `num_uniform_buffers = 1`. A layer that authors no region `Bloom` binds a 1×1 stand-in atlas and a one-row table, so every sprite pipeline has one layout. A sprite names its own sheet and palette directly in its record — `atlasPalette` packs the atlas handle (low 16 bits, indexing the atlas-region table) and the palette flat offset (high 16 bits) — so one sprite layer mixes sheets and palettes with no per-layer set. The record mirrors `retropp::GpuSprite` / `makeGpuSprite` / `packSpriteFlags` exactly (the unit-tested reference). `flags` carries `flipX` (bit 0), `flipY` (bit 1), the rotation (bits 2–3), the analytic flag (bit 4) and the has-displacement flag (bit 5); a copy of the record drawn by `sprite_emission.frag` or `sprite_history.frag` names the effect step it draws for in bits 8–15. There is no priority bit; depth is layer `z`, then `Sprite::z` within the layer.
 

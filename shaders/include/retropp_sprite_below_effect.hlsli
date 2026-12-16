@@ -38,6 +38,12 @@ static float uViewportH    = 0.0f;
 static uint  uRowTableY    = 0u;
 static uint  uRowTableRows = 0u;
 
+#ifdef RETROPP_SPRITE_CUSTOM_HISTORY
+// The game time since the previous frame, in ticks: the uHistorySpan lane of the fragment's uniform block, which
+// a history stage's variant declares.
+float historySpan() { return uHistorySpan; }
+#endif
+
 // The center of the viewport cell `uv` falls in — the crisp evaluation point (mirrors retropp_effect.hlsli's
 // retroppSnapToCellCenter). A non-positive dimension leaves that axis unchanged.
 float2 retroppSnapToCellCenter(float2 uv) {
@@ -76,7 +82,7 @@ float4 paramRowAtUv(float2 uv) { return float4(0.0f, 0.0f, 0.0f, 0.0f); }
 
 // History consumer (a sprite-path variant of an `// @retropp:history` stage, compiled with
 // `#define RETROPP_SPRITE_CUSTOM_HISTORY`): the sprite-history store holding what the stage retained for each
-// sprite on the previous tick, the coverage of the pixels it wrote, and the rect table that finds a sprite's
+// sprite on the previous frame, the coverage of the pixels it wrote, and the rect table that finds a sprite's
 // image there — the three storage textures after the lens fragment's rect table, t7..t9.
 // sampleHistory() reads them.
 #ifdef RETROPP_SPRITE_CUSTOM_HISTORY

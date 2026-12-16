@@ -76,8 +76,8 @@ constexpr SDL_GPUTextureFormat kOutputCaptureFormat = SDL_GPU_TEXTUREFORMAT_R8G8
 // single clamp back into displayable range.
 constexpr SDL_GPUTextureFormat kViewportColorFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
 
-// A history slot's coverage mask (Renderer::HistorySlot): 1 where the stage wrote on the compose before the
-// tick, 0 elsewhere. One byte a pixel; the retained image beside it is kViewportColorFormat.
+// A history slot's coverage mask (Renderer::HistorySlot): 1 where the stage wrote on the previous compose, 0
+// elsewhere. One byte a pixel; the retained image beside it is kViewportColorFormat.
 constexpr SDL_GPUTextureFormat kHistoryCoverageFormat = SDL_GPU_TEXTUREFORMAT_R8_UNORM;
 
 // The color targets of a `// @retropp:history` stage's pipeline: `destination` (the stage's own output under
@@ -421,7 +421,9 @@ struct SpriteFragUniforms {
     float paletteStoreW; // palette-store row width (colors); flat offset → (f%W, f/W)
     float composeScale;  // compose grid ÷ viewport (1 = faithful) — the analytic branch's output→viewport map
     float evalSnap;      // register 1: 1 = Viewport grid (the field read snaps to the cell center), 0 = Output
-    float pad[3];        // the register's remaining lanes — a cbuffer register is 16 bytes whatever it holds
+    float historySpan;   // the game time since the previous compose, in ticks — historySpan() in a history stage's
+                         // sprite, sprite-below and history-fill variants; the stock fragments leave the lane unread
+    float pad[2];        // the register's remaining lanes — a cbuffer register is 16 bytes whatever it holds
 };
 static_assert(sizeof(SpriteFragUniforms) == 32, "SpriteFragUniforms must match the HLSL cbuffer");
 
@@ -502,8 +504,10 @@ static_assert(sizeof(EmissionExtractFragUniforms) == 32,
 // scale between them is the only thing the pass needs beyond its per-rect record. Threshold and extract kind
 // ride the record; intensity and tint are absent because the extract is neutral — one field serves lenses of
 // differing strength and color, each applying its own as it samples.
+// The second lane carries the game time since the previous compose, in ticks, which historySpan() reads in a history
+// stage's rect variant; the stock extract leaves it unread.
 struct EmissionExtractRectFragUniforms {
-    float composeScale, pad0, pad1, pad2;
+    float composeScale, historySpan, pad1, pad2;
 };
 static_assert(sizeof(EmissionExtractRectFragUniforms) == 16,
               "EmissionExtractRectFragUniforms must match the emission_extract_rect.frag cbuffer");
@@ -592,8 +596,9 @@ struct EngineEffectFragUniforms {
     std::uint32_t snap;           // 1 = Viewport grid (crisp), 0 = Output grid (smooth)
     float viewportW;              // logical viewport dimensions for the snap math
     float viewportH;
-    float enginePad0;             // → 32 bytes (two cbuffer registers)
-    float enginePad1;
+    float historySpan;            // the game time since the previous compose, in ticks: historySpan() in a stage
+                                  // that declares `// @retropp:history`; a stage that does not leaves it unread
+    float enginePad1;             // → 32 bytes (two cbuffer registers)
 };
 static_assert(sizeof(EngineEffectFragUniforms) == 32,
               "EngineEffectFragUniforms must match retropp_effect.hlsli's RetroppEngineEffect cbuffer");
@@ -4135,9 +4140,20 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // sprites to one slot).
     validateSpriteKeys(frame.layers, collisionPolicy_);
 
-    // A frame in which the run loop committed a tick advances every custom-stage history before any site runs:
-    // what the last compose wrote becomes what this one reads. A capture passes FrameTiming{} and never advances.
-    if (timing.tickAdvanced && !capture) advanceHistories();
+    // Every compose that is not a capture advances every custom-stage history before any site runs: what the
+    // previous compose wrote becomes what this one reads, so a history stage reads the previous frame on every
+    // frame. historySpan() reads the game time between the two, in ticks, from the rendered sim time
+    // tick − 1 + subTick of each; it is 0 on a renderer's first compose. A capture advances nothing and leaves the
+    // span and the timing it is measured from as they are, so it reads the last frame's.
+    if (!capture) {
+        historySpan_ = lastComposeTiming_
+                           ? static_cast<float>(static_cast<double>(timing.tick) -
+                                                static_cast<double>(lastComposeTiming_->tick) +
+                                                (timing.subTick - lastComposeTiming_->subTick))
+                           : 0.0f;
+        lastComposeTiming_ = timing;
+        advanceHistories();
+    }
 
     // The site a custom stage runs at, for its history (HistorySlot): the frame, or the layer keyed `layer`.
     // `keeps` is false for a layer whose key is degenerate — empty, or shared by two layers of this frame (only
@@ -5439,7 +5455,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     }
     // ── Sprite history: seat each step's retained row, pack the pending store, and build the fill instances ──
     // Each step reads the row its key holds in the RETAINED half (seatSpriteHistoryRow), so every sprite pass reads
-    // what the last compose before the tick wrote. A compose that is not a capture then packs every ask's key into
+    // what the previous compose wrote. A compose that is not a capture then packs every ask's key into
     // the PENDING half afresh, the way a layer's emission fields are packed — onto as many sheets as it takes — and
     // writes its rect table; each layer's fill pass draws its asks' instances into their rects. A capture packs and
     // fills nothing.
@@ -5950,6 +5966,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             fu.paletteStoreW = static_cast<float>(kPaletteStoreWidth);
             fu.composeScale  = static_cast<float>(composeScale_);  // the analytic branch's output→viewport map
             fu.evalSnap      = snapF;                              // the field read's grid
+            fu.historySpan   = historySpan_;
 
             // Instanced per-sprite quads: the vertex stage reads the sprite records (already in clip
             // space) from a storage buffer (t0 space0) — no vertex uniform; the fragment stage samples the
@@ -5987,6 +6004,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         fu.paletteStoreW = static_cast<float>(kPaletteStoreWidth);
         fu.composeScale  = static_cast<float>(composeScale_);
         fu.evalSnap      = snapF;  // the field read's grid
+        fu.historySpan   = historySpan_;
         SDL_GPUTexture* field = spriteArtFieldFor(idx);
         SDL_GPUTexture* rects = spriteArtRectsFor(idx);
         if (!field || !rects) return;  // the fragment declares both; nothing valid to bind ⇒ no draw
@@ -6256,7 +6274,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             effect.edge == DisplacementEdge::Stretch ? 1u : 0u, loc.storeY, loc.rows,
             snap ? 1u : 0u,
             static_cast<float>(viewport_.width), static_cast<float>(viewport_.height),
-            0.0f, 0.0f};
+            historySpan_, 0.0f};
         SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
         const EffectPacker packer = id < customPackers_.size() ? customPackers_[id] : nullptr;
         if (packer) {
@@ -6401,7 +6419,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 effect.edge == DisplacementEdge::Stretch ? 1u : 0u, loc.storeY, loc.rows,
                 snap ? 1u : 0u,
                 static_cast<float>(viewport_.width), static_cast<float>(viewport_.height),
-                0.0f, 0.0f};
+                historySpan_, 0.0f};
             SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
             // Slot 1 — the shader's OWN cbuffer, filled by its generated packer from the effect's inline
             // param fields (custom_effect_packers.h). A parameterless shader (null packer) pushes nothing.
@@ -6855,7 +6873,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // samples 0 in and out of bounds.
         const EngineEffectFragUniforms eng{
             0u, 0u, 0u, snap ? 1u : 0u,
-            static_cast<float>(viewport_.width), static_cast<float>(viewport_.height), 0.0f, 0.0f};
+            static_cast<float>(viewport_.width), static_cast<float>(viewport_.height), historySpan_, 0.0f};
         SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
         if (!run.params.empty())
             SDL_PushGPUFragmentUniformData(cmd, 1, run.params.data(),
@@ -6933,7 +6951,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // resamples), no row table, the evaluation grid + viewport dims the entry point's gate + snap use.
         const EngineEffectFragUniforms eng{
             run.edge, 0u, 0u, snap ? 1u : 0u,
-            static_cast<float>(viewport_.width), static_cast<float>(viewport_.height), 0.0f, 0.0f};
+            static_cast<float>(viewport_.width), static_cast<float>(viewport_.height), historySpan_, 0.0f};
         SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
         // b1 = the run header: region count + the ColorFill record stride (0 on a custom run, whose
         // generated variant bakes its stride as a compile-time constant).
@@ -7199,7 +7217,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             t.store_op    = SDL_GPU_STOREOP_STORE;
             SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
 
-            const EmissionExtractRectFragUniforms eu{static_cast<float>(composeScale_), 0.0f, 0.0f, 0.0f};
+            const EmissionExtractRectFragUniforms eu{static_cast<float>(composeScale_), historySpan_, 0.0f, 0.0f};
             const SDL_GPUTextureSamplerBinding    scene{target_, sampler_};
             if (hasStockBelow) {
                 // The scene's emission over each Bloom / Glow / body-less Custom field's rect, all in one draw.
@@ -7237,6 +7255,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 // here — that is the whole reason a field is a viewport-space image: its size, and so its
                 // memory, does not follow the window.
                 fu.composeScale  = 1.0f;
+                fu.historySpan   = historySpan_;
                 SDL_GPUTexture* fragStorage[4] = {atlasStore_, paletteStore_, atlasRegionStore_, spriteFxStore_};
                 SDL_BindGPUGraphicsPipeline(pass, spriteEmission_);
                 SDL_BindGPUVertexStorageBuffers(pass, 0, &layerFields.buffer, 1);
@@ -7389,6 +7408,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         fu.alpha         = 1.0f;  // neutral: what a stage retains is its value, before any layer or sprite alpha
         fu.paletteStoreW = static_cast<float>(kPaletteStoreWidth);
         fu.evalSnap      = snapF;
+        fu.historySpan   = historySpan_;
         std::vector<int> sheets;
         for (const HistoryFillRun& r : runs)
             if (std::find(sheets.begin(), sheets.end(), r.sheet) == sheets.end()) sheets.push_back(r.sheet);
@@ -7449,6 +7469,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         fu.paletteStoreW = static_cast<float>(kPaletteStoreWidth);
         fu.composeScale  = static_cast<float>(composeScale_);
         fu.evalSnap      = snap ? 1.0f : 0.0f;
+        fu.historySpan   = historySpan_;
         // The scene (nearest, CLAMP) and the emission atlas (linear, CLAMP — a field is stored per viewport
         // pixel and filtered back onto the compose grid by the read).
         const SDL_GPUTextureSamplerBinding sceneBinds[2] = {{target_, sampler_}, {fieldBind, bilinear_}};
@@ -7927,8 +7948,8 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     // eased between its previous and current tick state by the sub-tick factor. Off (or no loop publishing
     // → the default (0, false)) composites the submission verbatim. Reconcile BEFORE the skip decision — a
     // tick that introduces motion must flip allSettled() to false so this frame is not wrongly skipped. The
-    // timing is read on every frame: its tick signal advances the custom-stage histories (composeViewport)
-    // whether or not interpolation is on, and with interpolation off nothing reads its factor.
+    // timing is read on every frame: composeViewport measures historySpan() from its tick and sub-tick whether or
+    // not interpolation is on, and with interpolation off nothing reads its factor.
     const auto        interpStart = Clock::now();
     const FrameTiming timing      = frameTiming();
     bool              settled     = true;  // interpolation off ⇒ nothing eases ⇒ always settled
@@ -7956,17 +7977,18 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     // conditions must hold: the frame is settled (alpha is output-irrelevant); a retained output exists that
     // was itself composed settled (never re-blit a mid-ease frame as settled); no out-of-frame store upload
     // since (generation match); the structural fingerprint matches; and no tile layer declares itself dirty
-    // (the huge-map path whose cells the fingerprint does not read); and this is not a tick frame of a frame
-    // carrying a `// @retropp:history` stage, whose tick advances what the stage reads. Only settled frames pay
-    // the fingerprint cost — a moving frame short-circuits on `settled` before hashing.
+    // (the huge-map path whose cells the fingerprint does not read); and the frame carries no
+    // `// @retropp:history` stage — what such a stage reads is the frame before it, so its output can change on
+    // every frame, and only the shader knows when its decay has run out. Only settled frames pay the fingerprint
+    // cost — a moving frame short-circuits on `settled`, and a frame carrying a history stage on that walk, before
+    // hashing.
     bool          skip = false;
     std::uint64_t fp   = 0;
-    if (settled) {
+    if (settled && !frameCarriesHistoryStage(frame)) {
         fp   = hashFrameStructure(frame);
         skip = lastComposed_ != nullptr && lastComposeSettled_ &&
                storeGeneration_ == lastComposeGeneration_ &&
-               fp == lastFingerprint_ && !frameDeclaredDirty(frame) &&
-               !(timing.tickAdvanced && frameCarriesHistoryStage(frame));
+               fp == lastFingerprint_ && !frameDeclaredDirty(frame);
     }
 
     // Compose the finished viewport image (copy pass → layer composite → post-process chain), then blit it

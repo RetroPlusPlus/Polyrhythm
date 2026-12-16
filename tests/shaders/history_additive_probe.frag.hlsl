@@ -3,7 +3,7 @@
 // additive blend adds the delta onto the image beneath; on a lone region's pass the source is the image beneath
 // and the pass replaces it with the same sum. The stage retains its delta on both paths, so where it retained no
 // pixel sampleHistory() answers zero and the delta is the quarter alone, and inside the box it wrote on the
-// previous tick the delta grows by half of that tick's delta. custom_history_test reads the sum at each tick.
+// previous frame the delta grows by half of that frame's delta. custom_history_test reads the sum at each frame.
 //
 // @retropp:additive
 // @retropp:history
