@@ -711,8 +711,10 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/ci-output"
           ctest --test-dir /tmp/retropp-engine-ci-build-android -E 'HoldsHardwareCadenceLive|NetTlsTrustRoots' --output-on-failure \
             2>&1 | tee "$GITHUB_WORKSPACE/ci-output/android-test-results.txt"
-          # gtest's own count of the cases run on the device, which ctest reports as one row.
-          tail -n 12 /tmp/retropp-engine-ci-build-android/android/logs/retroppengine-tests.Sweep.log \
+          # gtest's own summary of the cases run on the device, which ctest reports as one row: the counts run,
+          # passed and skipped, and each skipped case by name.
+          awk '/^\[==========\] .* ran\./ { found = 1 } found' \
+            /tmp/retropp-engine-ci-build-android/android/logs/retroppengine-tests.Sweep.log \
             >> "$GITHUB_WORKSPACE/ci-output/android-test-results.txt"
 
       # The goldens the Test step captured on the emulator, pulled before a later step's run unpacks the
