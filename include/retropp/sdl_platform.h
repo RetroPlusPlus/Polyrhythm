@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,6 +22,44 @@ namespace detail {
 class SourceCapture;
 class TypingKeys;
 struct SdlPlatformTestAccess;  // src/sdl_platform_testing.h — a platform with its window and input, no GPU device
+
+// The display's refresh signal for one window. On macOS it is a CADisplayLink made from the window's
+// NSWindow (macOS 14 and later), so it follows the window to whichever display it is on; it runs on a
+// dedicated thread's run loop, and each callback latches the display's target time for the frame being
+// prepared and wakes a waiting wait(). Elsewhere start() returns false and wait() returns nothing.
+// The realization is src/sdl_platform_display_link.mm on Apple platforms and src/sdl_platform.cpp on the
+// others.
+class DisplayLink {
+public:
+    DisplayLink();
+    ~DisplayLink();  // stops the link
+    DisplayLink(const DisplayLink&)            = delete;
+    DisplayLink& operator=(const DisplayLink&) = delete;
+
+    // Starts the link for the window: true when one runs, false on a macOS before 14, with no window
+    // pointer, or when the window gives no link.
+    bool start(SDL_Window* window);
+
+    // Invalidates the link and joins its thread. Called before the window is destroyed; a link that is
+    // not running is left as it is.
+    void stop();
+
+    // Blocks until the display reports a refresh not yet returned, or `timeout` passes. Returns that
+    // refresh's target time — when the frame being prepared reaches the screen, in nanoseconds of
+    // CACurrentMediaTime()'s clock — or nothing on a timeout or with no link running. Refreshes that went
+    // by between two calls are not queued: the latest one is returned.
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> wait(std::chrono::nanoseconds timeout);
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+// How many drawables the window's Metal layer keeps (CAMetalLayer.maximumDrawableCount: 2 or 3). SdlPlatform sets
+// 2, so at most one finished frame waits for the screen. The setter returns false for any other count and, like the
+// getter's 0, when the window has no Metal view (an input-only platform; a backend other than Metal).
+bool setMetalDrawableCount(SDL_Window* window, int count) noexcept;
+int  metalDrawableCount(SDL_Window* window) noexcept;
 }
 
 // The production AudioSink: an SDL audio stream on the default playback device. start() opens the
@@ -127,10 +166,19 @@ public:
 
     // Frame pacing: monotonic time (SDL_GetTicksNS), the live display refresh period
     // (SDL_GetCurrentDisplayMode, 60 Hz fallback), and a precise sleep (SDL_DelayPrecise, guarded
-    // > 0). See the Platform seam for the contract; the host's deadline arithmetic lives in pacing.h.
+    // > 0). See the Platform seam for the contract; the timer realization's deadline arithmetic lives in
+    // pacing.h.
     [[nodiscard]] std::chrono::nanoseconds nowMonotonic() const override;
     [[nodiscard]] std::chrono::nanoseconds displayRefreshPeriod() const override;
     void sleepPrecise(std::chrono::nanoseconds duration) override;
+
+    // The refresh the host waits for. On Metal it first has the renderer take the drawable the next frame draws
+    // into (frame_acquire.h), waiting until the display has one free. While the window's display link runs (macOS 14 and later), it waits
+    // for the display's next refresh, up to two refresh periods: displayAt is the time the display reports
+    // for the frame being prepared, frameTime the time since the previous refresh — refreshes that went by
+    // while the host was busy are spanned — and fromDisplay is true. On a timeout (a paused link, as for a
+    // minimized window) and on a platform with no link, it is Platform::waitForRefresh()'s timer frame.
+    [[nodiscard]] Refresh waitForRefresh() override;
 
     // The machine's logical cores (SDL_GetNumLogicalCPUCores), 0 when SDL cannot tell. Threads start
     // through the base Platform::startThread. See the Platform seam for the contract.
@@ -210,6 +258,9 @@ private:
     void closeGamepad(SDL_JoystickID id);
     void buildSample();
 
+    // Start the window's display link and read offset_; with no link the platform paces by timer.
+    void startDisplayLink();
+
     // Hand one event to the capture: a key or mouse button down, or a pad's button down or axis motion
     // with that pad's current readings. Runs only while a slot waits for a press.
     void forwardToCapture(const SDL_Event& event);
@@ -272,6 +323,10 @@ private:
     SDL_Scancode                  lastKeyDown_ = SDL_SCANCODE_UNKNOWN;  // this pump's latest key down
     std::vector<SDL_Scancode>     pumpTypedKeys_;   // keys whose press produced text this pump
     std::unique_ptr<detail::TypingKeys> typingKeys_;  // the typing keys kept out of the action map while text input is on
+
+    // ── Display pacing ──
+    detail::DisplayLink      displayLink_;  // the window's refresh signal (runs on macOS 14 and later)
+    std::chrono::nanoseconds offset_{};     // CACurrentMediaTime() minus nowMonotonic(), sampled when the link starts
 };
 
 }  // namespace retropp

@@ -738,6 +738,7 @@ const auto skipped  = now.composeSkips  - before.composeSkips;   // idle screen 
 | `rasterUploads` / `rasterSkips`   | per-layer raster uploads issued / skipped (the raster's generation had not moved) |
 | `composePasses` / `composeSkips`  | full-frame composes run / skipped (frame bit-identical, retained output re-blitted) |
 | `presentPasses` / `presentSkips`  | `renderFrame` calls that blitted a swapchain texture / had none to blit |
+| `acquiredAhead` | `presentPasses` whose swapchain texture was taken at the top of the host's iteration (Metal) |
 | `atlasStoreWidth` / `atlasStoreHeight` | the atlas store's texture, in texels — a size, not a counter; it holds steady while a game releases a scene's sheets as it uploads the next (see [Releasing a palette or a sheet](tiles-and-color.md#releasing-a-palette-or-a-sheet-releasepalette--releaseatlas)) |
 | `lastFrame`                       | the most recent frame's phase split (below) |
 
@@ -753,10 +754,10 @@ split by phase, plus two flags describing what that frame did.
 
 | Field | Meaning |
 |---|---|
-| `acquireMs` | acquiring the command buffer |
+| `acquireMs` | acquiring the command buffer; ~0 when `acquireFrame()` took it at the top of the iteration |
 | `interpMs` | interpolation — reconciling the submission and easing it |
 | `composeMs` | composing the viewport image; `0` when the frame skipped it |
-| `presentMs` | swapchain acquire, blit and submit |
+| `presentMs` | swapchain acquire (none when the texture was taken at the top of the iteration), blit and submit |
 | `presented` | this frame reached the screen |
 | `composeSkipped` | the retained output was re-blitted instead of recomposed |
 

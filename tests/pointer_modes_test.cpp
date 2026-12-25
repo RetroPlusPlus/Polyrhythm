@@ -3,8 +3,9 @@
 //
 // MockPlatform records every call to the two bool forms, in order. The host-driven cases run the windowed
 // host over it: each consumes the run loop's lazy baseline first, so the host's first iteration already
-// ticks, and the per-pump hook advances the clock one tick period, so each iteration runs one tick. The
-// seam cases call the declarations and flushDeclarations() on the platform directly.
+// ticks, and scripts the game time every host frame covers (MockPlatform::scriptFrameTimes): one tick
+// period, so each iteration runs one tick. The seam cases call the declarations and flushDeclarations() on
+// the platform directly.
 
 #include <gtest/gtest.h>
 
@@ -33,7 +34,7 @@ TEST(PointerModes, ADeclarationEveryTickCapturesOnceThenDiffsAway) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{3};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod, kTickPeriod});
     loop.simTick([&](const InputState&) { platform.relativePointer(); });
 
     WindowedHost{loop, platform}.run();
@@ -47,7 +48,7 @@ TEST(PointerModes, ATickWithoutTheCallReleasesThePointer) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{2};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod});
     int tick = 0;
     loop.simTick([&](const InputState&) {
         if (++tick == 1) platform.relativePointer();
@@ -64,7 +65,7 @@ TEST(PointerModes, ADeclarationEveryTickHidesTheCursorOnceThenDiffsAway) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{3};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod, kTickPeriod});
     loop.simTick([&](const InputState&) { platform.cursorHidden(); });
 
     WindowedHost{loop, platform}.run();
@@ -78,7 +79,7 @@ TEST(PointerModes, ATickWithoutTheCallShowsTheCursor) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{2};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod});
     int tick = 0;
     loop.simTick([&](const InputState&) {
         if (++tick == 1) platform.cursorHidden();
@@ -95,10 +96,8 @@ TEST(PointerModes, AZeroTickHostFrameHoldsBothDeclarations) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{3};
-    int pump = 0;
-    platform.setOnPump([&] {
-        if (++pump != 2) clock.advanceBy(kTickPeriod);  // the second frame runs no tick
-    });
+    platform.scriptFrameTimes(
+        {kTickPeriod, std::chrono::nanoseconds::zero(), kTickPeriod});  // the second frame runs no tick
     loop.simTick([&](const InputState&) {
         platform.relativePointer();
         platform.cursorHidden();
@@ -115,10 +114,10 @@ TEST(PointerModes, ATickDeclaringNeitherLeavesTheBoolFormsAlone) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{3};
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod, kTickPeriod});
     Platform&    seam = platform;
     seam.pointerCaptured(true);
     seam.cursorVisible(false);
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
     loop.simTick([&](const InputState&) {});
 
     WindowedHost{loop, platform}.run();
@@ -152,7 +151,7 @@ TEST(PointerModes, OneFlushFlushesVibrationTextAndBothModes) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{1};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod});
     loop.simTick([&](const InputState&) {
         platform.gamepad().vibration({.low = 200});
         platform.textInput();
@@ -176,9 +175,9 @@ TEST(PointerModes, ADeclarationEndingTurnsOffAModeTheBoolFormSetOn) {
         RunLoop     loop{clock};
         loop.advance();
         MockPlatform platform{2};
+        platform.scriptFrameTimes({kTickPeriod, kTickPeriod});
         Platform&    seam = platform;
         seam.pointerCaptured(true);
-        platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
         int tick = 0;
         loop.simTick([&](const InputState&) {
             if (++tick == 1) platform.relativePointer();
@@ -194,9 +193,9 @@ TEST(PointerModes, ADeclarationEndingTurnsOffAModeTheBoolFormSetOn) {
         RunLoop     loop{clock};
         loop.advance();
         MockPlatform platform{2};
+        platform.scriptFrameTimes({kTickPeriod, kTickPeriod});
         Platform&    seam = platform;
         seam.cursorVisible(false);
-        platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
         int tick = 0;
         loop.simTick([&](const InputState&) {
             if (++tick == 1) platform.cursorHidden();

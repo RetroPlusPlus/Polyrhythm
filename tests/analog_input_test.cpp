@@ -172,6 +172,7 @@ TEST(AnalogWindowedHost, ScriptedPointerAndActionReachTheTick) {
     ManualClock clock;
     RunLoop loop{clock};
     MockPlatform platform{4};
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod, kTickPeriod, kTickPeriod});
 
     int firePresses = 0;
     Vec2i lastCursor{};
@@ -182,10 +183,11 @@ TEST(AnalogWindowedHost, ScriptedPointerAndActionReachTheTick) {
         if (in.cursorOnScreen()) sawOnScreen = true;
     });
 
+    // Every host frame covers one tick period: the first is the loop's baseline, and each one after it runs
+    // one tick.
     int pump = 0;
     platform.setOnPump([&] {
         ++pump;
-        clock.advanceBy(kTickPeriod);  // one tick per host iteration
         AnalogInput a;
         a.cursor = Vec2i{pump * 10, pump * 5};
         a.cursorOnScreen = true;

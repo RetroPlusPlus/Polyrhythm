@@ -121,6 +121,48 @@ TEST(RunLoop, SpiralOfDeathClampCapsTicksForOverlongFrame) {
     EXPECT_EQ(h.ticks, cap);
 }
 
+// advance(frameTime): the first call on a fresh loop is the baseline, exactly as advance()'s is — it
+// renders once at alpha 0 with no tick, and the given time is unused.
+TEST(RunLoop, AdvanceByAFrameTimeFirstCallIsTheBaseline) {
+    LoopHarness h;
+    h.loop.advance(kTickPeriod);
+    EXPECT_EQ(h.loop.tickCount(), 0u);
+    EXPECT_EQ(h.renders, 1);
+    EXPECT_FLOAT_EQ(frameTiming().alpha, 0.0f);
+    EXPECT_FALSE(frameTiming().tickAdvanced);
+}
+
+// One period of given game time runs one tick with no remainder. The clock stays at zero throughout,
+// so the tick comes from the given time alone.
+TEST(RunLoop, AdvanceByOnePeriodRunsOneTick) {
+    LoopHarness h;
+    h.loop.advance(kTickPeriod);  // the baseline
+    h.loop.advance(kTickPeriod);
+    EXPECT_EQ(h.loop.tickCount(), 1u);
+    EXPECT_FLOAT_EQ(frameTiming().subTick, 0.0f);
+    EXPECT_EQ(frameTiming().commitSpan, 1u);
+}
+
+// Two and a half periods run two ticks and carry the half: the sub-tick fraction is 0.5, the commit
+// spans two steps, and the factor maps the half across that span — (2 - 1 + 0.5) / 2.
+TEST(RunLoop, AdvanceByTwoAndAHalfPeriodsRunsTwoTicksAndKeepsTheRest) {
+    LoopHarness h;
+    h.loop.advance(kTickPeriod);  // the baseline
+    h.loop.advance(kTickPeriod * 5 / 2);
+    EXPECT_EQ(h.loop.tickCount(), 2u);
+    EXPECT_NEAR(frameTiming().subTick, 0.5f, 1e-6f);
+    EXPECT_EQ(frameTiming().commitSpan, 2u);
+    EXPECT_NEAR(frameTiming().alpha, 0.75f, 1e-6f);
+}
+
+// A given frame time over kMaxFrameTime is clamped exactly as an elapsed one is.
+TEST(RunLoop, AdvanceByAFrameTimeIsClampedAtKMaxFrameTime) {
+    LoopHarness h;
+    h.loop.advance(kTickPeriod);  // the baseline
+    h.loop.advance(std::chrono::seconds{1});
+    EXPECT_EQ(h.loop.tickCount(), static_cast<std::uint64_t>(kMaxFrameTime / kTickPeriod));
+}
+
 TEST(RunLoop, BackwardsClockRunsZeroTicksAndDoesNotUnderflow) {
     LoopHarness h;
     h.clock.set(std::chrono::seconds{5});

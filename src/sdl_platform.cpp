@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL_main.h>  // SDL_SetMainReady — the engine owns the entry-point handshake (SDL_MAIN_HANDLED)
 
+#include "retropp/frame_acquire.h"
 #include "retropp/output_rect.h"
 #include "sdl_platform_testing.h"
 #include "source_capture.h"
@@ -20,6 +21,7 @@
 #include <utility>
 
 #if defined(__APPLE__)
+#include <QuartzCore/CABase.h>  // CACurrentMediaTime — the clock the display link reports in
 #include <objc/message.h>
 #include <objc/runtime.h>
 #endif
@@ -173,9 +175,11 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
         fail("SDL_CreateWindow failed");
     }
 
-    // The window and the input are all an input-only platform has: no GPU device, nothing drawn.
+    // The window and the input are all an input-only platform has: no GPU device, nothing drawn. Its
+    // window is paced by the display all the same.
     if (devices == Devices::InputOnly) {
         SDL_SetWindowHitTest(window_, &SdlPlatform::hitTest, this);
+        startDisplayLink();
         return;
     }
 
@@ -199,12 +203,12 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     }
 
     holdContentsAtTopLeftWhileResizing(window_);
+    detail::setMetalDrawableCount(window_, 2);
+    startDisplayLink();
 
-    // Pace presentation to the display refresh. VSYNC is SDL_GPU's default and is
-    // guaranteed supported, but it is set explicitly because the host loop has no
-    // sleep of its own — SDL's present block IS the frame pacer. Without vsync, the
-    // pump → advance → present loop would busy-spin a core. A configurable present
-    // mode (uncapped / mailbox) is a later concern; the faithful default is vsync.
+    // Present at the display's refresh. VSYNC is SDL_GPU's default and guaranteed supported; it is set explicitly
+    // because the host's pacing rests on it: each present is shown at a refresh, and on Metal the drawable the next
+    // frame takes at the top of the iteration comes free when the display has shown one.
     SDL_SetGPUSwapchainParameters(gpu_, window_, SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
                                   SDL_GPU_PRESENTMODE_VSYNC);
 
@@ -240,6 +244,7 @@ SdlPlatform::~SdlPlatform() {
     for (const OpenPad& pad : pads_) {
         SDL_CloseGamepad(pad.handle);
     }
+    displayLink_.stop();  // the link holds the window, so it stops before the window goes
     if (gpu_ && window_) SDL_ReleaseWindowFromGPUDevice(gpu_, window_);
     if (gpu_) SDL_DestroyGPUDevice(gpu_);
     if (window_) SDL_DestroyWindow(window_);
@@ -833,7 +838,7 @@ SDL_HitTestResult SDLCALL SdlPlatform::hitTest(SDL_Window* /*window*/, const SDL
 
 std::chrono::nanoseconds SdlPlatform::nowMonotonic() const {
     // SDL_GetTicksNS: monotonic nanoseconds since SDL init — the same clock domain SDL_DelayPrecise
-    // sleeps in, so the host's deadline arithmetic and its sleep agree.
+    // sleeps in, so the timer realization's deadline arithmetic and its sleep agree.
     return std::chrono::nanoseconds{static_cast<std::int64_t>(SDL_GetTicksNS())};
 }
 
@@ -858,6 +863,51 @@ void SdlPlatform::sleepPrecise(std::chrono::nanoseconds duration) {
         SDL_DelayPrecise(static_cast<Uint64>(duration.count()));
     }
 }
+
+void SdlPlatform::startDisplayLink() {
+#if defined(__APPLE__)
+    if (displayLink_.start(window_)) {
+        // CACurrentMediaTime() and SDL_GetTicksNS() both count mach_absolute_time, so the distance
+        // between them is one constant, read once here.
+        const auto media = std::chrono::nanoseconds{std::llround(CACurrentMediaTime() * 1e9)};
+        offset_          = media - nowMonotonic();
+    }
+#endif
+}
+
+Refresh SdlPlatform::waitForRefresh() {
+    // The renderer takes the drawable the frame draws into before anything else, so its wait for a free one falls
+    // ahead of the event pump and input. When that wait ran across a refresh, the link has the refresh already and
+    // the wait below returns at once; otherwise it waits for the next one.
+    acquireFrame();
+
+    // Two refresh periods: long enough that a running link always answers first, short enough that a
+    // paused one (a minimized window) leaves the loop paced and its quit path alive.
+    const std::optional<std::chrono::nanoseconds> target = displayLink_.wait(displayRefreshPeriod() * 2);
+    if (!target) return Platform::waitForRefresh();
+
+    const std::chrono::nanoseconds displayAt = *target - offset_;
+    std::chrono::nanoseconds       frameTime{};
+    if (lastRefreshAt_ != std::chrono::nanoseconds::min() && displayAt > lastRefreshAt_) {
+        frameTime = displayAt - lastRefreshAt_;
+    }
+    lastRefreshAt_ = displayAt;
+    return Refresh{.displayAt = displayAt, .frameTime = frameTime, .fromDisplay = true};
+}
+
+#if !defined(__APPLE__)
+// No display link and no Metal layer here: the platform paces by timer (Platform::waitForRefresh()).
+namespace detail {
+struct DisplayLink::State {};
+DisplayLink::DisplayLink()  = default;
+DisplayLink::~DisplayLink() = default;
+bool DisplayLink::start(SDL_Window*) { return false; }
+void DisplayLink::stop() {}
+std::optional<std::chrono::nanoseconds> DisplayLink::wait(std::chrono::nanoseconds) { return std::nullopt; }
+bool setMetalDrawableCount(SDL_Window*, int) noexcept { return false; }
+int  metalDrawableCount(SDL_Window*) noexcept { return 0; }
+}  // namespace detail
+#endif
 
 // ── Threads ─────────────────────────────────────────────────────────────────────────
 

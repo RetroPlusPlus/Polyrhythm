@@ -489,6 +489,8 @@ public:
         std::uint64_t composeSkips   = 0;  // ...skipped (frame bit-identical → retained output re-blitted)
         std::uint64_t presentPasses  = 0;  // renderFrame calls that blitted a swapchain texture
         std::uint64_t presentSkips   = 0;  // ...that had none to blit (no window, or not ready this frame)
+        std::uint64_t acquiredAhead  = 0;  // presentPasses whose swapchain texture was taken at the top of the
+                                           // host's iteration (frame_acquire.h)
 
         // What the last renderFrame spent, in milliseconds of CPU time, split by phase. Read alongside the
         // counters: a phase that grows while its counter holds steady is doing more work per unit, not more
@@ -500,10 +502,12 @@ public:
         // frames instead, and read the callback rate beside it: callbacks far above presents is a GPU that
         // has fallen behind, both falling together is a CPU or callback stall.
         struct PhaseTimings {
-            double acquireMs      = 0.0;    // acquiring the command buffer
+            double acquireMs      = 0.0;    // acquiring the command buffer; ~0 when acquireFrame() took it at the
+                                            // top of the iteration
             double interpMs       = 0.0;    // interpolation reconcile + interpolate
             double composeMs      = 0.0;    // composing the viewport image; 0 when the frame skipped it
-            double presentMs      = 0.0;    // swapchain acquire, blit and submit
+            double presentMs      = 0.0;    // swapchain acquire (none when the texture was taken at the top of
+                                            // the iteration), blit and submit
             bool   presented      = false;  // this frame reached the screen
             bool   composeSkipped = false;  // the retained output was re-blitted instead of recomposed
         };
@@ -896,11 +900,23 @@ private:
     static constexpr int     kMaxComposeScale = 16;
     // macOS/Metal ONLY: SDL's Metal GPU backend implements the BLOCKING swapchain wait as a CPU
     // busy-wait spin (SDL_gpu_metal.m METAL_WaitForFences: `while(!complete) // Spin!`), so the
-    // blocking acquire burns a core while VSYNC holds the fence to vblank. On Metal we use the
-    // NON-blocking acquire (a single fence check, skip-if-not-ready) and let the host-loop frame
-    // deadline pace cadence instead. Vulkan/D3D12 OS-block correctly, so they keep the blocking
-    // acquire. Set once at ctor.
+    // blocking acquire burns a core while VSYNC holds the fence to vblank. On Metal the renderer uses the
+    // NON-blocking acquire (a single fence check, skip-if-not-ready), and takes the swapchain texture at the
+    // top of the host's iteration (acquireFrame, frame_acquire.h) — before input and the tick — so the wait
+    // for a free drawable falls before input is sampled. Vulkan/D3D12 OS-block correctly, so they keep the
+    // blocking acquire at the blit. Set once at ctor.
     bool                     acquireNonBlocking_ = false;
+    // The command buffer, swapchain texture and its size acquireFrame() took at the top of the iteration, for
+    // the next renderFrame() to draw into; empty when nothing is held.
+    SDL_GPUCommandBuffer*    heldCmd_       = nullptr;
+    SDL_GPUTexture*          heldSwapchain_ = nullptr;
+    PixelSize                heldSize_{};
+    // Takes the command buffer and the swapchain texture the next renderFrame() draws into; does nothing while
+    // a buffer is held. A null texture (the frames-in-flight fence not yet signaled) leaves the buffer held
+    // alone, and the blit acquires on it as a frame with nothing held does.
+    void                     acquireFrame();
+    // The function the constructor publishes on the frame-acquire channel: acquireFrame() on `renderer`.
+    static void              acquireFrameOn(void* renderer);
     SDL_GPUTexture*          target_       = nullptr;  // offscreen viewport color target
     SDL_GPUTexture*          post0_        = nullptr;  // post-process scratch A (viewport-sized)
     SDL_GPUTexture*          post1_        = nullptr;  // post-process scratch B (ping-ponged with A)

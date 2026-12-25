@@ -14,6 +14,7 @@
 #include "retropp/asset_registry.h"  // detail::findEmbeddedAsset
 #include "retropp/frame_timing.h"    // frameTiming() — the run loop's sub-tick factor + tick signal
 #include "retropp/geometry.h"
+#include "retropp/frame_acquire.h"   // publishFrameAcquire() — the drawable taken at the top of the iteration
 #include "retropp/output_rect.h"     // publishOutputRect() — the rect the blit drew, for the pointer map
 #include "window_size_request.h"     // a window size the platform was asked for, taken into the waiting change
 #include "retropp/postprocess.h"
@@ -1071,11 +1072,13 @@ Renderer::Renderer(SDL_GPUDevice* device, SDL_Window* window, ViewportResolution
     : device_(device), window_(window), viewport_(viewport) {
     instance_ = this;  // the one engine renderer; the sprite shape query resolves atlases against its atlases_
     // Detect the Metal backend once: only there does the blocking swapchain acquire busy-wait (see the
-    // acquireNonBlocking_ comment in renderer.h). On Metal we acquire non-blocking and let the host
-    // loop's frame deadline pace; every other backend keeps the blocking acquire.
+    // acquireNonBlocking_ comment in renderer.h). On Metal the renderer acquires non-blocking, at the top of the
+    // host's iteration through the channel it publishes here (frame_acquire.h); every other backend keeps the
+    // blocking acquire at the blit.
     if (const char* driver = SDL_GetGPUDeviceDriver(device_); driver && SDL_strcmp(driver, "metal") == 0) {
         acquireNonBlocking_ = true;
     }
+    if (acquireNonBlocking_ && window_ != nullptr) publishFrameAcquire(&Renderer::acquireFrameOn, this);
 
     // Resolve the compose grid — the raster resolution of the offscreen targets and the content pass —
     // and create the four offscreen targets at it. composeScale_ starts at 1 (== the viewport); it is
@@ -2632,6 +2635,23 @@ void Renderer::drawBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_
 }
 
 Renderer::~Renderer() {
+    // A buffer acquireFrame() took that no renderFrame() drew into is submitted, never leaked: SDL forbids
+    // cancelling a command buffer once a swapchain texture is acquired on it, so a held texture is cleared to the
+    // letterbox color and presented, and a buffer held without one is submitted empty.
+    if (heldCmd_ != nullptr) {
+        if (heldSwapchain_ != nullptr) {
+            SDL_GPUColorTargetInfo clear{};
+            clear.texture     = heldSwapchain_;
+            clear.clear_color = kLetterboxClear;
+            clear.load_op     = SDL_GPU_LOADOP_CLEAR;
+            clear.store_op    = SDL_GPU_STOREOP_STORE;
+            SDL_EndGPURenderPass(SDL_BeginGPURenderPass(heldCmd_, &clear, 1, nullptr));
+        }
+        SDL_SubmitGPUCommandBuffer(heldCmd_);
+        heldCmd_       = nullptr;
+        heldSwapchain_ = nullptr;
+    }
+    if (acquireNonBlocking_ && window_ != nullptr) publishFrameAcquire(nullptr, nullptr);
     releaseSpriteBuffers();
     releaseRasters();
     releaseImages();
@@ -7934,8 +7954,15 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     // In fullscreen the window's size is held for the windowed state, so the drawable stays the display's.
     const bool fullscreen = window_ != nullptr && (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
 
-    const auto acquireStart = Clock::now();
-    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_);
+    // The command buffer acquireFrame() took at the top of the iteration, with the swapchain texture it holds, when
+    // one is held; otherwise one acquired here. Both are taken from the held state, which is empty again from here.
+    const auto            acquireStart = Clock::now();
+    SDL_GPUCommandBuffer* cmd          = heldCmd_ != nullptr ? heldCmd_ : SDL_AcquireGPUCommandBuffer(device_);
+    SDL_GPUTexture* const heldSwapchain = heldSwapchain_;
+    const PixelSize       heldSize      = heldSize_;
+    heldCmd_       = nullptr;
+    heldSwapchain_ = nullptr;
+    heldSize_      = PixelSize{};
     phase.acquireMs = elapsedMs(acquireStart, Clock::now());
     if (!cmd) {
         ++renderStats_.presentSkips;
@@ -8018,16 +8045,17 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
 
     // ── Blit pass: viewport → swapchain, scaled to the window under the scale mode, bars beside it. ──
     const auto      presentStart = Clock::now();
-    SDL_GPUTexture* swapchain = nullptr;
-    Uint32 width  = 0;
-    Uint32 height = 0;
-    // On Metal, the BLOCKING acquire busy-waits a core (SDL bug); use the non-blocking acquire there and
-    // let the host frame deadline pace. Non-blocking returns true with a null swapchain when the frame
-    // isn't ready yet → the existing `swapchain != nullptr` guard skips this frame's blit/present cleanly
-    // (paced, so skips are rare). Vulkan/D3D12 keep the blocking acquire (they OS-block, no spin).
-    const bool acquired = window_ != nullptr && (acquireNonBlocking_
+    SDL_GPUTexture* swapchain = heldSwapchain;
+    Uint32 width  = static_cast<Uint32>(heldSize.width);
+    Uint32 height = static_cast<Uint32>(heldSize.height);
+    // The texture taken at the top of the iteration (acquireFrame) when one is held. Otherwise: on Metal the
+    // non-blocking acquire, since the BLOCKING one busy-waits a core (SDL bug) — it returns true with a null
+    // swapchain when the frame isn't ready yet, and the `swapchain != nullptr` guard skips this frame's
+    // blit/present cleanly; Vulkan/D3D12 keep the blocking acquire (they OS-block, no spin).
+    const bool acquiredAhead = heldSwapchain != nullptr;
+    const bool acquired      = acquiredAhead || (window_ != nullptr && (acquireNonBlocking_
         ? SDL_AcquireGPUSwapchainTexture(cmd, window_, &swapchain, &width, &height)
-        : SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window_, &swapchain, &width, &height));
+        : SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window_, &swapchain, &width, &height)));
     if (acquired && swapchain != nullptr) {
         SDL_GPUColorTargetInfo scTarget{};
         scTarget.texture     = swapchain;
@@ -8081,11 +8109,30 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     phase.presented = acquired && swapchain != nullptr;
     if (phase.presented) ++renderStats_.presentPasses;
     else                 ++renderStats_.presentSkips;
+    if (phase.presented && acquiredAhead) ++renderStats_.acquiredAhead;
     renderStats_.lastFrame = phase;
     for (SDL_GPUTransferBuffer* transfer : scratch.transfers) SDL_ReleaseGPUTransferBuffer(device_, transfer);
     for (SDL_GPUTexture* texture : scratch.textures)          SDL_ReleaseGPUTexture(device_, texture);
     for (SDL_GPUBuffer* buffer : scratch.buffers)             SDL_ReleaseGPUBuffer(device_, buffer);
 }
+
+void Renderer::acquireFrame() {
+    if (heldCmd_ != nullptr) return;
+    heldCmd_ = SDL_AcquireGPUCommandBuffer(device_);
+    if (heldCmd_ == nullptr) return;
+    // The non-blocking form the Metal path uses at the blit; the wait inside it is the layer's nextDrawable,
+    // here at the top of the frame.
+    Uint32 width  = 0;
+    Uint32 height = 0;
+    if (SDL_AcquireGPUSwapchainTexture(heldCmd_, window_, &heldSwapchain_, &width, &height) &&
+        heldSwapchain_ != nullptr) {
+        heldSize_ = PixelSize{static_cast<int>(width), static_cast<int>(height)};
+    } else {
+        heldSwapchain_ = nullptr;
+    }
+}
+
+void Renderer::acquireFrameOn(void* renderer) { static_cast<Renderer*>(renderer)->acquireFrame(); }
 
 std::vector<Rgba8> Renderer::captureViewport(const FrameDrawState& frame) {
     return captureViewport(frame, 1);  // scale 1 — the byte-identical golden-capture path

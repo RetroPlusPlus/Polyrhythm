@@ -5,16 +5,16 @@
 namespace retropp {
 
 // ── Host-loop frame pacing ───────────────────────────────────────────────────────
-// The pure arithmetic behind the windowed host's frame deadline. WindowedHost owns the deadline
-// and feeds this function the OS-coupled inputs (current monotonic time + the display refresh
-// period, both via the Platform seam); the SDL realization is the SDL_GetTicksNS / SDL_DelayPrecise
-// plumbing around it. The decision logic stays here — chrono-only, no clock, no sleep, no SDL — so
-// it is unit-testable without a device.
+// The pure arithmetic behind the timer realization of Platform::waitForRefresh(): a monotonic deadline
+// spaced by the display refresh period, re-anchored to a late iteration, never banking lateness. The
+// platform owns the deadline and feeds this function the OS-coupled inputs (current monotonic time + the
+// display refresh period, both its own seam methods); the SDL realization is the SDL_GetTicksNS /
+// SDL_DelayPrecise plumbing around it. The decision logic stays here — chrono-only, no clock, no sleep, no
+// SDL — so it is unit-testable without a device.
 //
-// A monotonic per-frame deadline paces the loop to the display refresh independent of the vsync
-// present block (which not every platform reliably honors while the window is idle). When the
-// present does block, now is already at the deadline and the computed sleep is ~0, so the deadline
-// and vsync compose rather than fight.
+// The deadline paces the loop to the display refresh independent of the vsync present block (which not
+// every platform reliably honors while the window is idle). When the present does block, now is already
+// at the deadline and the computed sleep is ~0, so the deadline and vsync compose rather than fight.
 
 struct FrameDeadline {
     std::chrono::nanoseconds nextDeadline;  // carry into the next iteration

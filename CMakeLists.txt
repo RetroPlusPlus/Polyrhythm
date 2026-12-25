@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.28)
 project(retropp-engine VERSION 0.1.0 LANGUAGES CXX C)
+# Objective-C++ on Apple platforms, for the one file that makes the window's display link
+# (src/sdl_platform_display_link.mm). Enabled here, before any subdirectory, so every directory below sees it.
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 # ── Lean by default: optimized + stripped ───────────────────────────────────────
 # A binary that ships or runs is lean by default. With no explicit build type a
@@ -1567,6 +1572,7 @@ add_library(retroppengine STATIC
     src/draw_state.cpp
     src/frame_timing.cpp
     src/output_rect.cpp
+    src/frame_acquire.cpp
     src/interpolation.cpp
     src/engine_config.cpp
     src/renderer.cpp
@@ -1604,7 +1610,8 @@ add_library(retroppengine STATIC
     src/vm/gameboy/gb_routines.cpp
     src/vm/vm.cpp
     src/vm/vm_runner.cpp
-    src/vm/save_writer.cpp)
+    src/vm/save_writer.cpp
+    src/platform.cpp)
 add_library(retropp::engine ALIAS retroppengine)
 target_include_directories(retroppengine PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
@@ -1616,6 +1623,15 @@ target_include_directories(retroppengine BEFORE PRIVATE
 target_include_directories(retroppengine PRIVATE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
 add_dependencies(retroppengine retropp-shaders)
+# The display's refresh signal on macOS: a CADisplayLink made from the window, which AppKit and Core Animation
+# offer only to Objective-C. One Objective-C++ file, compiled with ARC, on Apple platforms only (the language
+# is enabled beside project() above); elsewhere src/sdl_platform.cpp carries the link's no-op realization and
+# the platform paces by timer.
+if(APPLE)
+    target_sources(retroppengine PRIVATE src/sdl_platform_display_link.mm)
+    set_source_files_properties(src/sdl_platform_display_link.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework AppKit")
+endif()
 
 # ── Custom-shader parameter reflection ────────────────────────────────────────────
 # gen_effect_fields.cmake reflects every custom shader's own cbuffer into ScreenSpaceEffect's param union
@@ -1981,7 +1997,10 @@ if(RETROPP_BUILD_TESTS)
         tests/viewport_resize_device_test.cpp
         tests/vibration_shutdown_stop_test.cpp
         tests/text_input_test.cpp
-        tests/pointer_modes_test.cpp)
+        tests/pointer_modes_test.cpp
+        tests/platform_refresh_test.cpp
+        tests/display_link_test.cpp
+        tests/frame_acquire_test.cpp)
     target_compile_features(retroppengine-tests PRIVATE cxx_std_20)
     # tests/ for test-only helpers (manual_clock.h); the repo root so vm_machine_test
     # can include the internal "src/vm/sameboy_machine.h" backend header (the engine's
@@ -2949,6 +2968,14 @@ if(RETROPP_BUILD_EXAMPLES)
     # Dev-run only; the device cases in viewport_resize_device_test.cpp and the cursor case in
     # viewport_resize_test.cpp prove the change.
     retropp_add_example(viewport_resize)
+
+    # ── Late-frame demo — a square crossing the Game Boy screen one pixel a tick through WindowedHost, for
+    # twenty seconds. The host renders one frame per refresh of the display and places the square at the time
+    # that frame is shown, with at most one finished frame waiting for the screen.
+    # Given a path, it logs one line a frame; at exit it prints the longest frame, the longest present and the
+    # largest step in ticks. Dev-run only; the cases in windowed_host_test.cpp, platform_refresh_test.cpp and
+    # display_link_test.cpp prove the pacing.
+    retropp_add_example(late_frame)
 
     # ── Cracked-wall demo — a brick wall over a drifting background, colored through three 16-bit RGBA
     # palette images (loadPaletteImage). The holes are the palette entries' own alpha: an alpha-0 entry
