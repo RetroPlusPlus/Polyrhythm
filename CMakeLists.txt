@@ -5,6 +5,29 @@ project(retropp-engine VERSION 0.1.0 LANGUAGES CXX C)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
+# Android is the NDK toolchain's configure of this same tree (ANDROID is set by the toolchain file). The
+# floor is API 24, the first with getifaddrs, which the interface query uses. RetroppAndroid finds the SDK's
+# tools and defines the APK steps retropp_add_program runs for every program on Android.
+if(ANDROID)
+    if(ANDROID_PLATFORM_LEVEL LESS 24)
+        message(FATAL_ERROR "Polyrhythm on Android needs API 24 or later (getifaddrs); configure with "
+                            "-DANDROID_PLATFORM=24 or higher.")
+    endif()
+    list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/android")
+    include(RetroppAndroid)
+    # No debug information in a Release build. The NDK's toolchain file puts -g in every compile's flags,
+    # and sets them again at each project() a subdirectory declares, so -g0 goes after them as a compile
+    # option, which every directory below inherits (the last -g option wins). retropp_add_program adds the
+    # same to each program, whose sources may live in a consumer's own directory. The NDK's prebuilt C++
+    # runtime archives carry debug information of their own, which no compile option reaches, so every link
+    # drops the debug sections of every input. A Debug build keeps both.
+    add_compile_options($<$<CONFIG:Release>:-g0>)
+    add_link_options($<$<CONFIG:Release>:-Wl,--strip-debug>)
+    # A program's entry on Android (src/android_entry.c), compiled once here, where C is enabled, and linked
+    # into every program by retropp_add_program, so it reaches a game's program even when the game's own
+    # project() names only CXX.
+    add_library(retropp-android-entry OBJECT src/android_entry.c)
+endif()
 
 # ── Lean by default: optimized + stripped ───────────────────────────────────────
 # A binary that ships or runs is lean by default. With no explicit build type a
@@ -266,6 +289,42 @@ set(SNAGGLETOOTH_BUILD_TOOLS  ON  CACHE BOOL "" FORCE)
 set(SNAGGLETOOTH_BUILD_TESTS  OFF CACHE BOOL "" FORCE)
 set(SNAGGLETOOTH_BUILD_PLAYER OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/snaggletooth EXCLUDE_FROM_ALL SYSTEM)
+
+# The two assemblers on the build machine, for a cross build. The SNES sound driver's bakes and every Embed
+# 65816 or SPC700 routine run an assembler at build time, and a cross build's own assemblers are built for
+# the target, which the build machine cannot run. So a cross configure builds the two assemblers from the
+# same Snaggletooth tree in a configure of its own under host-tools/, with no toolchain file and so with the
+# build machine's own compiler, and with only those two targets and no GPU PPU. Snaggletooth's library, its
+# two assembler libraries and its shader still build for the target, through the subdirectory added just
+# before this block.
+if(CMAKE_CROSSCOMPILING)
+    include(ExternalProject)
+    ExternalProject_Add(retropp-host-tools
+        SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/snaggletooth"
+        BINARY_DIR "${CMAKE_BINARY_DIR}/host-tools"
+        CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release
+                   -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
+                   -DSNAGGLETOOTH_BUILD_TOOLS=ON
+                   -DSNAGGLETOOTH_BUILD_TESTS=OFF
+                   -DSNAGGLETOOTH_BUILD_PLAYER=OFF
+                   -DSNAGGLETOOTH_GPU_PPU=OFF
+        BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target cpu65816_asm spc700_asm
+        BUILD_ALWAYS TRUE
+        INSTALL_COMMAND ""
+        BUILD_BYPRODUCTS "${CMAKE_BINARY_DIR}/host-tools/cpu65816_asm"
+                         "${CMAKE_BINARY_DIR}/host-tools/spc700_asm")
+endif()
+# The assembler a build-time bake runs, and what the bake depends on: the target's own executable in a
+# native build; in a cross build the host build's executable of that name and the step that builds it.
+function(retropp_assembler _cli _exe_var _dep_var)
+    if(CMAKE_CROSSCOMPILING)
+        set(${_exe_var} "${CMAKE_BINARY_DIR}/host-tools/${_cli}" PARENT_SCOPE)
+        set(${_dep_var} retropp-host-tools "${CMAKE_BINARY_DIR}/host-tools/${_cli}" PARENT_SCOPE)
+    else()
+        set(${_exe_var} "$<TARGET_FILE:${_cli}>" PARENT_SCOPE)
+        set(${_dep_var} ${_cli} PARENT_SCOPE)
+    endif()
+endfunction()
 
 # ── Build-time shader generation (per-platform native toolchain) ──────────────
 # Every build compiles shaders/src/*.hlsl to the ONE format this platform's SDL_GPU
@@ -900,6 +959,41 @@ function(retropp_autocompile_shaders _target)
     add_dependencies(${_target} ${_target}-autoshaders)
 endfunction()
 
+# retropp_add_program(<target> PACKAGE <id> [LABEL <text>] SOURCES <files…>): one declaration of a program,
+# the same on every platform. On macOS, Windows and Linux it is add_executable(<target> <files…>), nothing
+# more — linking the engine, the language standard and the warnings stay the caller's own lines. On Android
+# the program is the shared library SDL's activity loads: the sources plus src/android_entry.c (whose SDL_main
+# forwards to the game's main()), linked with an export list that keeps only the names SDL's activity
+# resolves, so the linker drops everything else, stripped after the link, then packaged as
+# build/android/<target>.apk with install-<target> and start-<target> beside it. PACKAGE is the application
+# id on Android (com.mystudio.mygame) and is required everywhere so the call reads the same on every
+# platform; LABEL is the name the launcher shows and defaults to the target name.
+function(retropp_add_program _target)
+    cmake_parse_arguments(PARSE_ARGV 1 _retropp_prog "" "PACKAGE;LABEL" "SOURCES")
+    if(NOT _retropp_prog_PACKAGE)
+        message(FATAL_ERROR "retropp_add_program(${_target}): PACKAGE <id> is required")
+    endif()
+    if(NOT _retropp_prog_SOURCES)
+        message(FATAL_ERROR "retropp_add_program(${_target}): SOURCES <files…> is required")
+    endif()
+    if(NOT _retropp_prog_LABEL)
+        set(_retropp_prog_LABEL "${_target}")
+    endif()
+    if(ANDROID)
+        add_library(${_target} SHARED ${_retropp_prog_SOURCES} $<TARGET_OBJECTS:retropp-android-entry>)
+        target_compile_options(${_target} PRIVATE $<$<CONFIG:Release>:-g0>)
+        target_link_options(${_target} PRIVATE
+            "-Wl,--version-script=${RETROPP_ENGINE_SOURCE_DIR}/cmake/android/exports.map")
+        add_custom_command(TARGET ${_target} POST_BUILD
+            COMMAND "${CMAKE_STRIP}" --strip-unneeded "$<TARGET_FILE:${_target}>"
+            COMMENT "Stripping ${_target}"
+            VERBATIM)
+        retropp_android_apk(${_target} PACKAGE "${_retropp_prog_PACKAGE}" LABEL "${_retropp_prog_LABEL}")
+    else()
+        add_executable(${_target} ${_retropp_prog_SOURCES})
+    endif()
+endfunction()
+
 # retropp_add_example(<name>): one line per in-tree example. Each new example lives in its OWN directory
 # examples/<name>/ (ALL its .cpp + its own examples/<name>/assets/ for the committed art + generator) —
 # self-contained, never loose under examples/. The example may be MULTI-FILE: every .cpp in the dir is
@@ -928,7 +1022,8 @@ function(retropp_add_example _name)
         set(_retropp_ex_out "${CMAKE_BINARY_DIR}/examples/${_name}_demo")
     endif()
     file(GLOB _retropp_ex_srcs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/examples/${_retropp_ex_DIRECTORY}/*.cpp")
-    add_executable(retropp-${_name}-demo ${_retropp_ex_srcs})
+    retropp_add_program(retropp-${_name}-demo PACKAGE org.retropp.examples.${_name} LABEL "${_name}"
+                        SOURCES ${_retropp_ex_srcs})
     target_compile_features(retropp-${_name}-demo PRIVATE cxx_std_20)
     target_link_libraries(retropp-${_name}-demo PRIVATE retropp::engine)
     retropp_set_warnings(retropp-${_name}-demo)
@@ -1109,9 +1204,15 @@ function(retropp_autoembed_assets _target)
         list(REMOVE_DUPLICATES _copy_paths)
     endif()
 
-    # ── LoadFromPath → copy the file beside the binary, preserving its logical path, so the runtime disk
-    # read (assetPath(logical), rooted at the executable dir by default) finds it. Only files that exist
-    # at the project-root logical path are copied; anything else is the consumer's own to ship.
+    # ── LoadFromPath → copy the file beside the binary — on Android into the APK's assets tree, at the same
+    # logical path — so the runtime read (assetPath(logical), rooted at the executable directory by default;
+    # on Android the logical path itself) finds it. Only files that exist at the project-root logical path
+    # are copied; anything else is the consumer's own to ship.
+    if(ANDROID)
+        set(_copy_root "${CMAKE_BINARY_DIR}/android/${_target}/assets")
+    else()
+        set(_copy_root "$<TARGET_FILE_DIR:${_target}>")
+    endif()
     foreach(_logical ${_copy_paths})
         set(_abs "${CMAKE_SOURCE_DIR}/${_logical}")
         if(NOT EXISTS "${_abs}")
@@ -1119,10 +1220,10 @@ function(retropp_autoembed_assets _target)
         endif()
         get_filename_component(_dir "${_logical}" DIRECTORY)
         add_custom_command(TARGET ${_target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${_target}>/${_dir}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_copy_root}/${_dir}"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${_abs}" "$<TARGET_FILE_DIR:${_target}>/${_logical}"
-            COMMENT "Copying LoadFromPath asset '${_logical}' beside ${_target}")
+                    "${_abs}" "${_copy_root}/${_logical}"
+            COMMENT "Copying LoadFromPath asset '${_logical}' for ${_target}")
     endforeach()
 
     # ── Embed → bake the file's bytes into the binary.
@@ -1291,7 +1392,14 @@ function(retropp_autoembed_routines _target)
         list(REMOVE_DUPLICATES _copy_paths)
     endif()
 
-    # ── LoadFromPath → copy the .asm beside the binary, preserving its logical path (assetRoot()-rooted).
+    # ── LoadFromPath → copy the .asm beside the binary — on Android into the APK's assets tree, at the same
+    # logical path — so the runtime read (assetPath(logical), rooted at the executable directory by default;
+    # on Android the logical path itself) finds it.
+    if(ANDROID)
+        set(_copy_root "${CMAKE_BINARY_DIR}/android/${_target}/assets")
+    else()
+        set(_copy_root "$<TARGET_FILE_DIR:${_target}>")
+    endif()
     foreach(_logical ${_copy_paths})
         set(_abs "${CMAKE_SOURCE_DIR}/${_logical}")
         if(NOT EXISTS "${_abs}")
@@ -1299,10 +1407,10 @@ function(retropp_autoembed_routines _target)
         endif()
         get_filename_component(_dir "${_logical}" DIRECTORY)
         add_custom_command(TARGET ${_target} POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${_target}>/${_dir}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_copy_root}/${_dir}"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${_abs}" "$<TARGET_FILE_DIR:${_target}>/${_logical}"
-            COMMENT "Copying LoadFromPath routine '${_logical}' beside ${_target}")
+                    "${_abs}" "${_copy_root}/${_logical}"
+            COMMENT "Copying LoadFromPath routine '${_logical}' for ${_target}")
     endforeach()
 
     # ── Embed → assemble the .asm at compile time (constexpr SM83 assembler) and register the bytecode, with the address an ORG names.
@@ -1345,14 +1453,15 @@ function(retropp_autoembed_routines _target)
             endif()
             set(_header "${_gen_dir}/generated/routine_${_idx}.h")
             set(_layout "${_gen_dir}/generated/layout_${_idx}.txt")
+            retropp_assembler(${_cli} _asm_exe _asm_dep)
             add_custom_command(
                 OUTPUT "${_header}" "${_layout}"
                 COMMAND ${CMAKE_COMMAND}
-                        -DASSEMBLER=$<TARGET_FILE:${_cli}> -DSOURCE=${_abs} -DLOGICAL=${_logical}
+                        -DASSEMBLER=${_asm_exe} -DSOURCE=${_abs} -DLOGICAL=${_logical}
                         -DSYMBOL=${_sym} -DISA=${_isa} -DHEADER=${_header}
                         -DLAYOUT_IN=${_layout_prev} -DLAYOUT_OUT=${_layout}
                         -P "${RETROPP_ENGINE_SOURCE_DIR}/cmake/bake_snaggletooth_routine.cmake"
-                DEPENDS "${_abs}" ${_cli} ${_layout_prev}
+                DEPENDS "${_abs}" ${_asm_dep} ${_layout_prev}
                         "${RETROPP_ENGINE_SOURCE_DIR}/cmake/bake_snaggletooth_routine.cmake"
                 COMMENT "Assembling Embed routine '${_logical}' (${_isa}) for ${_target}"
                 VERBATIM)
@@ -1421,6 +1530,12 @@ function(retropp_autoembed_routines _target)
         "}  // namespace\n")
     retropp_anchor_registry(${_target} "${_registry}" routines)
     target_sources(${_target} PRIVATE "${_registry}")
+    # The NDK's clang counts more evaluation steps through its C++ library's string comparisons than other
+    # compilers do, and a routine of a few thousand characters goes past its default limit of 1,048,576
+    # while the generated header assembles it. On Android the target's limit is four times that.
+    if(ANDROID)
+        target_compile_options(${_target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fconstexpr-steps=4194304>)
+    endif()
     if(_gen_headers)
         # The registry TU includes headers the bake writes at build time, so it is compiled after them.
         set_source_files_properties("${_registry}" PROPERTIES OBJECT_DEPENDS "${_gen_headers}")
@@ -1512,13 +1627,17 @@ list(APPEND _retropp_net_sources src/net/messages.cpp)
 # carries no link and starts no thread; net_linkage_plain_stream_has_no_link measures that.
 list(APPEND _retropp_net_sources src/net/link.cpp)
 # TLS layers over the socket seam rather than replacing it, so its per-platform file joins the same
-# archive. Every platform has a stack, and exactly one of these compiles.
+# archive. Exactly one of these compiles per platform; on Android the seam is defined with every call
+# answering Status::Other.
 if(APPLE)
     list(APPEND _retropp_net_sources src/net/tls_securetransport.cpp)
     set(RETROPP_TLS_STACK "SecureTransport")
 elseif(WIN32)
     list(APPEND _retropp_net_sources src/net/tls_schannel.cpp)
     set(RETROPP_TLS_STACK "SChannel")
+elseif(ANDROID)
+    list(APPEND _retropp_net_sources src/net/tls_android.cpp)
+    set(RETROPP_TLS_STACK "none")
 else()
     # The system's own OpenSSL, which every desktop Linux already carries — a declared dependency for a
     # game that opts into the transport rather than a free one. Required rather than optional on purpose:
@@ -1550,6 +1669,8 @@ elseif(WIN32)
     # removed from — all through import libraries, so the same property the socket library has holds here
     # without a link flag to arrange it, and a binary that calls none of them imports none of them.
     target_link_libraries(retropp-net PRIVATE secur32 crypt32 ncrypt advapi32)
+elseif(ANDROID)
+    # Nothing to link: the seam's file on Android calls no library.
 else()
     # The same arrangement in this platform's idiom: the libraries reach every consumer's link line, and
     # --as-needed up in the link-options block is what keeps an uninterested binary from recording
@@ -1632,6 +1753,11 @@ if(APPLE)
     set_source_files_properties(src/sdl_platform_display_link.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework AppKit")
 endif()
+# On Android a LoadFromPath asset is inside the APK, and the loaders read it through SDL's file stream; the
+# one file that does is compiled there only (src/android_assets.h).
+if(ANDROID)
+    target_sources(retroppengine PRIVATE src/android_assets.cpp)
+endif()
 
 # ── Custom-shader parameter reflection ────────────────────────────────────────────
 # gen_effect_fields.cmake reflects every custom shader's own cbuffer into ScreenSpaceEffect's param union
@@ -1655,7 +1781,9 @@ target_link_libraries(retroppengine PUBLIC SDL3::SDL3)
 # PUBLIC: the engine owns the SDL entry point. SDL_MAIN_HANDLED stops SDL's headers from redefining
 # `main`, and SdlPlatform calls SDL_SetMainReady() before SDL_Init — so a game writes a plain main()
 # with no SDL_main.h include and no SDL_SetMainReady() call. Propagates to every consumer TU on the
-# command line, before any SDL header is included.
+# command line, before any SDL header is included. On Android a program is the shared library SDL's
+# activity loads, and retropp_add_program links in src/android_entry.c, whose SDL_main forwards to the
+# game's main(), so the game's own line is the same on every platform.
 target_compile_definitions(retroppengine PUBLIC SDL_MAIN_HANDLED)
 # PRIVATE: lodepng backs image.cpp's decode; no public header exposes a lodepng symbol, so it
 # stays an implementation detail consumers link transitively but never see.
@@ -1705,7 +1833,8 @@ target_include_directories(retroppengine PRIVATE "${RETROPP_ROUTINE_GEN_DIR}")
 # Snaggletooth's assemblers — the 65816 init and tick with cpu65816_asm, the SPC700 sound program with
 # spc700_asm — through the same bake script every Embed driver image goes through, into headers under
 # retropp/generated/ that src/audio/snes/default_driver.cpp registers from. Each source says its ORG, so
-# the bakes share no layout.
+# the bakes share no layout. A cross build runs the assemblers from the host build retropp-host-tools
+# arranges (retropp_assembler names the executable and the dependency per configure).
 set(_snes_driver_headers "")
 foreach(_img init=cpu65816_asm tick=cpu65816_asm sound=spc700_asm)
     string(REPLACE "=" ";" _kv "${_img}")
@@ -1719,15 +1848,16 @@ foreach(_img init=cpu65816_asm tick=cpu65816_asm sound=spc700_asm)
     else()
         set(_isa "Wdc65816")
     endif()
+    retropp_assembler(${_cli} _asm_exe _asm_dep)
     add_custom_command(
         OUTPUT "${_hdr}" "${_layout}"
         COMMAND ${CMAKE_COMMAND}
-                -DASSEMBLER=$<TARGET_FILE:${_cli}> -DSOURCE=${_src}
+                -DASSEMBLER=${_asm_exe} -DSOURCE=${_src}
                 -DLOGICAL=src/audio/snes/driver/${_name}.asm
                 -DSYMBOL=snesSoundDriver_${_name} -DISA=${_isa} -DHEADER=${_hdr}
                 -DLAYOUT_IN= -DLAYOUT_OUT=${_layout}
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bake_snaggletooth_routine.cmake"
-        DEPENDS "${_src}" ${_cli} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bake_snaggletooth_routine.cmake"
+        DEPENDS "${_src}" ${_asm_dep} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bake_snaggletooth_routine.cmake"
         COMMENT "Assembling the default SNES sound driver's ${_name} (${_isa})"
         VERBATIM)
     list(APPEND _snes_driver_headers "${_hdr}")
@@ -2071,7 +2201,11 @@ if(RETROPP_BUILD_TESTS)
     # discovers and compiles (the DECLARED twin additionally emits its batched variant from its pragma).
 
     include(GoogleTest)
-    gtest_discover_tests(retroppengine-tests)
+    # Discovery runs the test binary on the build machine, so it runs only where the build machine can run
+    # what it built.
+    if(NOT CMAKE_CROSSCOMPILING)
+        gtest_discover_tests(retroppengine-tests)
+    endif()
 
     # Shader lint (device-free, every platform): no dynamically-indexed StructuredBuffer in engine HLSL.
     # SDL's D3D12 backend leaves StructureByteStride 0, which AMD uses to index a StructuredBuffer — a
@@ -2551,13 +2685,13 @@ if(RETROPP_BUILD_EXAMPLES)
 
     # Hello, world! — the bare-minimum program: open a window and show "Hello, world!" (a committed
     # indexed PNG) as one centered sprite, loaded via loadAtlas (ContentKind::Single). Loads
-    # examples/assets/hello_world.png at runtime, so the assets dir is copied next to the binary
-    # (found via SDL_GetBasePath()).
-    add_executable(retropp-hello-world examples/hello_world.cpp)
+    # examples/assets/hello_world.png at runtime by its logical path, which the asset scan copies beside
+    # the binary and into the APK.
+    retropp_add_program(retropp-hello-world PACKAGE org.retropp.examples.hello_world LABEL "Hello, world!"
+                        SOURCES examples/hello_world.cpp)
     target_compile_features(retropp-hello-world PRIVATE cxx_std_20)
     target_link_libraries(retropp-hello-world PRIVATE retropp::engine)
     retropp_set_warnings(retropp-hello-world)
-    add_dependencies(retropp-hello-world retropp-demo-assets)
 
     # ── VM routines demo — hosting your own assembly on the VM, beside one the engine ships. A window
     # whose center shows a decimal byte rolled ~every 2 s by a real SM83 routine, with X switching

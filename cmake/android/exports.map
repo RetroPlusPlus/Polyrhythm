@@ -1,0 +1,7 @@
+/* The names an Android program's shared library exports: SDL_main, which SDL's activity looks up by name and
+ * calls; JNI_OnLoad, which the loader calls; and the Java_* functions SDL's Java classes bind to. Every other
+ * symbol is local, so the linker drops whatever nothing reaches from these. */
+{
+  global: SDL_main; JNI_OnLoad; Java_*;
+  local: *;
+};

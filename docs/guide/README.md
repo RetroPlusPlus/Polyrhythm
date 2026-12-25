@@ -57,7 +57,7 @@ work), the page says so explicitly rather than implying it works today.
 
 | Page | Covers |
 |---|---|
-| [environment-setup.md](environment-setup.md) | Setting a machine up from nothing on macOS, Windows or Linux — toolchain, shader compilers, submodules, first build, and what to do when a step fails. Start here on a fresh machine. |
+| [environment-setup.md](environment-setup.md) | Setting a machine up from nothing on macOS, Windows or Linux, and for Android from macOS or Linux — toolchain, shader compilers, submodules, first build, and what to do when a step fails. Start here on a fresh machine. |
 | [getting-started.md](getting-started.md) | A complete minimal program — clone → build → a window with a scrolling, steerable tile background, explained block by block. |
 | [concepts.md](concepts.md) | The mental model: how the core objects fit, sim/render decoupling, the "a frame is data" idea, and a glossary. |
 | [how-to.md](how-to.md) | Task recipes — scroll, walk-behind, HUD, sprites, fades, recolor, region-confined effects, PNG loading, atlas slicing, animation, tweening, menus, a draggable title bar, the retained-vs-rebuilt frame patterns, music and SFX, audio files, glow, blend modes, mask-exact hit testing, sprite paths, saves and migrations, the player's other files, embedding assets, fullscreen and window scale, controller rumble, reading what the player types, and running a routine as original hardware code. |
@@ -66,7 +66,7 @@ work), the page says so explicitly rather than implying it works today.
 
 | Page | Covers | Headers |
 |---|---|---|
-| [build-and-consume.md](build-and-consume.md) | Build modes, CMake targets (`retropp::engine` / `retropp::testkit`), consuming the platform as a submodule via `add_subdirectory`, versioning, dependencies, and the license posture. | `version.h` |
+| [build-and-consume.md](build-and-consume.md) | Build modes, CMake targets (`retropp::engine` / `retropp::testkit`), consuming the platform as a submodule via `add_subdirectory`, the Android build and APK, versioning, dependencies, and the license posture. | `version.h` |
 | [run-loop-and-timing.md](run-loop-and-timing.md) | The fixed-step simulation loop, the injectable clock, sim/render decoupling + automatic interpolation (including `advancesEvery`, the per-layer declaration of how often a world advances), exiting the application (`exitRequest` + the `exitAction` close-out guard every exit source routes through), frame pacing, and the host-selected timing profile. | `run_loop.h`, `clock.h`, `timing.h` |
 | [worker-pool.md](worker-pool.md) | The shared worker pool: a batch of independent jobs handed over at one point in the tick (`submit`) and collected at another (`collect`), the worker count from the machine or `EngineConfig::workers`, what a job may touch, the job's type rules, a job that throws, a `Batch`'s lifetime, and shutdown. | `worker_pool.h` |
 | [input.md](input.md) | The action-based input system: game-defined actions bound to any sources in an `ActionMap` value (keyboard, pad buttons positional/printed-letter/family-qualified, mouse, sticks, triggers), per-tick held/edge/value state, player slots, the active-device signal, capturing the player's next press as a source to bind (a controls screen), typed text (declared per tick, read as the UTF-8 typed since the previous tick), the raw pointer/analog surface, and controller vibration (the pad's output channel — per-tick declarative motor state, animation-shaped patterns). | `input.h`, `input_actions.h`, `analog_input.h`, `vibration.h` |

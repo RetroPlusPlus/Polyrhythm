@@ -8,10 +8,7 @@ choice lives in your code, not in the build system**:
 - **Embed** — the bytes are baked into the executable at build time and decoded from memory at runtime.
   The source file never ships. Use it for self-contained binaries, art you don't want altered, build-time
   design inputs (a tilemap's index PNG), and small clean-room code (a chiptune driver, a VM routine).
-- **LoadFromPath** — the file ships beside the binary (or is extracted there) and is read from disk at
-  runtime. Use it for moddable assets, large streamed media, and — importantly — for anything that must
-  **never** be baked into a shipped binary (copyright-derived art or a routine a port populates at runtime
-  from the user's own ROM).
+- **LoadFromPath** — the file ships beside the binary (or is extracted there; inside the APK on Android) and is read at runtime. Use it for moddable assets, large streamed media, and — importantly — for anything that must **never** be baked into a shipped binary (copyright-derived art or a routine a port populates at runtime from the user's own ROM).
 
 You write the ingest call with a policy; the build does the rest automatically — it **bakes** the Embed
 inputs into the binary and **copies** the LoadFromPath ones next to it. There is no build rule to write,
@@ -220,16 +217,11 @@ EngineConfig config{ .identity  = {"MyStudio", "MyGame"},   // required first me
                      .assetRoot = "data" };                 // LoadFromPath files resolve under <exe>/data/...
 ```
 
-`setActive` resolves `assetRoot` to an absolute path once (against the executable directory) and the
-loaders use it internally — the one place the base directory is consulted.
+`setActive` resolves `assetRoot` once — to an absolute path against the executable directory, and on Android to the APK's asset tree, where a relative root stays relative — and the loaders use it internally — the one place the base directory is consulted.
 
 ### A LoadFromPath routine is assembled, never baked
 
-A LoadFromPath `.asm` (audio driver or VM routine) ships beside the binary, is read at registration, and
-is assembled in-process **once at startup** by the platform's own assembler (the Game Boy family → SM83, no
-external toolchain). Its bytes are **never baked into the executable** — which is exactly what makes
-LoadFromPath the right policy for a copyright-derived routine that must not ship inside the binary. An
-Embed `.asm`, by contrast, is assembled to bytecode at *build* time, and only that bytecode ships.
+A LoadFromPath `.asm` (audio driver or VM routine) ships beside the binary, inside the APK on Android, is read at registration, and is assembled in-process **once at startup** by the platform's own assembler (the Game Boy family → SM83, no external toolchain). Its bytes are **never baked into the executable** — which is exactly what makes LoadFromPath the right policy for a copyright-derived routine that must not ship inside the binary. An Embed `.asm`, by contrast, is assembled to bytecode at *build* time, and only that bytecode ships.
 
 ### Loading a file whose path you only know at runtime
 
@@ -258,7 +250,7 @@ above, and:
 
 - **Embed** → bakes the bytes into the binary (an atlas/PNG's raw bytes, or a `.asm`'s assembled bytecode),
   decoded or run at runtime from memory.
-- **LoadFromPath** → copies the file next to the binary at its logical path.
+- **LoadFromPath** → copies the file next to the binary — into the APK on Android — at its logical path.
 
 This is applied to every target that links `retropp::engine` — you do not call anything in CMake. An input
 whose policy resolves to Embed but whose file isn't found at the project path falls back to a runtime disk

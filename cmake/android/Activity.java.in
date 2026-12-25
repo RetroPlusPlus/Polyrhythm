@@ -1,0 +1,20 @@
+package @PACKAGE@;
+
+import org.libsdl.app.SDLActivity;
+
+// An Android program's activity, written by retropp_android_apk for each program. SDL is linked statically
+// into the program's own library, so the activity loads that one library, and SDL calls SDL_main in it. The
+// arguments main() receives are the string array the launching intent carries as "args"
+// (adb shell am start -n <package>/.@ACTIVITY@ --esa args <a>,<b>); the launcher passes none.
+public class @ACTIVITY@ extends SDLActivity {
+    @Override
+    protected String[] getLibraries() {
+        return new String[] { "@LIBRARY@" };
+    }
+
+    @Override
+    protected String[] getArguments() {
+        final String[] args = getIntent().getStringArrayExtra("args");
+        return args != null ? args : new String[0];
+    }
+}

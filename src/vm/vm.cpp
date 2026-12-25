@@ -28,6 +28,9 @@
 #include "retropp/routine_registry.h"  // detail::findEmbeddedRoutine
 #include "retropp/snes.h"              // snes::rtl — the entry of a routine an RTL leaves
 #include "retropp/user_files.h"        // UserFiles — where a keyed machine's own files live
+#if defined(__ANDROID__)
+#include "src/android_assets.h"        // detail::readAssetFile — the read through SDL's stream
+#endif
 #include "src/vm/run_governor.h"       // RunGovernor — what a running cartridge owes the wall clock
 #include "src/vm/save_writer.h"        // SaveWriter — the thread a keyed machine's bytes reach disk on
 #include "src/vm/vm_backend.h"
@@ -2708,6 +2711,11 @@ std::size_t Vm::registerRoutineResolvingPolicy(std::string_view logicalPath,
     // exactly as the byte form does — registerResolved copies them into the code arena, so the temporary
     // buffer's lifetime is fine.
     const std::filesystem::path full = assetRoot() / std::filesystem::path(logicalPath);
+#if defined(__ANDROID__)
+    // On Android the bytes come through SDL's stream (detail::readAssetFile), which reaches the APK's assets.
+    const std::vector<std::uint8_t> source = detail::readAssetFile(full, "VM");
+    const vm::AssembledRoutine assembled = impl_->backend->assemble(std::string(source.begin(), source.end()));
+#else
     std::ifstream in{full, std::ios::binary};
     if (!in) {
         throw std::runtime_error("VM: cannot open routine .asm file: " + full.string());
@@ -2715,6 +2723,7 @@ std::size_t Vm::registerRoutineResolvingPolicy(std::string_view logicalPath,
     std::ostringstream ss;
     ss << in.rdbuf();
     const vm::AssembledRoutine assembled = impl_->backend->assemble(ss.str());
+#endif
     return registerResolved(std::span<const std::uint8_t>(assembled.bytes), binding, inputWidths,
                             outputWidth, instances, assembled.origin);
 }

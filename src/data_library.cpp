@@ -9,6 +9,9 @@
 #include <utility>
 
 #include "retropp/asset_registry.h"  // assetRoot, detail::findEmbeddedAsset, detail::warnEmbedNotBaked
+#if defined(__ANDROID__)
+#include "src/android_assets.h"      // detail::readAssetFile — the read through SDL's stream
+#endif
 
 namespace retropp {
 
@@ -66,6 +69,10 @@ std::span<const std::uint8_t> DataLibrary::data(DataId id) {
     }
 
     const std::filesystem::path full = assetRoot() / std::filesystem::path(entry.path);
+#if defined(__ANDROID__)
+    // On Android the bytes come through SDL's stream (detail::readAssetFile), which reaches the APK's assets.
+    const std::vector<std::uint8_t> contents = detail::readAssetFile(full, "DataLibrary::data");
+#else
     std::ifstream in{full, std::ios::binary};
     if (!in) {
         throw std::runtime_error("DataLibrary::data: cannot open data file: " + full.string());
@@ -73,6 +80,7 @@ std::span<const std::uint8_t> DataLibrary::data(DataId id) {
     std::ostringstream ss;
     ss << in.rdbuf();
     const std::string contents = ss.str();
+#endif
     entry.owned.assign(contents.begin(), contents.end());
     entry.resolved = entry.owned;
     entry.ready    = true;

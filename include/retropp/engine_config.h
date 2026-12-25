@@ -101,7 +101,9 @@ struct EngineConfig {
     // setActive resolves it to an ABSOLUTE path once — against the executable directory — and fans it
     // out. Default empty = the executable directory itself, which is where the build copies LoadFromPath
     // assets (at their logical path), so the build and the runtime agree with no configuration. A
-    // LoadFromPath routine resolves against this same root (there is no separate routine root).
+    // LoadFromPath routine resolves against this same root (there is no separate routine root). On
+    // Android a relative root stays relative: assets are read from the APK's own asset tree by their
+    // logical path.
     //
     // There is NO global embed-policy default: per-asset / per-routine Embed-vs-LoadFromPath is the
     // explicit per-call AssetPolicy argument at the load site, falling through to the loader's per-type

@@ -11,6 +11,9 @@ How to build the platform, what targets it exposes, and how a game attaches it.
 - [Consuming the platform](#consuming-the-platform)
   - [No per-asset build rules](#no-per-asset-build-rules)
   - [Registering code in a library](#registering-code-in-a-library)
+- [Android](#android)
+  - [Declaring a program](#declaring-a-program)
+  - [What the Android build produces](#what-the-android-build-produces)
 - [Versioning](#versioning)
 - [Dependencies](#dependencies)
   - [Shader toolchain (build-time only)](#shader-toolchain-build-time-only)
@@ -27,6 +30,7 @@ build you can verify. This section is the summary.
 - Git — SDL3, SameBoy and Snaggletooth are submodules, so clone with `--recurse-submodules`
 - A shader toolchain (build-time): `glslang` on Linux; `glslang` + `spirv-cross` on macOS; the
   Windows SDK's `dxc` on Windows. See the Shader toolchain note below.
+- Android, from macOS or Linux: the Android SDK command-line tools with platform 35, build-tools 35, platform-tools and NDK 28.2.13676358, and a JDK 17 or later — see [environment-setup.md](environment-setup.md#android) and [Android](#android) below.
 
 ```sh
 git clone --recurse-submodules <repo-url>
@@ -58,9 +62,7 @@ The same source supports three configurations:
    and links `retropp::engine`. The platform's own tests are **off by default** in this mode, so a
    consumer's `ctest` shows only the consumer's tests. A consumer that wants the platform's test
    tooling links `retropp::testkit` into its own test target.
-3. **Platform + game as one binary** — the subproject mode above, with the game's executable
-   linking `retropp::engine` directly, produces a single self-contained binary per platform (an
-   `.app` on macOS, etc.). There is no runtime dependency to install separately.
+3. **Platform + game as one binary** — the subproject mode above, with the game's executable linking `retropp::engine` directly, produces a single self-contained binary per platform (an `.app` on macOS, an APK on Android, etc.). There is no runtime dependency to install separately.
 
 ### Build options
 
@@ -121,6 +123,59 @@ nothing references, and an archive member is only linked when some symbol needs 
 each generated registry an anchor symbol and puts a matching link option on the library's interface, so
 consumers pull in exactly those members. Adding a fourth registry to the build means anchoring it the
 same way — `retropp_anchor_registry` in the platform's `CMakeLists.txt`.
+
+## Android
+
+Android is a configure of the same tree under the NDK's toolchain file, run from macOS or Linux. Setting the machine up — the SDK, the NDK, a JDK and an emulator — is [environment-setup.md § Android](environment-setup.md#android).
+
+```sh
+# SDK is the Android SDK root, e.g. ~/Library/Android/sdk
+cmake -S . -B build-android -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$SDK/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=24 -DANDROID_HOME="$SDK"
+cmake --build build-android
+```
+
+The floor is API 24: a configure with a lower `ANDROID_PLATFORM` stops with an error naming it. `ANDROID_HOME` is the SDK root, given on the command line or taken from the environment variable of that name. A missing tool stops the configure, naming it, and for a piece of the SDK the `sdkmanager` package that provides it.
+
+### Declaring a program
+
+`retropp_add_program` declares a program, and the call reads the same on every platform:
+
+```cmake
+retropp_add_program(my-game PACKAGE com.mystudio.mygame LABEL "My Game" SOURCES src/main.cpp src/world.cpp)
+target_link_libraries(my-game PRIVATE retropp::engine)
+```
+
+On macOS, Windows and Linux it is `add_executable(my-game src/main.cpp src/world.cpp)` and nothing more — linking the platform, the language standard and the warnings stay your own lines, as with any target. On Android it declares the shared library `libmy-game.so` that SDL's activity loads, links the platform's entry into it (SDL calls the entry, and the entry calls your `main()`), and packages it as an APK. `PACKAGE` is the Android application id, required on every platform so the call is identical everywhere; `LABEL` is the name the launcher shows, the target name when omitted. Your `main()` is the same function on every platform.
+
+An `add_executable` target keeps building on Android as a plain executable; it is not packaged, and Android does not start it.
+
+### What the Android build produces
+
+For each program, `cmake --build build-android` writes `build-android/android/<target>.apk`, signed with the build tree's debug key (`build-android/android/debug.keystore`, generated on the first build). Two targets beside it reach a connected device or a running emulator:
+
+```sh
+cmake --build build-android --target install-my-game     # adb install -r build-android/android/my-game.apk
+cmake --build build-android --target start-my-game       # adb shell am start -W -n com.mystudio.mygame/.MainActivity
+```
+
+`main(argc, argv)` receives `app_process` as `argv[0]`, followed by the string array the launching intent carries as `args`. Started from the launcher or by `start-<target>`, a program receives no more than `argv[0]`; to pass arguments, start it with `adb`:
+
+```sh
+adb shell am start -W -n com.mystudio.mygame/.MainActivity --esa args first,second
+```
+
+What goes into the APK:
+
+- **One library.** SDL, the platform, the C++ runtime and the game are linked statically into `lib/arm64-v8a/lib<target>.so`. It exports only the names SDL's activity resolves (`SDL_main`, `JNI_OnLoad` and SDL's `Java_*` functions), so the linker drops everything those do not reach, and a Release build carries no debug information.
+- **Assets.** The [asset scan](assets-and-embedding.md) puts each LoadFromPath file in the APK's `assets/` tree at its logical path, and the loaders read it there through SDL's file stream; an Embed asset is baked into the library, as on every platform. A relative `assetRoot` stays relative on Android, and an absolute one is used as it is.
+- **Shaders.** Compiled to SPIR-V by the build machine's `glslang`; SDL's GPU runs them on Vulkan.
+- **SNES code.** The 65816 and SPC700 assemblers an Embed routine or the SNES sound driver runs at build time are the build machine's own, built by the configure under `build-android/host-tools/`.
+
+The platform's test binary builds for Android; its cases run from a desktop build. On Android a TLS stream does not come up: `tlsClient` and `tlsServer` answer `Status::Other`, as does `open` with a `TlsClientConfig` once its connection is made, and the configure prints `TLS stack: none`.
+
+In this repository `hello_world` and every example in its own directory are programs, each packaged as `org.retropp.examples.<name>`.
 
 ## Versioning
 

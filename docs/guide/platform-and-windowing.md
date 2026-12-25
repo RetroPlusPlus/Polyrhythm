@@ -313,7 +313,7 @@ struct Refresh {
 };
 ```
 
-On macOS 14 and later, `SdlPlatform` takes each refresh from a display link for its window (`CADisplayLink`, from the window's `NSWindow`): the frame is placed at the time the display shows it, `fromDisplay` is `true`, and a window dragged to a display with a different refresh rate re-paces on its own. Before each wait the renderer takes the drawable the frame draws into, and the window keeps two drawables, so at most one finished frame waits for the screen and the time from input to screen is one refresh. On every other platform, and while the link is paused (a minimized window), the body on `Platform` paces by timer: it sleeps to a monotonic deadline spaced by the refresh period (`nextFrameDeadline`, pure, in `pacing.h`) and places the frame at its wake.
+On macOS 14 and later, `SdlPlatform` takes each refresh from a display link for its window (`CADisplayLink`, from the window's `NSWindow`): the frame is placed at the time the display shows it, `fromDisplay` is `true`, and a window dragged to a display with a different refresh rate re-paces on its own. Before each wait the renderer takes the drawable the frame draws into, and the window keeps two drawables, so at most one finished frame waits for the screen and the time from input to screen is one refresh. On every other platform, and for a minimized or hidden window, the body on `Platform` paces by timer: it sleeps to a monotonic deadline spaced by the refresh period (`nextFrameDeadline`, pure, in `pacing.h`) and places the frame at its wake.
 
 The timer body is built from three `Platform` methods: `nowMonotonic()` (current monotonic time, same clock domain as the sleep), `displayRefreshPeriod()` (queried live each iteration, so dragging the window to a different-refresh monitor re-paces with no event handling; 60 Hz fallback), and `sleepPrecise()` (high-resolution sleep, no-op when ≤ 0). A backend with a display signal overrides `waitForRefresh()`. This is presentation pacing only; the sim's own catch-up clamp is `kMaxFrameTime`. The full rules are in [run-loop-and-timing.md](run-loop-and-timing.md#frame-pacing).
 
@@ -392,9 +392,7 @@ Concretely, `setActive` seeds these process-wide defaults from the config (what 
   `SpritePath::defaultTiming`.
 - **renderer fields** → `Renderer::defaultViewport` (`config.viewport`), `defaultSamplingMode` (`config.enhancements.sampling`), `defaultScaleMode` (`config.enhancements.scale`), `defaultPixelAspect` (`config.enhancements.pixelAspect`), `defaultInterpolation` (`config.interpolation`), `defaultEvaluationGrid` (`config.evaluationGrid`).
 - **`config.identity`** → `SaveStore::defaultIdentity` ([persistence.md](persistence.md)).
-- **`config.assetRoot`** → the asset root, resolved to an absolute path once (a relative/empty root joins
-  onto the executable directory, an absolute one is used as-is) so every LoadFromPath asset resolves the
-  same way ([assets-and-embedding.md](assets-and-embedding.md)).
+- **`config.assetRoot`** → the asset root, resolved to an absolute path once (a relative/empty root joins onto the executable directory — on Android it stays relative, the APK's asset tree — an absolute one is used as-is) so every LoadFromPath asset resolves against that one root ([assets-and-embedding.md](assets-and-embedding.md)).
 - **`config.workers`** → `WorkerPool::defaultWorkers`, the worker count of a `WorkerPool` made without
   one. Unset, the pool takes its count from the machine; a value is used as given, zero included, and
   at zero every batch runs on the thread that collects it ([worker-pool.md](worker-pool.md)).

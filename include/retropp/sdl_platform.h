@@ -173,11 +173,12 @@ public:
     void sleepPrecise(std::chrono::nanoseconds duration) override;
 
     // The refresh the host waits for. On Metal it first has the renderer take the drawable the next frame draws
-    // into (frame_acquire.h), waiting until the display has one free. While the window's display link runs (macOS 14 and later), it waits
-    // for the display's next refresh, up to two refresh periods: displayAt is the time the display reports
-    // for the frame being prepared, frameTime the time since the previous refresh — refreshes that went by
-    // while the host was busy are spanned — and fromDisplay is true. On a timeout (a paused link, as for a
-    // minimized window) and on a platform with no link, it is Platform::waitForRefresh()'s timer frame.
+    // into (frame_acquire.h), waiting until the display has one free. While the window's display link runs
+    // (macOS 14 and later) and the window is shown, it waits for the display's next refresh still to come,
+    // however late the link's callback runs: displayAt is the time the display reports for the frame being
+    // prepared, frameTime the time since the previous refresh — refreshes the host was too late for are
+    // spanned — and fromDisplay is true. A minimized or hidden window, a quarter second with no refresh at all,
+    // and a platform with no link take Platform::waitForRefresh()'s timer frame.
     [[nodiscard]] Refresh waitForRefresh() override;
 
     // The machine's logical cores (SDL_GetNumLogicalCPUCores), 0 when SDL cannot tell. Threads start

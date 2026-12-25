@@ -24,6 +24,7 @@ namespace retropp {
 // project-relative asset tree — EngineConfig::setActive resolves it to an ABSOLUTE path once (so the
 // executable/base-dir join happens in exactly one place), defaulting to the executable directory and
 // overridable (the project root during development, the extracted-asset directory for a shipped game).
+// On Android the root is the APK's asset tree, addressed by the logical path itself.
 [[nodiscard]] const std::filesystem::path& assetRoot() noexcept;
 void setAssetRoot(std::filesystem::path absoluteRoot);
 
