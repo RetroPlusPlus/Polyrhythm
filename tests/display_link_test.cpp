@@ -1,7 +1,9 @@
 // SdlPlatform's refresh from the display: on a machine whose window has a display link (macOS 14 and later,
-// with a display behind the window), each refresh comes from the display at its own period, and the frame it
-// announces reaches the screen soon after the wait returns. Where no display drives a link — a headless
-// runner, or a platform that paces by timer — the case says so and skips.
+// with a display behind the window), each refresh comes from the display, at least about one of the display's
+// periods after the one before it — more when the process was too late for a refresh — with a frame time that
+// is exactly that span, and the frame it announces reaches the screen after the wait returns, within two
+// periods. Where no display drives a link — a headless runner, or a platform that paces by timer — the case
+// says so and skips.
 
 #include <gtest/gtest.h>
 
@@ -31,7 +33,7 @@ TEST(DisplayLink, RefreshesComeFromTheDisplayAtItsPeriod) {
         EXPECT_TRUE(refresh.fromDisplay) << "refresh " << i;
         EXPECT_GT(refresh.displayAt, previous) << "refresh " << i;
         EXPECT_GE(refresh.frameTime, period * 9 / 10) << "refresh " << i;
-        EXPECT_LE(refresh.frameTime, period * 11 / 10) << "refresh " << i;
+        if (i > 0) EXPECT_EQ(refresh.frameTime, refresh.displayAt - previous) << "refresh " << i;
         EXPECT_GE(ahead, std::chrono::nanoseconds::zero()) << "refresh " << i;
         EXPECT_LE(ahead, period * 2) << "refresh " << i;
         previous = refresh.displayAt;

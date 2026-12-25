@@ -881,18 +881,35 @@ Refresh SdlPlatform::waitForRefresh() {
     // the wait below returns at once; otherwise it waits for the next one.
     acquireFrame();
 
-    // Two refresh periods: long enough that a running link always answers first, short enough that a
-    // paused one (a minimized window) leaves the loop paced and its quit path alive.
-    const std::optional<std::chrono::nanoseconds> target = displayLink_.wait(displayRefreshPeriod() * 2);
-    if (!target) return Platform::waitForRefresh();
-
-    const std::chrono::nanoseconds displayAt = *target - offset_;
-    std::chrono::nanoseconds       frameTime{};
-    if (lastRefreshAt_ != std::chrono::nanoseconds::min() && displayAt > lastRefreshAt_) {
-        frameTime = displayAt - lastRefreshAt_;
+    // A window's display link does not fire for a window on no display, which a minimized or hidden window is,
+    // so that window paces by timer.
+    if ((SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) != 0) {
+        return Platform::waitForRefresh();
     }
-    lastRefreshAt_ = displayAt;
-    return Refresh{.displayAt = displayAt, .frameTime = frameTime, .fromDisplay = true};
+
+    // A shown window waits for the display, however late the link's callback runs on a busy machine. A quarter
+    // second with no refresh at all ends the wait with a timer frame, so the loop's quit path stays alive if the
+    // display stops driving a window SDL reports shown.
+    constexpr std::chrono::nanoseconds kLinkSilence = std::chrono::milliseconds{250};
+    const std::chrono::nanoseconds     deadline     = nowMonotonic() + kLinkSilence;
+    for (;;) {
+        const std::chrono::nanoseconds                remaining = deadline - nowMonotonic();
+        const std::optional<std::chrono::nanoseconds> target =
+            remaining > std::chrono::nanoseconds::zero() ? displayLink_.wait(remaining) : std::nullopt;
+        if (!target) return Platform::waitForRefresh();
+
+        // A refresh whose time has gone by, or that is not past the previous frame's, cannot show this frame;
+        // the next refresh does, and its frame time spans the ones the host was too late for.
+        const std::chrono::nanoseconds displayAt = *target - offset_;
+        if (displayAt <= nowMonotonic()) continue;
+        if (lastRefreshAt_ != std::chrono::nanoseconds::min() && displayAt <= lastRefreshAt_) continue;
+
+        const std::chrono::nanoseconds frameTime =
+            lastRefreshAt_ == std::chrono::nanoseconds::min() ? std::chrono::nanoseconds::zero()
+                                                              : displayAt - lastRefreshAt_;
+        lastRefreshAt_ = displayAt;
+        return Refresh{.displayAt = displayAt, .frameTime = frameTime, .fromDisplay = true};
+    }
 }
 
 #if !defined(__APPLE__)
