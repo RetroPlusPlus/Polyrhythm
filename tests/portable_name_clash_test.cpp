@@ -59,6 +59,9 @@ TEST_F(PortableNameClashTest, AFileNamedForTheApplicationIsLeftBesideIt) {
 }
 
 TEST_F(PortableNameClashTest, ThePerUserDirectoryKeepsTheApplicationsName) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "On Android the per-user directory is the app's own storage, the same for every identity.";
+#endif
     // An identity of its own, so removing what it made touches no other case's directory.
     const AppIdentity id{.organization = "RetroppTest", .application = "PortableNameClashPerUser"};
     const fs::path perUser = withoutTrailingSeparator(detail::userDataDirAt(app_, id, {.allowFile = false}));

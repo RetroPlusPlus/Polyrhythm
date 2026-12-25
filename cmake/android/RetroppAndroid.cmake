@@ -8,7 +8,8 @@
 #
 # retropp_android_apk(<target> PACKAGE <id> LABEL <text>), which retropp_add_program calls for every program
 # on Android, turns the program's shared library into build/android/<target>.apk:
-#   1. the manifest, the activity and the label are written from the templates beside this file;
+#   1. the manifest, the activity and the label are written from the templates beside this file; the manifest
+#      declares the vibration and network permissions;
 #   2. aapt2 compiles the label and links the manifest against android.jar, which writes R.java;
 #   3. javac compiles SDL's Java classes, the activity and R.java; jar and d8 turn them into classes.dex;
 #   4. the stripped library goes to lib/<abi>/, beside classes.dex and the assets/ tree the asset scan fills
@@ -16,7 +17,10 @@
 #   5. zipalign aligns it and apksigner signs it with the build's debug keystore.
 # Beside it, install-<target> runs adb install -r on the APK, and start-<target> starts the program's activity
 # on the connected device or emulator. A program's main(argc, argv) receives the string array the launching
-# intent carries as "args": adb shell am start -W -n <package>/.MainActivity --esa args <a>,<b>.
+# intent carries as "args": adb shell am start -W -n <package>/.MainActivity --esa args <a>,<b>, and what it
+# prints to stdout and stderr is in the system log under those tags, with "retropp: main returned <N>" after
+# it. cmake/android/RunOnDevice.cmake installs a program, starts it with its arguments and reads its log in
+# one step, for a program's test row.
 
 set(RETROPP_ANDROID_COMPILE_SDK 35 CACHE INTERNAL "The Android platform an APK is compiled against")
 set(RETROPP_ANDROID_TARGET_SDK  35 CACHE INTERNAL "The Android platform an APK targets")

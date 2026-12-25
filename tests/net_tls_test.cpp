@@ -207,6 +207,9 @@ testing::AssertionResult bringUp(std::unique_ptr<Stream> clientCarrier,
 }
 
 TEST(NetTls, HandshakeCompletesOverLoopback) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -220,6 +223,9 @@ TEST(NetTls, HandshakeCompletesOverLoopback) {
 }
 
 TEST(NetTls, BytesRoundTripThroughTls) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -236,6 +242,9 @@ TEST(NetTls, BytesRoundTripThroughTls) {
 }
 
 TEST(NetTls, AnUntrustedCertificateIsRefused) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -251,6 +260,9 @@ TEST(NetTls, AnUntrustedCertificateIsRefused) {
 }
 
 TEST(NetTls, TlsCarriesTheInProcessTransport) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(inProcessPair("tls in process", clientCarrier, serverCarrier));
@@ -268,6 +280,9 @@ TEST(NetTls, TlsCarriesTheInProcessTransport) {
 }
 
 TEST(NetTls, HandshakeResumesAfterWouldBlock) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -287,6 +302,9 @@ TEST(NetTls, HandshakeResumesAfterWouldBlock) {
 }
 
 TEST(NetTls, PartialRecordsReassembleThroughTls) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -311,6 +329,9 @@ TEST(NetTls, PartialRecordsReassembleThroughTls) {
 }
 
 TEST(NetTls, ClosedIsAStableStateThroughTls) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -338,6 +359,9 @@ TEST(NetTls, ClosedIsAStableStateThroughTls) {
 }
 
 TEST(NetTls, TheFixtureCertificateHasLifeLeft) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     const std::vector<std::byte> pinned = readFixture("loopback-cert.der");
     ASSERT_FALSE(pinned.empty());
 

@@ -258,7 +258,19 @@ cmake --build build-android --target install-retropp-hello-world
 cmake --build build-android --target start-retropp-hello-world
 ```
 
-"Hello, world!" appears on the emulator's screen. `adb logcat` shows what the program logs. [build-and-consume.md § Android](build-and-consume.md#android) covers declaring your own program and what the APK holds.
+"Hello, world!" appears on the emulator's screen, and `adb logcat` shows what the program logs.
+
+The platform's own tests run on the emulator from the same tree:
+
+```sh
+ctest --test-dir build-android -E 'HoldsHardwareCadenceLive|NetTlsTrustRoots' --output-on-failure
+ctest --test-dir build-android -R HoldsHardwareCadenceLive --extra-verbose
+ctest --test-dir build-android -R NetTlsTrustRoots --extra-verbose
+```
+
+The first runs every case in one process on the device as the row `retroppengine-tests.Sweep`, then each example program in turn — the device answers one program at a time, so the rows run one after another; the other two run the cadence programs and the trust-root cases. A program's output is in `adb logcat -s stdout:* stderr:* retropp:*` as it runs, and in `build-android/android/logs/<row>.log` after, where the sweep's log ends with gtest's count of cases run, passed and skipped.
+
+[build-and-consume.md § Android](build-and-consume.md#android) covers declaring your own program and what the APK holds.
 
 ---
 

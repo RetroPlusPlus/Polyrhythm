@@ -25,8 +25,10 @@ if(ANDROID)
     add_link_options($<$<CONFIG:Release>:-Wl,--strip-debug>)
     # A program's entry on Android (src/android_entry.c), compiled once here, where C is enabled, and linked
     # into every program by retropp_add_program, so it reaches a game's program even when the game's own
-    # project() names only CXX.
+    # project() names only CXX. It asks SDL for the app's cache directory, so it compiles against SDL's
+    # headers; the program links SDL with the engine.
     add_library(retropp-android-entry OBJECT src/android_entry.c)
+    target_link_libraries(retropp-android-entry PRIVATE SDL3::SDL3)
 endif()
 
 # ── Lean by default: optimized + stripped ───────────────────────────────────────
@@ -965,9 +967,11 @@ endfunction()
 # the program is the shared library SDL's activity loads: the sources plus src/android_entry.c (whose SDL_main
 # forwards to the game's main()), linked with an export list that keeps only the names SDL's activity
 # resolves, so the linker drops everything else, stripped after the link, then packaged as
-# build/android/<target>.apk with install-<target> and start-<target> beside it. PACKAGE is the application
-# id on Android (com.mystudio.mygame) and is required everywhere so the call reads the same on every
-# platform; LABEL is the name the launcher shows and defaults to the target name.
+# build/android/<target>.apk with install-<target> and start-<target> beside it; the entry writes what the
+# program prints to stdout and stderr to the system log, so the library links Android's log library. PACKAGE
+# is the application id on Android (com.mystudio.mygame) and is required everywhere so the call reads the
+# same on every platform; the target carries it as its RETROPP_ANDROID_PACKAGE property, which
+# retropp_add_program_test reads. LABEL is the name the launcher shows and defaults to the target name.
 function(retropp_add_program _target)
     cmake_parse_arguments(PARSE_ARGV 1 _retropp_prog "" "PACKAGE;LABEL" "SOURCES")
     if(NOT _retropp_prog_PACKAGE)
@@ -984,6 +988,7 @@ function(retropp_add_program _target)
         target_compile_options(${_target} PRIVATE $<$<CONFIG:Release>:-g0>)
         target_link_options(${_target} PRIVATE
             "-Wl,--version-script=${RETROPP_ENGINE_SOURCE_DIR}/cmake/android/exports.map")
+        target_link_libraries(${_target} PRIVATE log)
         add_custom_command(TARGET ${_target} POST_BUILD
             COMMAND "${CMAKE_STRIP}" --strip-unneeded "$<TARGET_FILE:${_target}>"
             COMMENT "Stripping ${_target}"
@@ -991,6 +996,41 @@ function(retropp_add_program _target)
         retropp_android_apk(${_target} PACKAGE "${_retropp_prog_PACKAGE}" LABEL "${_retropp_prog_LABEL}")
     else()
         add_executable(${_target} ${_retropp_prog_SOURCES})
+    endif()
+    set_property(TARGET ${_target} PROPERTY RETROPP_ANDROID_PACKAGE "${_retropp_prog_PACKAGE}")
+endfunction()
+
+# retropp_add_program_test(NAME <name> TARGET <target> [ARGS <args…>] [FORWARD_ENV <names…>]): one ctest row
+# that runs a program declared by retropp_add_program, the same line on every platform. On macOS, Windows and
+# Linux it is add_test(NAME <name> COMMAND <target> <args…>): the program's executable with its arguments. On
+# Android the row runs cmake/android/RunOnDevice.cmake, which installs build/android/<target>.apk on the
+# connected device or emulator, starts it with the arguments, waits for main to return and exits with its
+# status, so SKIP_RETURN_CODE and a pass or failure read as they do on the desktop; what the program prints
+# is read from the system log, shown in the row's output and written to build/android/logs/<name>.log. A
+# device runs one program at a time, so every such row runs serially and holds the android_device lock.
+# FORWARD_ENV names environment variables that, when set where ctest runs, the program receives as
+# --env NAME=VALUE arguments ahead of its own, since a program on the device has no environment of the
+# build machine's; it is read on Android only.
+function(retropp_add_program_test)
+    cmake_parse_arguments(PARSE_ARGV 0 _retropp_pt "" "NAME;TARGET" "ARGS;FORWARD_ENV")
+    if(NOT _retropp_pt_NAME OR NOT _retropp_pt_TARGET)
+        message(FATAL_ERROR "retropp_add_program_test: NAME <name> and TARGET <target> are required")
+    endif()
+    if(ANDROID)
+        string(REPLACE ";" "\\;" _retropp_pt_args "${_retropp_pt_ARGS}")
+        string(REPLACE ";" "\\;" _retropp_pt_env "${_retropp_pt_FORWARD_ENV}")
+        add_test(NAME ${_retropp_pt_NAME}
+                 COMMAND ${CMAKE_COMMAND}
+                         -DADB=${RETROPP_ANDROID_ADB}
+                         -DAPK=${CMAKE_BINARY_DIR}/android/${_retropp_pt_TARGET}.apk
+                         -DPACKAGE=$<TARGET_PROPERTY:${_retropp_pt_TARGET},RETROPP_ANDROID_PACKAGE>
+                         "-DARGS=${_retropp_pt_args}"
+                         "-DFORWARD_ENV=${_retropp_pt_env}"
+                         -DLOG=${CMAKE_BINARY_DIR}/android/logs/${_retropp_pt_NAME}.log
+                         -P ${RETROPP_ENGINE_SOURCE_DIR}/cmake/android/RunOnDevice.cmake)
+        set_tests_properties(${_retropp_pt_NAME} PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK android_device)
+    else()
+        add_test(NAME ${_retropp_pt_NAME} COMMAND ${_retropp_pt_TARGET} ${_retropp_pt_ARGS})
     endif()
 endfunction()
 
@@ -1918,7 +1958,7 @@ if(RETROPP_BUILD_TESTS)
     retropp_set_warnings(retropp-registry-linkage-fixture)
     retropp_autocompile_shaders(retropp-registry-linkage-fixture)
 
-    add_executable(retroppengine-tests
+    retropp_add_program(retroppengine-tests PACKAGE org.retropp.tests LABEL "Polyrhythm tests" SOURCES
         tests/smoke_test.cpp
         tests/run_loop_test.cpp
         tests/timing_test.cpp
@@ -2140,9 +2180,26 @@ if(RETROPP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR})
     # image_test.cpp reads the committed PNG fixtures + the shipped demo asset from the source
     # tree (headless, pure CPU).
-    target_compile_definitions(retroppengine-tests PRIVATE
-        RETROPP_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
-        RETROPP_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
+    if(ANDROID)
+        # On Android the fixtures ride in the APK's assets and tests/android_main.cpp unpacks them into the
+        # app's data directory before the first case; the two roots below name where they land.
+        target_sources(retroppengine-tests PRIVATE tests/android_main.cpp)
+        target_compile_definitions(retroppengine-tests PRIVATE
+            RETROPP_FIXTURES_DIR="/data/data/org.retropp.tests/unpacked/tests/fixtures"
+            RETROPP_ASSETS_DIR="/data/data/org.retropp.tests/unpacked/examples/assets")
+        set(_retropp_test_apk_assets "${CMAKE_BINARY_DIR}/android/retroppengine-tests/assets")
+        add_custom_command(TARGET retroppengine-tests POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures" "${_retropp_test_apk_assets}/tests/fixtures"
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/examples/assets" "${_retropp_test_apk_assets}/examples/assets"
+            COMMENT "Copying the test fixtures into retroppengine-tests' APK assets"
+            VERBATIM)
+    else()
+        target_compile_definitions(retroppengine-tests PRIVATE
+            RETROPP_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+            RETROPP_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
+    endif()
     # Which stack the TLS cases exercise here, named in the configure log so a job says what it ran
     # against rather than only that it passed.
     message(STATUS "TLS stack: ${RETROPP_TLS_STACK}")
@@ -2158,8 +2215,13 @@ if(RETROPP_BUILD_TESTS)
         retropp::testkit
         retropp-registry-linkage-fixture
         snaggletooth_cpu65816
-        snaggletooth_spc700
-        GTest::gtest_main)
+        snaggletooth_spc700)
+    # gtest's own main on the desktop; on Android tests/android_main.cpp is the program's main.
+    if(ANDROID)
+        target_link_libraries(retroppengine-tests PRIVATE GTest::gtest)
+    else()
+        target_link_libraries(retroppengine-tests PRIVATE GTest::gtest_main)
+    endif()
     # custom_stage_test drives the probe shader's generated packer DIRECTLY (device-free) — it has no
     # registerPostProcessStage(...) call for the scan to discover — so its shader is declared explicitly
     # here (the EXTRA-path arg), compiled + reflected so pack_effect_probe_frag + the .offset/.strength
@@ -2201,9 +2263,18 @@ if(RETROPP_BUILD_TESTS)
     # discovers and compiles (the DECLARED twin additionally emits its batched variant from its pragma).
 
     include(GoogleTest)
-    # Discovery runs the test binary on the build machine, so it runs only where the build machine can run
-    # what it built.
-    if(NOT CMAKE_CROSSCOMPILING)
+    # Discovery runs the test binary on the build machine, so a cross build registers its cases as two rows
+    # that run the program on the connected device, split where CI's steps split them.
+    if(CMAKE_CROSSCOMPILING)
+        retropp_add_program_test(NAME retroppengine-tests.Sweep TARGET retroppengine-tests
+            ARGS --gtest_filter=-NetTlsTrustRoots*
+                 --gtest_output=xml:/data/data/org.retropp.tests/results/sweep.xml
+            FORWARD_ENV RETROPP_CAPTURE_GOLDEN)
+        retropp_add_program_test(NAME retroppengine-tests.NetTlsTrustRoots TARGET retroppengine-tests
+            ARGS --gtest_filter=NetTlsTrustRoots*
+                 --gtest_output=xml:/data/data/org.retropp.tests/results/trust-roots.xml
+            FORWARD_ENV RETROPP_CAPTURE_GOLDEN)
+    else()
         gtest_discover_tests(retroppengine-tests)
     endif()
 
@@ -2242,6 +2313,12 @@ if(RETROPP_BUILD_TESTS)
     elseif(APPLE)
         set(_retropp_net_symbols "connectstream,security.framework")
         set(_retropp_net_probe retropp)
+    elseif(ANDROID)
+        # The programs are stripped on Android, so no symbol of the seam's is in the image; the sockets are
+        # in libc, and the image's import table keeps the name of each libc function it calls. getsockopt is
+        # called by the socket file alone. The TLS seam there calls no library, so it has no needle.
+        set(_retropp_net_symbols "getsockopt")
+        set(_retropp_net_probe retropp)
     else()
         set(_retropp_net_symbols "connectstream,libssl")
         set(_retropp_net_probe retropp)
@@ -2269,6 +2346,9 @@ if(RETROPP_BUILD_TESTS)
     elseif(APPLE)
         set(_retropp_net_socket_needle "connectstream")
         set(_retropp_net_tls_needle "security.framework")
+    elseif(ANDROID)
+        set(_retropp_net_socket_needle "getsockopt")
+        set(_retropp_net_tls_needle "none")
     else()
         set(_retropp_net_socket_needle "connectstream")
         set(_retropp_net_tls_needle "libssl")
@@ -2288,6 +2368,10 @@ if(RETROPP_BUILD_TESTS)
                      -DSYMBOL=${_retropp_net_tls_needle}
                      -DPROBE=${_retropp_net_probe}
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/net_linkage.cmake)
+    if(ANDROID)
+        set_tests_properties(net_linkage_plain_stream_has_no_tls
+                             PROPERTIES SKIP_REGULAR_EXPRESSION "net linkage SKIPPED")
+    endif()
 
     # The same program carries no link: a link and its thread are in the test binary, which names them, and
     # not in a program that opens streams alone. The needle is the name the compiler records for the type of
@@ -2480,14 +2564,15 @@ if(RETROPP_BUILD_TESTS)
                          WorkerPoolJob.AJobCapturingReferencesCompiles
                          PROPERTIES RESOURCE_LOCK retropp_build_tree)
 
-    # A warm pool allocates nothing on the thread that submits and collects. Its own executable, because
+    # A warm pool allocates nothing on the thread that submits and collects. Its own program, because
     # it replaces the global operator new and operator delete to count each thread's allocations.
-    add_executable(worker_pool_allocation tests/worker_pool_allocation.cpp)
+    retropp_add_program(worker_pool_allocation PACKAGE org.retropp.tests.worker_pool_allocation
+                        LABEL "Worker pool allocation" SOURCES tests/worker_pool_allocation.cpp)
     target_compile_features(worker_pool_allocation PRIVATE cxx_std_20)
     target_include_directories(worker_pool_allocation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_link_libraries(worker_pool_allocation PRIVATE retropp::engine)
     retropp_set_warnings(worker_pool_allocation)
-    add_test(NAME WorkerPoolAllocation.AWarmPoolAllocatesNothing COMMAND worker_pool_allocation)
+    retropp_add_program_test(NAME WorkerPoolAllocation.AWarmPoolAllocatesNothing TARGET worker_pool_allocation)
 endif()
 
 # ── Runnable example hosts (mode 1 only by default) ──────────────────────────────
@@ -2788,8 +2873,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # window the demo prints the reason and exits 77, reported as skipped. Deterministic coverage of
     # the same rules is source_capture_test's.
     target_include_directories(retropp-input_probe-demo PRIVATE "${RETROPP_ENGINE_SOURCE_DIR}")
-    add_test(NAME InputProbeExample.Verify
-             COMMAND retropp-input_probe-demo --verify)
+    retropp_add_program_test(NAME InputProbeExample.Verify TARGET retropp-input_probe-demo ARGS --verify)
     set_tests_properties(InputProbeExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
 
     # ── Render-stats demo — a 1080p load bench behind a hi-fi deck. Nine controls each load a different
@@ -3000,8 +3084,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # device with no window, it draws the demo's own frame and checks every blended pixel against the CPU
     # mirror. On Windows on ARM, whose runner has no GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(blend_mode_demo)
-    add_test(NAME BlendModeExample.Verify
-             COMMAND retropp-blend_mode_demo-demo --verify)
+    retropp_add_program_test(NAME BlendModeExample.Verify TARGET retropp-blend_mode_demo-demo ARGS --verify)
     set_tests_properties(BlendModeExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
 
     # ── Color-effects demo — day/night, flash, fade, tints, and an exposure lift, all as ColorFill +
@@ -3018,8 +3101,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # and checks the holes against the frame without the grade and every graded pixel against the CPU
     # mirror. On Windows on ARM, whose runner has no GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(color_parity_demo)
-    add_test(NAME ColorParityExample.Verify
-             COMMAND retropp-color_parity_demo-demo --verify)
+    retropp_add_program_test(NAME ColorParityExample.Verify TARGET retropp-color_parity_demo-demo ARGS --verify)
     set_tests_properties(ColorParityExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
 
     # ── Sprite-blend demo — per-sprite Sprite::blend: a hero disc drifts across a scene carrying a Multiply
@@ -3028,8 +3110,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # frame and checks every blended pixel against the CPU mirror. On Windows on ARM, whose runner has no
     # GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(sprite_blend_demo)
-    add_test(NAME SpriteBlendExample.Verify
-             COMMAND retropp-sprite_blend_demo-demo --verify)
+    retropp_add_program_test(NAME SpriteBlendExample.Verify TARGET retropp-sprite_blend_demo-demo ARGS --verify)
     set_tests_properties(SpriteBlendExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
     retropp_add_example(sprite_effects_demo)
 
@@ -3056,8 +3137,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # reads every color back exactly in the picture and at its swatch, and that the store does not grow. On
     # Windows on ARM, whose runner has no GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(palette_update)
-    add_test(NAME PaletteUpdateExample.Verify
-             COMMAND retropp-palette_update-demo --verify)
+    retropp_add_program_test(NAME PaletteUpdateExample.Verify TARGET retropp-palette_update-demo ARGS --verify)
     set_tests_properties(PaletteUpdateExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
 
     # ── Image-layer demo — a truecolor planet, loaded once with loadImage and shown on a raster layer over
@@ -3070,8 +3150,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # an id nobody minted. On Windows on ARM, whose runner has no GPU device, it exits 77 and the case
     # counts as skipped.
     retropp_add_example(image_layer)
-    add_test(NAME ImageLayerExample.Verify
-             COMMAND retropp-image_layer-demo --verify)
+    retropp_add_program_test(NAME ImageLayerExample.Verify TARGET retropp-image_layer-demo ARGS --verify)
     set_tests_properties(ImageLayerExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
 
     # ── Atlas-release demo — four scenes of four sheets each, shown as a 2×2 of tile layers; SPACE goes to
@@ -3083,8 +3162,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # store its size, and a sheet taller than the store can be to throw. On Windows on ARM, whose runner has
     # no GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(atlas_release)
-    add_test(NAME AtlasReleaseExample.Verify
-             COMMAND retropp-atlas_release-demo --verify)
+    retropp_add_program_test(NAME AtlasReleaseExample.Verify TARGET retropp-atlas_release-demo ARGS --verify)
     set_tests_properties(AtlasReleaseExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
 
     # ── Fractional-scaling demo — a Super NES-sized picture in a window of no whole multiple, filled at the
@@ -3180,8 +3258,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # GPU device; where SDL cannot open a window the demo prints the reason and exits 77, reported as
     # skipped.
     target_include_directories(retropp-worker_pool-demo PRIVATE "${RETROPP_ENGINE_SOURCE_DIR}")
-    add_test(NAME WorkerPoolExample.Verify
-             COMMAND retropp-worker_pool-demo --verify)
+    retropp_add_program_test(NAME WorkerPoolExample.Verify TARGET retropp-worker_pool-demo ARGS --verify)
     set_tests_properties(WorkerPoolExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
 
     # ── Ferryman — a hybrid arcade game (open-sea rescue-and-carry × a toned-down bullet hell):
@@ -3260,48 +3337,40 @@ if(RETROPP_BUILD_EXAMPLES)
     # is CI-checked with the printed measurements captured in the test log. Deterministic coverage
     # of the same machinery is rom_run_test's.
     retropp_add_example(rom_run)
-    add_test(NAME RomRunExample.HoldsHardwareCadenceLive
-             COMMAND retropp-rom_run-demo --verify)
+    retropp_add_program_test(NAME RomRunExample.HoldsHardwareCadenceLive TARGET retropp-rom_run-demo ARGS --verify)
 
     # ── Machine state — a Game Boy cartridge in a window, with a key that takes the machine's whole
     # state and a key that puts it back. With --verify it runs headless: a state put back gives the
     # same bytes, the frames and the sound after a restore are the first run's, a machine that has
     # never run carries on from a state, and bytes that are not its own are refused.
     retropp_add_example(gb_machine_state)
-    add_test(NAME GbMachineStateExample.Verify
-             COMMAND retropp-gb_machine_state-demo --verify)
+    retropp_add_program_test(NAME GbMachineStateExample.Verify TARGET retropp-gb_machine_state-demo ARGS --verify)
 
-    add_test(NAME SnesPlayerExample.HoldsHardwareCadenceLive
-             COMMAND retropp-snes_player-demo --verify)
+    retropp_add_program_test(NAME SnesPlayerExample.HoldsHardwareCadenceLive TARGET retropp-snes_player-demo ARGS --verify)
 
     # The SNES co-execution demo, headless: it declares its four places on the demo cartridge, advances
     # it a tick at a time, round-trips a palette word and the sprite's X, and checks that a step patched
     # into the image moves the sprite that far a frame; it exits nonzero on any miss. Deterministic
     # coverage of the same verbs is snes_backend_places_test's and snes_regions_test's.
-    add_test(NAME SnesCoexecutionExample.Verify
-             COMMAND retropp-snes_coexecution-demo --verify)
-    add_test(NAME SnesMachineStateExample.Verify
-             COMMAND retropp-snes_machine_state-demo --verify)
+    retropp_add_program_test(NAME SnesCoexecutionExample.Verify TARGET retropp-snes_coexecution-demo ARGS --verify)
+    retropp_add_program_test(NAME SnesMachineStateExample.Verify TARGET retropp-snes_machine_state-demo ARGS --verify)
 
     # The SNES sound driver demo, headless on a capture sink: it hosts the driver, plays a song, the effect
     # and a fade through the handle, and checks what the driver publishes and what the output carries; it
     # exits nonzero on any miss. Deterministic coverage of the resident verbs is snes_backend_driver_test's.
-    add_test(NAME SnesDriverExample.Verify
-             COMMAND retropp-snes_driver-demo --verify)
+    retropp_add_program_test(NAME SnesDriverExample.Verify TARGET retropp-snes_driver-demo ARGS --verify)
 
     # The SNES audio-unit demo, headless: the game greets the boot program on the ports, loads a sample into
     # audio RAM, sets the S-DSP up through its registers, keys a voice on and hears it, and keys it off; it
     # exits nonzero on any miss. Deterministic coverage of the same places is snes_apu_places_test's.
-    add_test(NAME SnesApuExample.Verify
-             COMMAND retropp-snes_apu-demo --verify)
+    retropp_add_program_test(NAME SnesApuExample.Verify TARGET retropp-snes_apu-demo ARGS --verify)
 
     # The SNES sampler demo, headless on a listening sink: a one-shot audio file cued through the chip
     # sounds and plays out, the looping .brr with an echo keeps sounding until its voice is stopped, two
     # voices cued together stop with stop(), and a six-second file longer than audio RAM plays through
     # with its silences where the file has them; it exits nonzero on any miss. Deterministic coverage of
     # the same path is snes_sampler_test's and snes_stream_test's.
-    add_test(NAME SnesSamplerExample.Verify
-             COMMAND retropp-snes_sampler-demo --verify)
+    retropp_add_program_test(NAME SnesSamplerExample.Verify TARGET retropp-snes_sampler-demo ARGS --verify)
 
     # ── Guest-escape demo — a running cartridge hands control to native code and carries on.
     # Authors a cartridge whose loop calls its own routine every frame, hosts it and run()s it, then
@@ -3316,8 +3385,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # exits nonzero otherwise. Deterministic coverage of the same machinery is guest_escape_test's
     # and sameboy_escape_test's.
     retropp_add_example(guest_escape)
-    add_test(NAME GuestEscapeExample.EscapesAndAnswersARunningCartridge
-             COMMAND retropp-guest_escape-demo --verify)
+    retropp_add_program_test(NAME GuestEscapeExample.EscapesAndAnswersARunningCartridge TARGET retropp-guest_escape-demo ARGS --verify)
 
     # ── Guest-nesting demo — native code calling INTO the cartridge, and giving the guest back.
     # Authors a cartridge with three routines of its own — a damage rule its loop asks every frame, a
@@ -3332,8 +3400,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # and exits nonzero otherwise. Deterministic coverage of the same machinery is
     # guest_nesting_test's and sameboy_nesting_test's.
     retropp_add_example(guest_nesting)
-    add_test(NAME GuestNestingExample.CallsTheCartridgesOwnRoutines
-             COMMAND retropp-guest_nesting-demo --verify)
+    retropp_add_program_test(NAME GuestNestingExample.CallsTheCartridgesOwnRoutines TARGET retropp-guest_nesting-demo ARGS --verify)
 
     # ── Co-execution demo — the whole seam in one program, on one panel, while it runs.
     # Authors one cartridge — a loop that walks a marker by a step it reads from its own ROM, asks
@@ -3367,8 +3434,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # sends to the broadcast address, reads a closed peer as closed and reads --join's argument, with no
     # window and no GPU device, on every platform.
     retropp_add_example(lan_link)
-    add_test(NAME LanLinkExample.Verify
-             COMMAND retropp-lan_link-demo --verify)
+    retropp_add_program_test(NAME LanLinkExample.Verify TARGET retropp-lan_link-demo ARGS --verify)
 
     # ── Link room — one server with no window and any number of windowed copies that dial it; each player's
     # square moves on every screen. --serve [port] runs the server: a link listening on a TCP port, ticked by a run
@@ -3377,8 +3443,7 @@ if(RETROPP_BUILD_EXAMPLES)
     # a window that dials it. --verify runs a server and three copies on the loopback in one process, with no
     # window and no GPU device, on every platform.
     retropp_add_example(link_room)
-    add_test(NAME LinkRoomExample.Verify
-             COMMAND retropp-link_room-demo --verify)
+    retropp_add_program_test(NAME LinkRoomExample.Verify TARGET retropp-link_room-demo ARGS --verify)
 endif()
 
 # ── Reflect the accumulated custom shaders into ScreenSpaceEffect's param union ──

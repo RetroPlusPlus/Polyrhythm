@@ -632,3 +632,130 @@ jobs:
         with:
           name: golden-windows-arm64
           path: tests/fixtures/golden/
+
+  # ── Android (ericmacmini, emulator) ─────────────────────────────────────────
+  # needs: build-windows-arm64 so the M1 Mac Mini host serializes its ARM64 jobs: it hosts the two VMs and
+  # the emulator, and runs one at a time. The Mac builds the Android tree with the NDK, boots an arm64
+  # emulator with no window, and runs the same three ctest steps as every other job; each program's test row
+  # installs its APK on the emulator and runs it there (cmake/android/RunOnDevice.cmake).
+  build-android:
+    name: Android (ericmacmini, emulator)
+    runs-on: [self-hosted, macOS, ARM64]
+    needs: build-windows-arm64
+    if: ${{ always() }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # The SDK, the NDK, the emulator and the JDK, where environment-setup.md § Android installs them; the
+      # step is red, naming the piece, when one is missing.
+      - name: The Android SDK and JDK are in scope
+        run: |
+          ANDROID_HOME="$HOME/Library/Android/sdk"
+          JAVA_HOME=$(/usr/libexec/java_home -v 21)
+          for piece in "$ANDROID_HOME/platform-tools/adb" "$ANDROID_HOME/emulator/emulator" \
+                       "$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+                       "$ANDROID_HOME/system-images/android-35/google_apis/arm64-v8a" "$JAVA_HOME/bin/javac"; do
+            if [ ! -e "$piece" ]; then echo "missing: $piece"; exit 1; fi
+          done
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+
+      # See the macOS job's twin step.
+      - name: Discard a build tree generated for a different source path
+        run: |
+          BUILD=/tmp/retropp-engine-ci-build-android
+          CACHE="$BUILD/CMakeCache.txt"
+          if [ -f "$CACHE" ]; then
+            SRC=$(grep -m1 '^CMAKE_HOME_DIRECTORY:INTERNAL=' "$CACHE" | cut -d= -f2-)
+            if [ "$SRC" != "$GITHUB_WORKSPACE" ]; then
+              echo "build tree was generated for '$SRC'; workspace is '$GITHUB_WORKSPACE' -- discarding"
+              rm -rf "$BUILD"
+            fi
+          fi
+
+      - name: Configure
+        run: |
+          cmake -S "$GITHUB_WORKSPACE" -B /tmp/retropp-engine-ci-build-android \
+            -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=24 -DANDROID_HOME="$ANDROID_HOME" \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build /tmp/retropp-engine-ci-build-android --parallel
+
+      # An arm64 Android 15 emulator, created on the first run and kept: started with no window and no
+      # snapshot, and ready once Android reports its boot complete.
+      - name: The emulator boots
+        run: |
+          if ! avdmanager list avd 2>/dev/null | grep -q 'Name: polyrhythm_api35'; then
+            echo no | AVDMANAGER_OPTS="-Dcom.android.sdkmanager.toolsdir=$ANDROID_HOME/cmdline-tools/latest" \
+              avdmanager create avd -n polyrhythm_api35 -k "system-images;android-35;google_apis;arm64-v8a"
+          fi
+          nohup emulator -avd polyrhythm_api35 -no-window -no-audio -no-boot-anim -no-snapshot \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
+          adb shell input keyevent 82
+          adb shell getprop ro.build.version.release
+
+      - name: Test
+        run: |
+          set -o pipefail   # without this, tee's exit code masks ctest failures
+          if [ "${{ github.event.inputs.capture_goldens }}" = "true" ]; then export RETROPP_CAPTURE_GOLDEN=1; fi
+          mkdir -p "$GITHUB_WORKSPACE/ci-output"
+          ctest --test-dir /tmp/retropp-engine-ci-build-android -E 'HoldsHardwareCadenceLive|NetTlsTrustRoots' --output-on-failure \
+            2>&1 | tee "$GITHUB_WORKSPACE/ci-output/android-test-results.txt"
+          # gtest's own count of the cases run on the device, which ctest reports as one row.
+          tail -n 12 /tmp/retropp-engine-ci-build-android/android/logs/retroppengine-tests.Sweep.log \
+            >> "$GITHUB_WORKSPACE/ci-output/android-test-results.txt"
+
+      # The goldens the Test step captured on the emulator, pulled before a later step's run unpacks the
+      # committed fixtures over them. The app's storage is reachable through adb as root, which the
+      # emulator's image allows.
+      - name: Pull the captured goldens
+        if: ${{ github.event.inputs.capture_goldens == 'true' }}
+        run: |
+          adb root
+          adb wait-for-device
+          adb pull /data/data/org.retropp.tests/unpacked/tests/fixtures/golden/. "$GITHUB_WORKSPACE/tests/fixtures/golden/"
+
+      # See the linux job's twin step: the example's measurements always land in this log, and the
+      # demo's own --verify gate reds the step if a rate drifts off its factor's target.
+      - name: Cadence — the examples hold the hardware's rate, measurements captured
+        run: |
+          set -o pipefail
+          ctest --test-dir /tmp/retropp-engine-ci-build-android -R HoldsHardwareCadenceLive --extra-verbose \
+            2>&1 | tee -a "$GITHUB_WORKSPACE/ci-output/android-test-results.txt"
+
+      # The TLS client against the system's own trust roots: real hosts on the public internet, so it runs
+      # outside the sweep and reports whether or not the steps before it passed — a network outage reds this
+      # step with the status it met, never the regression suite.
+      - name: TLS — the client trusts the system's roots and refuses what it must
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          ctest --test-dir /tmp/retropp-engine-ci-build-android -R NetTlsTrustRoots --extra-verbose \
+            2>&1 | tee -a "$GITHUB_WORKSPACE/ci-output/android-test-results.txt"
+
+      - name: The emulator stops
+        if: ${{ always() }}
+        run: adb emu kill || true
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-results
+          path: ci-output/
+
+      - name: Upload captured goldens
+        if: ${{ github.event.inputs.capture_goldens == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-android-arm64
+          path: tests/fixtures/golden/

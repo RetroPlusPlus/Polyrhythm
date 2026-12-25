@@ -190,7 +190,13 @@ TEST(UserDataDir, AStoreAndTheSavesResolveTheSameDirectory) {
 
     SaveStore::defaultIdentity = saved;
     std::error_code ec;
+#if defined(__ANDROID__)
+    // On Android the directory is the app's own storage, which every identity resolves to; only the document
+    // this case wrote goes.
+    std::filesystem::remove(dir / "slot1", ec);
+#else
     std::filesystem::remove_all(dir, ec);  // the resolution creates it; leave no test data behind
+#endif
 }
 
 }  // namespace

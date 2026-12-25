@@ -52,6 +52,13 @@ function(retropp_net_read _binary _label _out_text)
     set(${_out_text} "${_text}" PARENT_SCOPE)
 endfunction()
 
+# A platform whose TLS seam carries no stack has no needle to read (SYMBOL none); the row says so and counts
+# as skipped.
+if(SYMBOL STREQUAL "none")
+    message(STATUS "net linkage SKIPPED — the TLS seam on this platform carries no stack to record")
+    return()
+endif()
+
 retropp_net_read("${REFERENCING}" "referencing" _referencing)
 retropp_net_read("${CONTROL}"     "control"     _control)
 

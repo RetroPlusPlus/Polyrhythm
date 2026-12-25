@@ -136,6 +136,9 @@ void expectRefused(const std::string& host) {
 }
 
 TEST(NetTlsTrustRoots, APublicHostIsTrustedThroughTheSystemRoots) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     const std::string host = "github.com";
     Reached d = reach(host);
     ASSERT_EQ(d.connected, Status::Ok) << host << ": the connection did not open (" << name(d.connected) << ")";
@@ -167,12 +170,32 @@ TEST(NetTlsTrustRoots, APublicHostIsTrustedThroughTheSystemRoots) {
     EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(reply.data()), 9), "HTTP/1.1 ");
 }
 
-TEST(NetTlsTrustRoots, AnExpiredCertificateIsRefused) { expectRefused("expired.badssl.com"); }
+TEST(NetTlsTrustRoots, AnExpiredCertificateIsRefused) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
+    expectRefused("expired.badssl.com");
+}
 
-TEST(NetTlsTrustRoots, ACertificateForAnotherNameIsRefused) { expectRefused("wrong.host.badssl.com"); }
+TEST(NetTlsTrustRoots, ACertificateForAnotherNameIsRefused) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
+    expectRefused("wrong.host.badssl.com");
+}
 
-TEST(NetTlsTrustRoots, ASelfSignedCertificateIsRefused) { expectRefused("self-signed.badssl.com"); }
+TEST(NetTlsTrustRoots, ASelfSignedCertificateIsRefused) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
+    expectRefused("self-signed.badssl.com");
+}
 
-TEST(NetTlsTrustRoots, AnUntrustedRootIsRefused) { expectRefused("untrusted-root.badssl.com"); }
+TEST(NetTlsTrustRoots, AnUntrustedRootIsRefused) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
+    expectRefused("untrusted-root.badssl.com");
+}
 
 }  // namespace
