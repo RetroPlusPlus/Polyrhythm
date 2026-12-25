@@ -632,3 +632,13 @@ jobs:
         with:
           name: golden-windows-arm64
           path: tests/fixtures/golden/
+
+  # ── Android (ericmacmini, emulator) ─────────────────────────────────────────
+  # needs: build-windows-arm64 so the M1 Mac Mini host serializes its ARM64 jobs: it hosts the two VMs and
+  # the emulator, and runs one at a time. The job is mobile.yml's, which also starts on its own.
+  build-android:
+    needs: build-windows-arm64
+    if: ${{ always() }}
+    uses: ./.github/workflows/mobile.yml
+    with:
+      capture_goldens: ${{ github.event.inputs.capture_goldens == 'true' }}

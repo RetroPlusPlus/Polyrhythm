@@ -63,6 +63,9 @@ net::Opened openTrusting(const char* host) {
 }
 
 TEST(NetTlsTrustRootsOpen, OpenTrustsAPublicHostUnderTheRowsName) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     net::Opened opened = openTrusting("github.com");
     ASSERT_EQ(opened.status, net::Status::Ok) << "github.com: open answered " << name(opened.status);
     ASSERT_NE(opened.stream, nullptr);
@@ -96,6 +99,9 @@ TEST(NetTlsTrustRootsOpen, OpenTrustsAPublicHostUnderTheRowsName) {
 }
 
 TEST(NetTlsTrustRootsOpen, OpenRefusesACertificateForAnotherName) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
+#endif
     // The config names no host, so the name checked is the row's.
     const net::Opened opened = openTrusting("wrong.host.badssl.com");
     EXPECT_EQ(opened.status, net::Status::Untrusted)

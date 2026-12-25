@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- An Android program's manifest, written by retropp_android_apk for each program: one activity, SDL's,
      started by the launcher; a gamepad and a touchscreen used when present; vibration for the rumble the
-     platform drives. -->
+     platform drives; the network, for the sockets a program opens. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="@PACKAGE@">
 
@@ -10,6 +10,7 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="false"

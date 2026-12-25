@@ -182,6 +182,10 @@ TEST_F(PortableInstallTest, TheBundleRuleAnswersTheDirectoryThatHoldsTheBundle) 
 // ── The fan-out ─────────────────────────────────────────────────────────────────────────────────
 
 TEST_F(PortableInstallTest, DefaultStoresFollowTheActivePlacement) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "On Android the application's directory is the working directory, /, which is read-only, so "
+                    "no portable directory can be made beside the application.";
+#endif
     // Through the real application directory: the files land beside the test binary, and are removed after.
     SaveStore::defaultIdentity = {.organization = "RetroppTest", .application = "PortableStores"};
     PortableInstall::active    = {.enabled = true};
@@ -230,6 +234,10 @@ TEST_F(PortableInstallTest, SetActiveSeedsThePlacement) {
 }
 
 TEST_F(PortableInstallTest, TheOneArgumentFormReadsTheActivePlacement) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "On Android the application's directory is the working directory, /, which is read-only, so "
+                    "no portable directory can be made beside the application.";
+#endif
     PortableInstall::active = {.enabled = true};
     const fs::path portable = userDataDir(kId);
     EXPECT_EQ(portable.filename(), "PortableApp_data");

@@ -35,9 +35,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
@@ -202,11 +199,6 @@ struct Fonts {
 // ── --verify ──────────────────────────────────────────────────────────────────────────────────────
 constexpr Rgba8 kBackdrop{.r = 18, .g = 20, .b = 34};
 
-[[nodiscard]] std::vector<std::uint8_t> readFile(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-}
-
 int runVerify() {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::printf("image layer verify: SDL_Init(SDL_INIT_VIDEO) failed: %s\n", SDL_GetError());
@@ -272,7 +264,7 @@ int runVerify() {
 
         // 2. The decoded PNG is the expected picture: opaque texels exactly, transparent ones the backdrop,
         //    the soft edge the alpha-over of the texel on the backdrop within one step.
-        const LoadedImage png = loadPngFromMemory(readFile(assetPath("examples/image_layer/assets/planet.png")));
+        const LoadedImage png = loadPng(assetPath("examples/image_layer/assets/planet.png"));
         check(png.width == kPlanet && png.height == kPlanet, "planet.png is 96x96");
         const int ox = view.cx - kPlanet / 2, oy = view.cy - kPlanet / 2;
         for (int y = 0; y < png.height; ++y) {
