@@ -18,16 +18,17 @@ namespace retropp {
 // 4'194'304 Hz CPU clock ⇒ 16'742'706 ns (59.7275 Hz, not a flat 60). The simulation is
 // tick-indexed, so determinism is unaffected by the wall-clock→tick rounding.
 
-// Spiral-of-death clamp: advance() caps the per-frame elapsed it accumulates, so a stalled
-// host frame (debugger break, long GC pause) can't trigger an unbounded catch-up burst — the
-// sim slows instead of freezing. A console-independent host-safety bound, not a cadence target,
+// Spiral-of-death clamp: advance() caps the frame time it accumulates, read from the clock or given,
+// so a stalled host frame (debugger break, long GC pause) can't trigger an unbounded catch-up burst —
+// the sim slows instead of freezing. A console-independent host-safety bound, not a cadence target,
 // so it is not part of the timing profile. Caps catch-up at ⌊0.25 s / tickPeriod⌋ (14 ticks per
 // advance() at the GBC period).
 inline constexpr std::chrono::nanoseconds kMaxFrameTime{250'000'000};
 
 // Fixed-step run loop: a fixed-rate simulation decoupled from an interpolated render. advance()
-// is the testable core (reads the injected clock, runs the due number of fixed ticks, renders
-// once with an interpolation factor); run() is a thin single-threaded driver over it. advance()
+// is the testable core (reads the injected clock or takes a given frame time, runs the due number of
+// fixed ticks, renders once with an interpolation factor); run() is a thin single-threaded driver over
+// it. advance()
 // publishes that factor and whether a tick committed this iteration on the frame-timing channel
 // (frame_timing.h); the renderer reads it to interpolate each object between its previous and current
 // tick state automatically, so the game's render callback stays renderFrame(frame).
@@ -93,6 +94,14 @@ public:
     // host interleaves its event pump between advance() calls.
     void advance();
 
+    // Advances the simulation by the given game time instead of reading the clock, then renders once,
+    // exactly as advance() does from there: the same kMaxFrameTime clamp (a negative time counts as
+    // zero), the same ticks, the same interpolation factor. The windowed host passes the game time each
+    // refresh of the display covers (Refresh::frameTime, platform.h); a test or tool passes what it likes.
+    // The first call on a loop that has not started is the baseline, as advance()'s is: it renders at
+    // alpha 0 and the given time is unused. A loop is driven by one of the two overloads.
+    void advance(std::chrono::nanoseconds frameTime);
+
     // Thin blocking driver: advance() repeatedly until stop(). Single-threaded — no internal
     // threads, no atomics.
     void run();
@@ -132,6 +141,11 @@ private:
     // Consult the registered guard for a pending exit at the frame boundary and act on the verdict.
     // Called once per advance() (both the baseline frame and every subsequent one), after the render.
     void resolveExitAtBoundary();
+    // The body both advance() overloads share once the loop has started: takes the frame's game time,
+    // clamps it, runs the due ticks, publishes the interpolation factor, renders, resolves the exit.
+    void step(std::chrono::nanoseconds frame);
+    // The first call's baseline, shared by both overloads: marks the loop started and renders at alpha 0.
+    void baseline();
 
     TickCallback   tick_;
     RenderCallback render_;

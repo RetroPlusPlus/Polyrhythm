@@ -111,16 +111,15 @@ TEST(ExitGuard, OsCloseRoutesThroughGuardAndVetoClearsLatch) {
     ManualClock  clock;
     RunLoop      loop{clock};
     MockPlatform platform{1000};  // never auto-quit; the two OS-close events are driven explicitly
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod, kTickPeriod, kTickPeriod});
     loop.renderLoop([] {});
 
     int guardCalls = 0;
     loop.exitAction([&] { return ++guardCalls == 1 ? ExitVerdict::Veto : ExitVerdict::Proceed; });
 
-    // Advance the clock one tick per pump so a boundary fires each iteration; latch an OS close at
-    // pumps 2 and 4 — the first is vetoed (and the latch must clear so the loop survives), the second
-    // proceeds.
+    // Every host frame covers one tick period. Latch an OS close at pumps 2 and 4 — the first is vetoed (and
+    // the latch must clear so the loop survives), the second proceeds.
     platform.setOnPump([&] {
-        clock.advanceBy(kTickPeriod);
         const int n = platform.pumpCount();
         if (n == 2 || n == 4) platform.requestQuit();
     });

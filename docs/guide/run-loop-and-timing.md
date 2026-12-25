@@ -8,7 +8,7 @@ cadence.
 #include "retropp/run_loop.h"       // RunLoop, kMaxFrameTime
 #include "retropp/clock.h"          // Clock, SteadyClock
 #include "retropp/timing.h"         // TimingProfile, TickPeriodNs, CpuTiming
-#include "retropp/pacing.h"         // FrameDeadline, nextFrameDeadline  (used by WindowedHost)
+#include "retropp/pacing.h"         // FrameDeadline, nextFrameDeadline (the timer pacing inside Platform::waitForRefresh)
 ```
 
 ## Contents
@@ -29,11 +29,10 @@ cadence.
 
 ## Model
 
-The simulation advances in fixed **ticks**; rendering happens once per displayed frame. Each call to
-`advance()`:
+The simulation advances in fixed **ticks**; rendering happens once per displayed frame. Each call to `advance`:
 
-1. reads the clock,
-2. runs as many whole ticks as the elapsed time covers (each at the fixed period),
+1. takes the frame's game time — in a window, the host hands `advance(frameTime)` the game time between the display's refreshes ([Frame pacing](#frame-pacing)); headless, `advance()` reads the clock and takes the time since its previous call,
+2. runs as many whole ticks as that time covers (each at the fixed period),
 3. renders once, at a blend factor `alpha ∈ [0, 1)` — where to draw along the interval between the
    states the renderer holds.
 
@@ -51,8 +50,7 @@ that many fixed steps apart. `alpha` spans whatever interval they are apart, so 
 in proportion to elapsed time however the ticks bunched. In the steady state — one tick per iteration —
 `alpha` is exactly the sub-tick fraction `accumulator / tickPeriod`.
 
-In a window you don't call `run()` — [`WindowedHost`](platform-and-windowing.md) owns the loop and calls
-`advance()` for you. `run()` is the headless driver for tests and tools.
+In a window you don't call `run()` — [`WindowedHost`](platform-and-windowing.md) owns the loop and calls `advance(frameTime)` for you, once per refresh of the display. `run()` and `advance()` are the headless drivers for tests and tools.
 
 ## `RunLoop`
 
@@ -72,6 +70,7 @@ public:
     void setRawInput(const InputSample& raw) noexcept;   // the platform's sample (push each host frame)
 
     void advance();                                      // run due ticks, render once
+    void advance(std::chrono::nanoseconds frameTime);    // advance by this much game time, then render
     void run();                                          // call advance() until stop() / an exit resolves
     void stop() noexcept;
 
@@ -160,9 +159,7 @@ once. See [input.md](input.md) for the full input surface.
 inline constexpr std::chrono::nanoseconds kMaxFrameTime{250'000'000};  // 250 ms
 ```
 
-`advance()` caps the elapsed time it feeds the accumulator at `kMaxFrameTime`. If a host frame takes
-longer (a breakpoint, a long stall), the sim runs at most that many ticks instead of an unbounded
-catch-up burst — it slows rather than freezes. This is independent of the timing profile.
+`advance` caps the frame time it feeds the accumulator — read from the clock or given — at `kMaxFrameTime`. If a host frame takes longer (a breakpoint, a long stall), the sim runs at most that many ticks instead of an unbounded catch-up burst — it slows rather than freezes. This is independent of the timing profile.
 
 ## Exiting the application
 
@@ -276,9 +273,36 @@ elapsed, and the frame becomes skippable then.
 
 ## Frame pacing
 
-`RunLoop` decides when ticks are due; pacing the host iteration to the display is `WindowedHost`'s job.
-It paces each iteration to a monotonic deadline spaced by the display's current refresh period, so the
-loop runs at the display's cadence:
+`RunLoop` decides when ticks are due; pacing the host to the display is the platform's job. `WindowedHost` waits for the display's next refresh, then advances the world by exactly the game time that refresh covers:
+
+```cpp
+// platform.h
+struct Refresh {
+    std::chrono::nanoseconds displayAt;    // when the frame about to be drawn reaches the glass, in nowMonotonic()'s clock
+    std::chrono::nanoseconds frameTime;    // displayAt minus the previous refresh's: the game time this frame covers
+    bool                     fromDisplay;  // the display reported it; false when the platform paced it by timer
+};
+
+class Platform {
+    // ...
+    virtual Refresh waitForRefresh();      // blocks until the display is ready for the next frame
+};
+```
+
+One iteration of the host, in outline:
+
+```cpp
+const Refresh refresh = platform.waitForRefresh();
+platform.pumpEvents();
+loop.setRawInput(platform.input());
+loop.advance(refresh.frameTime);   // the world covers exactly what the display will show; the present happens inside
+```
+
+A frame's world time is the time between the display's refreshes, as the platform reports it, and the host draws one frame per refresh.
+
+**From the display.** On macOS 14 and later, `SdlPlatform` runs a display link for its window — a `CADisplayLink` made from the window's `NSWindow`, on a thread of its own. Before it waits for the refresh, `waitForRefresh()` has the renderer take the drawable the frame is drawn into, waiting until the display has one free, and the window's Metal layer keeps two drawables, so at most one finished frame waits for the screen. The link follows the window to whichever display it is on, so a window dragged to a display with a different refresh rate re-paces on its own, and a 120 Hz display gives 120 refreshes a second. Each refresh reports the time the frame being prepared reaches the screen: `displayAt` is that time, `frameTime` is the display's real period, and `fromDisplay` is `true`. The world keeps the display's phase on every frame, and input sampled just after a refresh is shown at the next one, so the time from input to screen is one refresh on every frame. A refresh that goes by while the host is busy is spanned by the next frame, which covers both periods, so world time keeps wall time. While the link is paused (a minimized window), a wait gives up after two refresh periods and the frame is a timer frame, so the loop stays paced and its quit path stays alive. A frame that takes longer than a refresh misses its slot, and the program runs at half the refresh rate until frames fit again.
+
+**By timer.** The body of `waitForRefresh()` on `Platform` paces by timer, and it is what a platform with no display signal runs. It sleeps to a monotonic deadline spaced by the display's current refresh period and places the frame at its wake: `displayAt` is the time it woke, `frameTime` the time since the previous refresh (zero on the first call), `fromDisplay` `false`. The deadline arithmetic is pure — no clock, no sleep, no SDL — and unit-tested:
 
 ```cpp
 struct FrameDeadline {
@@ -291,15 +315,9 @@ constexpr FrameDeadline nextFrameDeadline(std::chrono::nanoseconds prevDeadline,
                                           std::chrono::nanoseconds now) noexcept;
 ```
 
-`nextFrameDeadline` is pure (unit-testable, no clock, no sleep). After each present, `WindowedHost`
-sleeps `sleepFor` and carries `nextDeadline` forward. An iteration that finishes on time or early
-advances the deadline by one period from the deadline itself, so the cadence is drift-free; an
-iteration that finishes late re-anchors the deadline to `now`, so lateness is forgiven rather than
-carried. A frame is asked to sleep nothing only when the frame before it consumed at least a full
-period — a slow stretch never repays itself as a burst of unpaced frames.
-The OS time / refresh / sleep primitives are the `Platform` pacing seam (`nowMonotonic`,
-`displayRefreshPeriod`, `sleepPrecise`); `RunLoop` has no SDL dependency. See
-[platform-and-windowing.md](platform-and-windowing.md).
+The first call anchors the deadline at the time it is made and sleeps nothing; each later call sleeps the rest of a period. An iteration that finishes on time or early advances the deadline by one period from the deadline itself, so the cadence is drift-free; an iteration that finishes late re-anchors the deadline to `now`, so lateness is forgiven rather than carried. A frame is asked to sleep nothing only when the frame before it consumed at least a full period — a slow stretch never repays itself as a burst of unpaced frames. When a vsync present has already blocked to the deadline, the sleep is zero, so the two compose rather than fight. A non-positive period (a failed refresh query) free-runs: no sleep, and each frame covers the time since the previous wake.
+
+The timer body is built from three `Platform` methods: `nowMonotonic()` (current monotonic time — the clock `displayAt` is in), `displayRefreshPeriod()` (queried live each iteration; 60 Hz fallback) and `sleepPrecise()` (high-resolution sleep, no-op when ≤ 0). A backend with a display signal overrides `waitForRefresh()`; a backend without one implements the three and inherits the timer body. `RunLoop` has no SDL dependency. In tests a `MockPlatform` stands in for all of it — `scriptRefreshes` reports a list of refresh times as a display would — so the host's pacing runs with no device. See [platform-and-windowing.md](platform-and-windowing.md#frame-pacing).
 
 ## Timing profile
 
@@ -362,4 +380,5 @@ struct TimingProfile {
   ([platform-and-windowing.md](platform-and-windowing.md)).
 - **End the run:** `exitRequest()` from a tick, with an `exitAction` guard for any close-out (save,
   fade); see [Exiting the application](#exiting-the-application).
+- **Drive the loop by hand with no clock:** `advance(frameTime)`.
 - **Deterministic tests:** inject your own `Clock` (and a `MockPlatform` for pacing).

@@ -5,11 +5,10 @@
 namespace retropp {
 
 void WindowedHost::run() {
-    // Anchor the first frame deadline to "now"; nextFrameDeadline advances it by the display refresh
-    // period each iteration, re-anchoring to now whenever the iteration ran late so lateness is never
-    // carried into the following frames. See pacing.h for the arithmetic.
-    std::chrono::nanoseconds deadline = platform_.nowMonotonic();
     while (!loop_.exitResolved()) {  // stop when a guard resolves the exit to Proceed (OS-close or programmatic)
+        // Wait for the display's next refresh: the frame drawn now is shown at refresh.displayAt, and the
+        // world covers the time since the previous one.
+        const Refresh refresh = platform_.waitForRefresh();
         platform_.pumpEvents();
 
         // Route the OS window-close through the same exit guard as a programmatic exit: union it into
@@ -17,9 +16,12 @@ void WindowedHost::run() {
         if (platform_.quitRequested()) loop_.exitRequest();
 
         loop_.setRawInput(platform_.input());  // per-slot actions + analog/pointer, one sample
+
         const bool wasPending = loop_.exitPending();
         const std::uint64_t ticksBefore = loop_.tickCount();
-        loop_.advance();  // the render callback presents inside advance() (vsync still on top); resolves the guard at the boundary
+        // The world covers exactly what the display will show; the render callback presents inside
+        // advance(), and the guard resolves at the boundary.
+        loop_.advance(refresh.frameTime);
 
         // A VETO — the guard cleared the pending exit without resolving — must also clear the OS quit
         // latch, else quitRequested() stays true and re-raises the exit next iteration so the guard
@@ -42,14 +44,6 @@ void WindowedHost::run() {
         // per-pump quantity, so skipping a zero-tick frame would silently drop that frame's drag
         // motion. The frame period gives the automatic movement its per-second speed base.
         platform_.window().update(platform_.input(), platform_.displayRefreshPeriod());
-
-        // Pace to the display: sleep out the remainder of this frame. When the vsync present already
-        // blocked, now is at/past the deadline and sleepFor is ~0; when it didn't, sleepFor is ≈ the
-        // full refresh period, so the loop holds the display cadence instead of spinning.
-        const FrameDeadline fd =
-            nextFrameDeadline(deadline, platform_.displayRefreshPeriod(), platform_.nowMonotonic());
-        deadline = fd.nextDeadline;
-        platform_.sleepPrecise(fd.sleepFor);
     }
 }
 

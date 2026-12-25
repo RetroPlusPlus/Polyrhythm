@@ -12,18 +12,37 @@ void RunLoop::advance() {
     const auto t = clock_.now();
 
     if (!started_) {            // lazy baseline on the first call — nothing to advance yet
-        started_ = true;
         last_ = t;
-        publishFrameTiming(FrameTiming{.alpha = 0.0f, .tickAdvanced = false});  // no tick yet → renderer composites verbatim
-        if (render_) render_();
-        resolveExitAtBoundary();  // an exit requested before the first frame resolves here, not a frame late
+        baseline();
         return;
     }
 
-    auto frame = t - last_;
+    const auto frame = t - last_;
     last_ = t;
+    step(frame);
+}
+
+void RunLoop::advance(std::chrono::nanoseconds frameTime) {
+    if (exitResolved_) return;  // a guard already resolved the exit to Proceed — pull no further ticks
+
+    if (!started_) {            // the first call is the baseline — the given time is unused
+        baseline();
+        return;
+    }
+
+    step(frameTime);
+}
+
+void RunLoop::baseline() {
+    started_ = true;
+    publishFrameTiming(FrameTiming{.alpha = 0.0f, .tickAdvanced = false});  // no tick yet → renderer composites verbatim
+    if (render_) render_();
+    resolveExitAtBoundary();  // an exit requested before the first frame resolves here, not a frame late
+}
+
+void RunLoop::step(std::chrono::nanoseconds frame) {
     if (frame < std::chrono::nanoseconds::zero()) {
-        frame = std::chrono::nanoseconds::zero();  // monotonic guard (backward clock)
+        frame = std::chrono::nanoseconds::zero();  // a backward clock or a negative given time counts as zero
     }
     if (frame > kMaxFrameTime) {
         frame = kMaxFrameTime;                     // spiral-of-death clamp

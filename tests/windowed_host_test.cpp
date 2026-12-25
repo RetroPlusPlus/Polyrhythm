@@ -1,5 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cstdint>
+#include <vector>
+
+#include "retropp/frame_timing.h"
 #include "retropp/geometry.h"
 #include "retropp/input.h"
 #include "retropp/run_loop.h"
@@ -60,13 +65,13 @@ TEST(WindowedHost, ImmediateQuitRoutesThroughGuardAndStopsAfterOneIteration) {
 
 // Each iteration pushes the platform's current InputSample into the loop BEFORE
 // advancing, so a held action supplied by the platform reaches the tick callback.
-// The per-pump hook advances the injected clock by one tick period, so a tick fires
-// each iteration and samples the pushed input.
+// The refresh period is one tick period, so every frame after the baseline covers one
+// tick, and that tick samples the pushed input.
 TEST(WindowedHost, PushedInputReachesTickCallback) {
     ManualClock  clock;
     RunLoop      loop{clock};
     MockPlatform platform{6};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.setRefreshPeriod(kTickPeriod);
 
     ActionSet held;
     held.set(actionId(Act::Fire), true);
@@ -91,9 +96,10 @@ TEST(WindowedHost, PushedInputReachesTickCallback) {
 
 // Ordering guard: each iteration pushes input BEFORE advancing, so a tick firing on
 // that iteration observes the input pushed on the same iteration. The loop's baseline
-// is pre-consumed with one manual advance() so the host's very first iteration already
-// produces a tick — which therefore sees the pushed input only if setRawInput precedes
-// advance. Swapping the host's pump/setRawInput/advance order turns this red.
+// is pre-consumed with one manual advance(), and the platform's one scripted frame covers
+// a tick period, so the host's very first iteration produces a tick — which therefore
+// sees the pushed input only if setRawInput precedes advance. Swapping the host's
+// pump/setRawInput/advance order turns this red.
 TEST(WindowedHost, PushedInputIsObservedOnTheSameIteration) {
     ManualClock  clock;
     RunLoop      loop{clock};
@@ -105,12 +111,12 @@ TEST(WindowedHost, PushedInputIsObservedOnTheSameIteration) {
         if (in.justPressed(Act::Fire)) pressedFire = true;
     });
 
-    // Consume the lazy baseline (started_ = true, last_ = now) with no tick, so the
-    // host's first iteration's advance() crosses a full tick period.
+    // Consume the lazy baseline with no tick, so the host's first iteration's advance()
+    // runs the tick its frame time covers.
     loop.advance();
 
     MockPlatform platform{1};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod});
     ActionSet held;
     held.set(actionId(Act::Fire), true);
     platform.setHeld(held);
@@ -157,6 +163,56 @@ TEST(WindowedHost, VsyncBlockedFrameSleepsNearZero) {
 
     EXPECT_EQ(platform.sleepCount(), platform.pumpCount());  // still paced once per iteration
     EXPECT_EQ(platform.totalSlept(), std::chrono::nanoseconds::zero());  // present already at the deadline → no extra sleep
+}
+
+// The display-paced cases: a 10 ms tick, so a frame that covers one 10 ms refresh is one tick and the tick
+// count reads the world's position in refreshes.
+constexpr TimingProfile kScriptTiming{.tickPeriodNs = static_cast<TickPeriodNs>(10'000'000)};
+
+// Each frame's world time is the time between the display's refreshes, as the platform reports them, and no
+// clock moves anywhere: the first frame is the run loop's baseline, and the five after it cover 10 ms each —
+// five ticks, nothing left over. The host sleeps nothing of its own.
+TEST(WindowedHost, AScriptedRefreshIsTheFramesWorldTime) {
+    using std::chrono::milliseconds;
+    ManualClock  clock;
+    RunLoop      loop{clock, kScriptTiming};
+    MockPlatform platform{6};
+    platform.scriptRefreshes({milliseconds{0}, milliseconds{10}, milliseconds{20}, milliseconds{30},
+                              milliseconds{40}, milliseconds{50}});
+
+    WindowedHost{loop, platform}.run();
+
+    EXPECT_EQ(loop.tickCount(), 5u);
+    EXPECT_EQ(frameTiming().subTick, 0.0f);
+    EXPECT_EQ(platform.sleepCount(), 0);
+    EXPECT_EQ(platform.refreshesServed(), 6);
+}
+
+// A refresh that went by while the host was busy is covered by the next frame: the refreshes at 20 and 40 ms
+// are 20 ms apart, so the fourth frame runs two ticks and the world keeps the display's time. Frames 2–6
+// commit spans of 1, 1, 2, 1, 1, and the fourth frame's factor is (2 − 1 + 0) / 2.
+TEST(WindowedHost, ARefreshThatWentByIsCoveredByTheNextFrame) {
+    using std::chrono::milliseconds;
+    ManualClock  clock;
+    RunLoop      loop{clock, kScriptTiming};
+    MockPlatform platform{6};
+    platform.scriptRefreshes({milliseconds{0}, milliseconds{10}, milliseconds{20}, milliseconds{40},
+                              milliseconds{50}, milliseconds{60}});
+    std::vector<std::uint32_t> spans;
+    std::vector<float>         alphas;
+    loop.renderLoop([&] {
+        spans.push_back(frameTiming().commitSpan);
+        alphas.push_back(frameTiming().alpha);
+    });
+
+    WindowedHost{loop, platform}.run();
+
+    EXPECT_EQ(loop.tickCount(), 6u);
+    ASSERT_EQ(spans.size(), 6u);
+    EXPECT_EQ((std::vector<std::uint32_t>{spans.begin() + 1, spans.end()}),
+              (std::vector<std::uint32_t>{1, 1, 2, 1, 1}));
+    EXPECT_FLOAT_EQ(alphas[3], 0.5f);
+    EXPECT_EQ(platform.sleepCount(), 0);
 }
 
 // The Platform fullscreen seam: a fresh platform reports windowed; fullscreen

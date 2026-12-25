@@ -2,8 +2,8 @@
 // platform flush + per-slot diff reconciliation. Entirely device-free — the pattern grammar is plain
 // data, the resolver is a pure function of (frames, elapsed ticks, TimingProfile, PlaybackMode), and the
 // flush path is exercised through MockPlatform (records the flushed MotorLevels) driven by the windowed
-// host over a ManualClock. Tick numbers are pinned to the GameBoyColor cadence (100ms == 6 ticks) so a
-// cadence regression is loud, exactly as animation_test does.
+// host over MockPlatform's scripted frame times. Tick numbers are pinned to the GameBoyColor cadence (100ms ==
+// 6 ticks) so a cadence regression is loud, exactly as animation_test does.
 //
 // The load-bearing semantic pinned here is the finished→silence rule: past a finite mode's end
 // sampleVibration returns { levels = {}, finished = true } — NOT the clamped last frame that sampleAnimation
@@ -232,16 +232,17 @@ TEST(VibrationPlayer, NullPatternIsSilent) {
 // ── Platform flush + per-slot diff reconciliation (host-driven, device-free) ─────────────────────────
 //
 // The host runs one flush per frame that committed ≥ 1 tick. Each case pre-consumes the run loop's
-// lazy baseline with a manual advance() so the host's first iteration already produces a tick, then a
-// per-pump hook advances the clock a full tick period so exactly one tick fires per iteration. The tick
-// callback declares vibration; MockPlatform records the flushed (post-diff) MotorLevels.
+// lazy baseline with a manual advance() so the host's first iteration already produces a tick. Each case
+// scripts the game time every host frame covers (MockPlatform::scriptFrameTimes): a full tick period, so
+// exactly one tick fires per iteration. The tick callback declares vibration; MockPlatform records the
+// flushed (post-diff) MotorLevels.
 
 TEST(VibrationFlush, ConstantDeclarationFlushesOnceThenDiffsAway) {
     ManualClock clock;
     RunLoop     loop{clock};
     loop.advance();  // consume the lazy baseline so iteration 1 already ticks
     MockPlatform platform{3};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod, kTickPeriod});
     loop.simTick([&](const InputState&) {
         platform.gamepad(0).vibration({.low = 200, .high = 60});  // the SAME value every tick
     });
@@ -258,7 +259,7 @@ TEST(VibrationFlush, ChangedDeclarationEmitsExactlyOneReplace) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{2};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod});
     int t = 0;
     loop.simTick([&](const InputState&) {
         ++t;
@@ -279,7 +280,7 @@ TEST(VibrationFlush, DeclaredSilenceAndNoCallBothStop) {
         RunLoop     loop{clock};
         loop.advance();
         MockPlatform platform{2};
-        platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+        platform.scriptFrameTimes({kTickPeriod, kTickPeriod});
         int t = 0;
         loop.simTick([&](const InputState&) {
             ++t;
@@ -300,17 +301,13 @@ TEST(VibrationFlush, DeclaredSilenceAndNoCallBothStop) {
 }
 
 TEST(VibrationFlush, ZeroTickHostFrameDoesNotResetAHeldRumble) {
-    // Iteration 2 runs ZERO ticks (its pump does not advance the clock): the held rumble must survive —
+    // Iteration 2 runs ZERO ticks (its frame covers no time): the held rumble must survive —
     // no stop flush — because the game had no tick to re-declare in. Only the initial flush is recorded.
     ManualClock clock;
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{3};
-    int pump = 0;
-    platform.setOnPump([&] {
-        ++pump;
-        if (pump != 2) clock.advanceBy(kTickPeriod);  // iteration 2 produces no tick
-    });
+    platform.scriptFrameTimes({kTickPeriod, 0ns, kTickPeriod});  // iteration 2 produces no tick
     loop.simTick([&](const InputState&) {
         platform.gamepad(0).vibration({.low = 200});  // a constant held rumble
     });
@@ -328,7 +325,7 @@ TEST(VibrationFlush, SlotWithNoPadRecordsNothing) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{2};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod});
     platform.setGamepadPresent(0, false);  // no pad on slot 0
     loop.simTick([&](const InputState&) { platform.gamepad(0).vibration({.low = 200}); });
 

@@ -129,6 +129,9 @@ TEST(TextEntered, AZeroTickHostFrameKeepsTheTextForTheNextTick) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{2};
+    // The first host frame covers no time and the second one tick period: the text is typed on a frame that
+    // runs no tick.
+    platform.scriptFrameTimes({std::chrono::nanoseconds::zero(), kTickPeriod});
     int pump = 0;
     platform.setOnPump([&] {
         ++pump;
@@ -136,7 +139,6 @@ TEST(TextEntered, AZeroTickHostFrameKeepsTheTextForTheNextTick) {
             platform.setSample(typed("a"));  // typed on a frame that runs no tick
         } else {
             platform.setSample(InputSample{});
-            clock.advanceBy(kTickPeriod);
         }
     });
     std::vector<std::string> seen;
@@ -150,15 +152,16 @@ TEST(TextEntered, AZeroTickHostFrameKeepsTheTextForTheNextTick) {
 
 // ── TextInputFlush — the declaration, reconciled once per host frame that ran a tick ──────────────────
 //
-// Each case consumes the run loop's lazy baseline first, so the host's first iteration already ticks; the
-// per-pump hook advances the clock one tick period, so each iteration runs one tick.
+// Each case consumes the run loop's lazy baseline first, so the host's first iteration already ticks, and
+// scripts the game time every host frame covers (MockPlatform::scriptFrameTimes): one tick period, so each
+// iteration runs one tick.
 
 TEST(TextInputFlush, ADeclarationEveryTickEmitsOnOnceThenDiffsAway) {
     ManualClock clock;
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{3};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod, kTickPeriod});
     loop.simTick([&](const InputState&) { platform.textInput(); });
 
     WindowedHost{loop, platform}.run();
@@ -173,7 +176,7 @@ TEST(TextInputFlush, ATickWithoutTheCallEmitsOff) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{2};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod, kTickPeriod});
     int tick = 0;
     loop.simTick([&](const InputState&) {
         if (++tick == 1) platform.textInput();
@@ -192,10 +195,8 @@ TEST(TextInputFlush, AZeroTickHostFrameHoldsTheDeclaration) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{3};
-    int pump = 0;
-    platform.setOnPump([&] {
-        if (++pump != 2) clock.advanceBy(kTickPeriod);  // the second frame runs no tick
-    });
+    platform.scriptFrameTimes(
+        {kTickPeriod, std::chrono::nanoseconds::zero(), kTickPeriod});  // the second frame runs no tick
     loop.simTick([&](const InputState&) { platform.textInput(); });
 
     WindowedHost{loop, platform}.run();
@@ -228,7 +229,7 @@ TEST(TextInputFlush, FlushDeclarationsFlushesVibrationToo) {
     RunLoop     loop{clock};
     loop.advance();
     MockPlatform platform{1};
-    platform.setOnPump([&] { clock.advanceBy(kTickPeriod); });
+    platform.scriptFrameTimes({kTickPeriod});
     loop.simTick([&](const InputState&) {
         platform.gamepad().vibration({.low = 200});
         platform.textInput();

@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <functional>
 #include <span>
 #include <thread>
@@ -129,6 +130,8 @@ public:
     // clock; displayRefreshPeriod is settable (default 60 Hz); sleepPrecise never waits — it records the
     // request (count + last + total) and advances now_ by the slept amount, so a multi-iteration host
     // test progresses self-consistently (each iteration's sleep moves the mock clock toward the deadline).
+    // waitForRefresh is the base Platform's timer realization built on these three, unless a test scripts
+    // the display's refreshes (scriptRefreshes, scriptFrameTimes, below).
     void setNow(std::chrono::nanoseconds now) noexcept { now_ = now; }
     void advanceNow(std::chrono::nanoseconds by) noexcept { now_ += by; }
     void setRefreshPeriod(std::chrono::nanoseconds period) noexcept { refreshPeriod_ = period; }
@@ -148,6 +151,51 @@ public:
     [[nodiscard]] int sleepCount() const noexcept { return sleepCount_; }
     [[nodiscard]] std::chrono::nanoseconds lastSleep() const noexcept { return lastSleep_; }
     [[nodiscard]] std::chrono::nanoseconds totalSlept() const noexcept { return totalSlept_; }
+
+    // Scripted refreshes: once a script is set, waitForRefresh() returns its entries in order as display
+    // refreshes — displayAt the entry, frameTime its distance from the entry before (zero for the first),
+    // fromDisplay true — with no sleep and no clock movement. A script that runs out is a test error: the
+    // last entry is returned again.
+    void scriptRefreshes(std::vector<std::chrono::nanoseconds> displayAt) {
+        script_.clear();
+        for (std::size_t i = 0; i < displayAt.size(); ++i) {
+            script_.push_back(Refresh{
+                .displayAt   = displayAt[i],
+                .frameTime   = i == 0 ? std::chrono::nanoseconds{} : displayAt[i] - displayAt[i - 1],
+                .fromDisplay = true});
+        }
+        scriptServed_ = 0;
+    }
+    [[nodiscard]] int refreshesServed() const noexcept { return scriptServed_; }
+
+    // Scripted frame times: waitForRefresh() returns the entries in order as each refresh's frameTime, the
+    // first included — displayAt the sum of the entries returned so far, fromDisplay true — with no sleep
+    // and no clock movement. A case whose loop has consumed its baseline states with it what every host
+    // frame covers. A script that runs out is a test error, as it is for scriptRefreshes.
+    void scriptFrameTimes(std::vector<std::chrono::nanoseconds> frameTime) {
+        script_.clear();
+        std::chrono::nanoseconds displayAt{};
+        for (const std::chrono::nanoseconds covers : frameTime) {
+            displayAt += covers;
+            script_.push_back(Refresh{.displayAt = displayAt, .frameTime = covers, .fromDisplay = true});
+        }
+        scriptServed_ = 0;
+    }
+
+    [[nodiscard]] Refresh waitForRefresh() override {
+        if (script_.empty()) return Platform::waitForRefresh();
+        const std::size_t at = static_cast<std::size_t>(scriptServed_);
+        if (at >= script_.size()) {
+#if defined(ADD_FAILURE)
+            ADD_FAILURE() << "MockPlatform: the scripted refreshes ran out after " << script_.size();
+#else
+            std::abort();  // a file without gtest has no failure to add
+#endif
+            return Refresh{.displayAt = script_.back().displayAt, .frameTime = {}, .fromDisplay = true};
+        }
+        ++scriptServed_;
+        return script_[at];
+    }
 
     // ── Threads ──
     // A scripted core count (default 1), so a pool's worker count is the same on every machine the
@@ -220,6 +268,8 @@ private:
     std::chrono::nanoseconds lastSleep_{};                 // most recent sleepPrecise request
     std::chrono::nanoseconds totalSlept_{};                // sum of positive sleeps
     int sleepCount_ = 0;                                   // number of sleepPrecise calls
+    std::vector<Refresh> script_;                          // scripted refreshes (empty: the timer realization)
+    int scriptServed_ = 0;                                 // scripted refreshes returned so far
 
     // Thread seam state.
     std::size_t cores_        = 1;  // the scripted logical-core count

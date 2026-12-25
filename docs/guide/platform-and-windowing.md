@@ -70,6 +70,7 @@ public:
     virtual std::chrono::nanoseconds nowMonotonic()         const = 0;
     virtual std::chrono::nanoseconds displayRefreshPeriod() const = 0;
     virtual void                     sleepPrecise(std::chrono::nanoseconds) = 0;
+    virtual Refresh                  waitForRefresh();      // the display's next refresh; the body paces by timer
 
     // Threads (used by WorkerPool — see "Threads" below). Both have a body on the base.
     virtual std::size_t coreCount() const;                          // logical cores; 0 when unknown
@@ -272,7 +273,7 @@ classic-Mac title bar declared draggable).
 class WindowedHost {
 public:
     WindowedHost(RunLoop& loop, Platform& platform) noexcept;
-    void run();   // pump → push input → advance → pace, until an exit resolves
+    void run();   // wait for the refresh → pump → push input → advance, until an exit resolves
 };
 ```
 
@@ -282,13 +283,11 @@ unit-testable against a `MockPlatform` with no live window or GPU device.
 
 Each iteration:
 
-1. `pumpEvents()` — drain OS events and rebuild the input sample.
-2. push the platform's current input into the loop: `setRawInput(platform.input())` — per-slot
+1. `waitForRefresh()` — wait for the display's next refresh ([Frame pacing](#frame-pacing)).
+2. `pumpEvents()` — drain OS events and rebuild the input sample.
+3. push the platform's current input into the loop: `setRawInput(platform.input())` — per-slot
    actions, values, and analog/pointer in one sample.
-3. `advance()` the simulation once. The present happens *inside* `advance()` via the consumer's render
-   callback, so the run loop's "render once per advance with `alpha`" contract is preserved unchanged
-   — the host owns only the scheduling.
-4. pace to the next frame deadline (below).
+4. `advance(refresh.frameTime)` the simulation once by the game time the refresh covers. The present happens *inside* `advance` via the consumer's render callback, so the run loop's "render once per advance with `alpha`" contract holds — the host owns only the scheduling.
 
 The OS window-close button is unioned into the run loop's exit request, so it runs the loop's close-out
 guard like a programmatic quit. A guard that vetoes the close clears the platform's quit latch
@@ -304,32 +303,19 @@ drag motion. A game without interactive window behavior never notices.
 
 ## Frame pacing
 
-After each present, `WindowedHost` sleeps to a monotonic frame deadline spaced by the display's
-current refresh period, so the loop runs at the monitor's cadence rather than relying on the vsync
-present block to throttle it (not every platform reliably blocks on present while the window is idle).
-When the present *does* block, the deadline is already reached and the computed sleep is ~0, so the two
-compose rather than fight.
+`WindowedHost` calls `Platform::waitForRefresh()` at the top of every iteration and advances the world by the `frameTime` it returns — the game time between the display's refreshes — so the host draws one frame per refresh.
 
 ```cpp
-struct FrameDeadline {
-    std::chrono::nanoseconds nextDeadline;   // carry to the next iteration
-    std::chrono::nanoseconds sleepFor;       // time to sleep now (never negative)
+struct Refresh {
+    std::chrono::nanoseconds displayAt;    // when the frame about to be drawn reaches the glass, in nowMonotonic()'s clock
+    std::chrono::nanoseconds frameTime;    // displayAt minus the previous refresh's: the game time this frame covers
+    bool                     fromDisplay;  // the display reported it; false when the platform paced it by timer
 };
-
-constexpr FrameDeadline nextFrameDeadline(std::chrono::nanoseconds prevDeadline,
-                                          std::chrono::nanoseconds period,
-                                          std::chrono::nanoseconds now) noexcept;
 ```
 
-`nextFrameDeadline` (in [pacing.h](run-loop-and-timing.md)) is **pure** — no clock, no sleep, no SDL —
-so the pacing decision is unit-testable. The OS-coupled half is three `Platform` methods:
-`nowMonotonic()` (current monotonic time, same clock domain as the sleep), `displayRefreshPeriod()`
-(queried live each iteration, so dragging the window to a different-refresh monitor re-paces with no
-event handling; 60 Hz fallback), and `sleepPrecise()` (high-resolution sleep, no-op when ≤ 0). An
-iteration that finishes late re-anchors the deadline to `now` rather than carrying the lateness, so a
-stall's backlog is dropped and recovery never fast-forwards through unpaced frames. This is
-presentation pacing only; the sim's own catch-up clamp is `kMaxFrameTime` (see
-[run-loop-and-timing.md](run-loop-and-timing.md)).
+On macOS 14 and later, `SdlPlatform` takes each refresh from a display link for its window (`CADisplayLink`, from the window's `NSWindow`): the frame is placed at the time the display shows it, `fromDisplay` is `true`, and a window dragged to a display with a different refresh rate re-paces on its own. Before each wait the renderer takes the drawable the frame draws into, and the window keeps two drawables, so at most one finished frame waits for the screen and the time from input to screen is one refresh. On every other platform, and while the link is paused (a minimized window), the body on `Platform` paces by timer: it sleeps to a monotonic deadline spaced by the refresh period (`nextFrameDeadline`, pure, in `pacing.h`) and places the frame at its wake.
+
+The timer body is built from three `Platform` methods: `nowMonotonic()` (current monotonic time, same clock domain as the sleep), `displayRefreshPeriod()` (queried live each iteration, so dragging the window to a different-refresh monitor re-paces with no event handling; 60 Hz fallback), and `sleepPrecise()` (high-resolution sleep, no-op when ≤ 0). A backend with a display signal overrides `waitForRefresh()`. This is presentation pacing only; the sim's own catch-up clamp is `kMaxFrameTime`. The full rules are in [run-loop-and-timing.md](run-loop-and-timing.md#frame-pacing).
 
 ## Startup configuration: `EngineConfig`
 
@@ -447,8 +433,6 @@ EngineConfig::setActive(config);   // a renderer made after this fills at the la
   back with the argument-free `suppressNativeWindowChrome()`).
 - **Pointer / cursor:** `relativePointer()` in each tick that reads the mouse as a spinner, `cursorHidden()` in each tick that hides the OS cursor while still tracking it; `pointerCaptured(bool)` and `cursorVisible(bool)` set the same modes outside a tick; read the pointer off the input sample ([input.md](input.md)).
 - **Typed text:** `textInput(player)` in each tick that reads text, read with `textEntered()` ([input.md](input.md#typed-text)).
-- **Porting to a non-SDL platform:** implement the `Platform` interface (the full virtual surface
-  above — input, window/display, and the three pacing methods) and hand your device/window to the
-  `Renderer`; everything above the seam is unchanged.
+- **Porting to a non-SDL platform:** implement the `Platform` interface (the full virtual surface above — input, window/display, and the three pacing methods the timer body of `waitForRefresh()` is built from; override `waitForRefresh()` where the platform has a display signal) and hand your device/window to the `Renderer`; everything above the seam is unchanged.
 - **Headless / automated testing:** drive a `MockPlatform` (in the test tree) — the `WindowedHost`
   loop, pacing included, runs identically with no real window.

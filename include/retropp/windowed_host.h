@@ -11,18 +11,18 @@ namespace retropp {
 // RunLoop and a Platform — so the whole pump → push-input → advance interleave is
 // unit-testable against a MockPlatform with no live window or GPU device.
 //
-// Each iteration: drain OS events, push the platform's current held-button state AND its
-// analog/pointer sample into the loop, then advance the simulation once. The present happens
-// inside advance() via the consumer's render callback (the run loop renders once per advance with
-// alpha); the host owns only the scheduling. The loop terminates when the platform reports a quit
-// request.
+// Each iteration: wait for the display's next refresh, drain OS events, push the platform's current
+// held-button state AND its analog/pointer sample into the loop, advance the simulation by the game time
+// that refresh covers, then drive the window. The present happens inside advance() via the consumer's
+// render callback (the run loop renders once per advance with alpha); the host owns only the scheduling.
+// The loop terminates when the platform reports a quit request.
 //
-// Frame pacing: after each present the host sleeps to a monotonic frame deadline (spaced by the
-// display refresh period) via the Platform pacing seam, so the loop runs at the monitor's cadence
-// rather than relying on the vsync present to throttle it. An iteration that runs late re-anchors the
-// deadline instead of banking the lateness, so a slow stretch is never repaid as unpaced frames. The
-// deadline arithmetic is pure (pacing.h); the OS time/refresh/sleep primitives are the Platform seam,
-// so the whole driver — pacing included — stays unit-testable against MockPlatform with no live device.
+// Frame pacing: Platform::waitForRefresh() paces the loop. On a platform with a display signal (macOS) the
+// host renders one frame per refresh and places the world at the time the display shows that frame, so
+// the world's step is the display's period on every frame; on one without, the platform paces by timer
+// to a monotonic deadline spaced by the refresh period (pacing.h) and the world is placed at the wake.
+// Every OS primitive is behind the Platform seam, so the whole driver — pacing included — stays
+// unit-testable against MockPlatform with no live device.
 class WindowedHost {
 public:
     WindowedHost(RunLoop& loop, Platform& platform) noexcept

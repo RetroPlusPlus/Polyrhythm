@@ -37,6 +37,14 @@ private:
     int       player_;
 };
 
+// One refresh of the display, as Platform::waitForRefresh() reports it: when the frame the host is about to
+// draw reaches the screen, and the game time that frame covers.
+struct Refresh {
+    std::chrono::nanoseconds displayAt;    // when the frame about to be drawn reaches the glass, in nowMonotonic()'s clock
+    std::chrono::nanoseconds frameTime;    // displayAt minus the previous refresh's: the game time this frame covers
+    bool                     fromDisplay;  // the display reported it; false when the platform paced it by timer
+};
+
 // The host-OS boundary: window + GPU present + input + lifecycle + the machine's cores and the start
 // of a thread, expressed as an abstract seam so the platform's scheduling and input-translation logic
 // never depends on a live device. The production implementation is SdlPlatform; tests drive a
@@ -187,28 +195,39 @@ public:
     }
 
     // ── Frame pacing ────────────────────────────────────────────────────────────
-    // The OS-coupled primitives the windowed host uses to pace each iteration to a monotonic frame
-    // deadline (the deadline arithmetic itself is pure — see pacing.h). They let the host enforce the
-    // display cadence directly, independent of whether the vsync present blocks (which not every
-    // platform reliably does while the window is idle).
+    // The windowed host calls waitForRefresh() once per iteration and advances the world by the frameTime
+    // it returns. The three methods before it are what the timer realization in Platform is built from
+    // (the deadline arithmetic itself is pure — see pacing.h), and what a backend's own realization may
+    // still use.
 
     // Current monotonic time. Distinct from RunLoop's injected Clock (private to the loop, drives sim
-    // ticks) — the host needs its own read, in the SAME clock domain as sleepPrecise(), to compute the
-    // remainder to the next frame deadline. A backend with no clock returns a monotonically increasing
-    // value of its choosing (tests inject a controllable one).
+    // ticks) — pacing needs its own read, in the SAME clock domain as sleepPrecise(), to compute the
+    // remainder to the next frame deadline; Refresh::displayAt is in this clock. A backend with no clock
+    // returns a monotonically increasing value of its choosing (tests inject a controllable one).
     [[nodiscard]] virtual std::chrono::nanoseconds nowMonotonic() const = 0;
 
     // The refresh period (1 / refresh_rate, in ns) of the display the window is on, or a safe 60 Hz
-    // fallback when the rate is unavailable. The host paces to this so the loop runs at the monitor's
-    // cadence. Queried live each iteration (one trivial call per frame) so a window dragged to a
-    // different-refresh display re-paces with no event handling.
+    // fallback when the rate is unavailable. The timer realization paces to this so the loop runs at the
+    // monitor's cadence, and the host hands it to the window's automatic movement. Queried live each
+    // iteration (one trivial call per frame) so a window dragged to a different-refresh display re-paces
+    // with no event handling.
     [[nodiscard]] virtual std::chrono::nanoseconds displayRefreshPeriod() const = 0;
 
-    // Precise-sleep the calling thread for `duration` (no-op if <= 0). Called once per host iteration,
-    // after the frame is presented, for the host's computed remainder-to-deadline. The production
-    // platform uses a high-resolution sleep; a test platform records the request and does not wait, so
-    // the host suite stays instant and deterministic.
+    // Precise-sleep the calling thread for `duration` (no-op if <= 0). Called by the timer realization of
+    // waitForRefresh() for its remainder to the next deadline. The production platform uses a
+    // high-resolution sleep; a test platform records the request and does not wait, so the host suite
+    // stays instant and deterministic.
     virtual void sleepPrecise(std::chrono::nanoseconds duration) = 0;
+
+    // Blocks until the display is ready for the next frame. The body here paces by timer from the three
+    // methods above — the world at the wake; a backend with a display signal overrides it.
+    //
+    // The timer realization sleeps to a monotonic deadline spaced by displayRefreshPeriod()
+    // (nextFrameDeadline, pacing.h) and reports the time it woke as displayAt, with fromDisplay false. The
+    // first call anchors the deadline and sleeps nothing; each later call sleeps the rest of a period. A
+    // frame's frameTime is the time since the previous refresh — zero on the first call, never negative —
+    // so with a zero period (free-running) it is the time between wakes.
+    [[nodiscard]] virtual Refresh waitForRefresh();
 
     // ── Threads ─────────────────────────────────────────────────────────────────
     // What a WorkerPool (worker_pool.h) asks of the host when it is made: how many cores the machine
@@ -348,6 +367,7 @@ protected:
 
 private:
     friend class GamepadOutput;
+    friend class SdlPlatform;  // its display realization of waitForRefresh() shares lastRefreshAt_ with the body here
     std::array<MotorLevels, kMaxPlayers> declaredVibration_{};     // this frame's per-slot declaration (reset at flush)
     std::array<MotorLevels, kMaxPlayers> lastFlushedVibration_{};  // last value emitted per slot (the diff base)
     DragTest dragTest_     = nullptr;  // the registered drag predicate (Window's shape containment)
@@ -359,6 +379,8 @@ private:
     bool lastFlushedRelativePointer_ = false;  // last value passed to pointerCaptured(bool) by the flush (the diff base)
     bool declaredCursorHidden_       = false;  // this frame's cursor declaration (reset at flush)
     bool lastFlushedCursorHidden_    = false;  // last value passed to cursorVisible(bool) by the flush, inverted (the diff base)
+    std::chrono::nanoseconds pacingDeadline_ = std::chrono::nanoseconds::min();  // the timer realization's next deadline (min: no refresh yet)
+    std::chrono::nanoseconds lastRefreshAt_  = std::chrono::nanoseconds::min();  // the previous refresh's displayAt (min: no refresh yet)
 };
 
 // Defined here — GamepadOutput must be complete for gamepad() above, and Platform must be complete for
