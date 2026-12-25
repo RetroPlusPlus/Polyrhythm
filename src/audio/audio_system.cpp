@@ -51,6 +51,9 @@
 #include "retropp/routine_registry.h"  // detail::findEmbeddedRoutine
 #include "retropp/sdl_platform.h"      // SdlAudioSink — the auto-owned production sink (ctor 3)
 #include "retropp/snes.h"              // snes::audioRam / dspRegister — the sampler's places
+#if defined(__ANDROID__)
+#include "src/android_assets.h"        // detail::readAssetFile — the read through SDL's stream
+#endif
 #include "src/audio/audio_system_testing.h"  // detail::AudioSystemTestAccess — the synchronous test seam
 #include "src/audio/auto_close.h"      // detail::shouldAutoStop — the one-shot-SFX lifecycle decision
 #include "src/audio/cue_queue.h"       // audio::AudioCommand / CueQueue — the main→production channel
@@ -123,6 +126,12 @@ std::vector<std::uint8_t> resolveChiptuneBytes(Vm& vm, const AudioLibrary::Entry
     // single assetRoot(), read it, assemble it in this VM's ISA once (cached per id thereafter).
     if (!cachedAsm.has_value()) {
         const std::filesystem::path full = assetRoot() / std::filesystem::path(entry.asmPath);
+#if defined(__ANDROID__)
+        // On Android the bytes come through SDL's stream (detail::readAssetFile), which reaches the APK's
+        // assets.
+        const std::vector<std::uint8_t> source = detail::readAssetFile(full, "AudioSystem::play");
+        cachedAsm = vm.assemble(std::string(source.begin(), source.end()));
+#else
         std::ifstream in{full, std::ios::binary};
         if (!in) {
             throw std::runtime_error("AudioSystem::play: cannot open audio .asm file: " + full.string());
@@ -130,6 +139,7 @@ std::vector<std::uint8_t> resolveChiptuneBytes(Vm& vm, const AudioLibrary::Entry
         std::ostringstream ss;
         ss << in.rdbuf();
         cachedAsm = vm.assemble(ss.str());
+#endif
     }
     return *cachedAsm;
 }
@@ -211,6 +221,11 @@ std::vector<std::uint8_t> resolveDriverImageBytes(const StoredDriverImage& img, 
         detail::warnEmbedNotBaked(isAsm ? "routine" : "asset", img.path);
     }
     const std::filesystem::path full = assetRoot() / std::filesystem::path(img.path);
+#if defined(__ANDROID__)
+    // On Android the bytes come through SDL's stream (detail::readAssetFile), which reaches the APK's assets.
+    const std::vector<std::uint8_t> bytes = detail::readAssetFile(full, "AudioSystem::host");
+    const std::string contents(bytes.begin(), bytes.end());
+#else
     std::ifstream in{full, std::ios::binary};
     if (!in) {
         throw std::runtime_error("AudioSystem::host: cannot open driver image file: " + full.string());
@@ -218,6 +233,7 @@ std::vector<std::uint8_t> resolveDriverImageBytes(const StoredDriverImage& img, 
     std::ostringstream ss;
     ss << in.rdbuf();
     const std::string contents = ss.str();
+#endif
     if (isAsm) {
         return vm.assemble(contents);  // assemble the source in this VM's ISA (the engine's own assembler)
     }
@@ -1865,6 +1881,11 @@ struct AudioSystem::Impl {
             detail::warnEmbedNotBaked("asset", entry.asmPath);
         }
         const std::filesystem::path full = assetRoot() / std::filesystem::path(entry.asmPath);
+#if defined(__ANDROID__)
+        // On Android the bytes come through SDL's stream (detail::readAssetFile), which reaches the APK's
+        // assets.
+        return detail::readAssetFile(full, "AudioSystem::play");
+#else
         std::ifstream in{full, std::ios::binary};
         if (!in) {
             throw std::runtime_error("AudioSystem::play: cannot open audio file: " + full.string());
@@ -1873,6 +1894,7 @@ struct AudioSystem::Impl {
         ss << in.rdbuf();
         const std::string contents = ss.str();
         return std::vector<std::uint8_t>(contents.begin(), contents.end());
+#endif
     }
 
     // Enter the release fade: the voice's remaining output rides a short linear ramp to zero

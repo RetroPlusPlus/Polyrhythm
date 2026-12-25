@@ -392,9 +392,7 @@ Concretely, `setActive` seeds these process-wide defaults from the config (what 
   `SpritePath::defaultTiming`.
 - **renderer fields** → `Renderer::defaultViewport` (`config.viewport`), `defaultSamplingMode` (`config.enhancements.sampling`), `defaultScaleMode` (`config.enhancements.scale`), `defaultPixelAspect` (`config.enhancements.pixelAspect`), `defaultInterpolation` (`config.interpolation`), `defaultEvaluationGrid` (`config.evaluationGrid`).
 - **`config.identity`** → `SaveStore::defaultIdentity` ([persistence.md](persistence.md)).
-- **`config.assetRoot`** → the asset root, resolved to an absolute path once (a relative/empty root joins
-  onto the executable directory, an absolute one is used as-is) so every LoadFromPath asset resolves the
-  same way ([assets-and-embedding.md](assets-and-embedding.md)).
+- **`config.assetRoot`** → the asset root, resolved to an absolute path once (a relative/empty root joins onto the executable directory — on Android it stays relative, the APK's asset tree — an absolute one is used as-is) so every LoadFromPath asset resolves against that one root ([assets-and-embedding.md](assets-and-embedding.md)).
 - **`config.workers`** → `WorkerPool::defaultWorkers`, the worker count of a `WorkerPool` made without
   one. Unset, the pool takes its count from the machine; a value is used as given, zero included, and
   at zero every batch runs on the thread that collects it ([worker-pool.md](worker-pool.md)).

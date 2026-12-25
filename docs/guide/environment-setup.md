@@ -1,8 +1,6 @@
 # Environment setup
 
-Getting a machine ready to build Polyrhythm, from nothing, on macOS, Windows or Linux. Follow the
-section for your OS, then the shared **Get the source** and **Build and verify** steps — they are the
-same everywhere.
+Getting a machine ready to build Polyrhythm, from nothing, on macOS, Windows or Linux, and for Android from macOS or Linux. Follow the section for your OS, then the shared **Get the source** and **Build and verify** steps — they are the same everywhere. The **Android** section adds the Android build on top of a macOS or Linux setup.
 
 At the end you will have the platform built, its test suite passing, and a runnable example on screen.
 
@@ -15,6 +13,7 @@ Already have a toolchain and just want the requirements list? See
 - [macOS](#macos)
 - [Windows](#windows)
 - [Linux](#linux)
+- [Android](#android)
 - [Get the source](#get-the-source)
 - [Build and verify](#build-and-verify)
 - [Path A — work on the platform itself](#path-a--work-on-the-platform-itself)
@@ -30,6 +29,7 @@ Already have a toolchain and just want the requirements list? See
 | **Git** | SDL3, SameBoy and Snaggletooth are submodules |
 | **A shader toolchain** | shaders compile to the platform's native format at build time |
 | **Ninja** (optional) | faster builds than the default generator |
+| **The Android SDK and NDK** (Android only) | the cross toolchain, the emulator and the APK tools |
 
 The shader toolchain differs per platform and is the part people miss, so each section below installs
 it explicitly. Everything else the build needs — SDL3, SameBoy, Snaggletooth, lodepng, the audio decoders,
@@ -205,6 +205,63 @@ glslangValidator --version
 
 ---
 
+## Android
+
+The Android build runs on a macOS or Linux machine set up by its own section above: the build machine's compiler builds the SNES assemblers the build runs, and its `glslang` compiles the shaders. On top of that it needs the Android SDK and NDK and a JDK 17 or later. No Gradle and no Android Studio are involved — the platform's own CMake builds the APK.
+
+### macOS
+
+**Verified on Apple Silicon.**
+
+```sh
+brew install --cask android-commandlinetools temurin@21
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+sdkmanager --sdk_root="$ANDROID_HOME" --licenses
+sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0" "platform-tools" \
+    "ndk;28.2.13676358" "emulator" "system-images;android-35;google_apis;arm64-v8a"
+```
+
+`--licenses` asks you to accept each SDK license in turn, before the packages install. The six packages take about 8 GB. `ANDROID_HOME` can be any directory; the build reads it from the environment or from `-DANDROID_HOME=` on the configure line, and `--sdk_root` keeps `sdkmanager` writing there rather than into Homebrew's own directory.
+
+An emulator to run on — an arm64 Android 15 device named `polyrhythm_api35`:
+
+```sh
+AVDMANAGER_OPTS="-Dcom.android.sdkmanager.toolsdir=$ANDROID_HOME/cmdline-tools/latest" \
+    avdmanager create avd -n polyrhythm_api35 -k "system-images;android-35;google_apis;arm64-v8a"
+```
+
+Homebrew's `avdmanager` looks for the SDK beside its own installation and takes no `--sdk_root`; the `AVDMANAGER_OPTS` setting points it at `ANDROID_HOME`. It asks whether to create a custom hardware profile — `no` gives the default.
+
+### Linux
+
+**Written from the SDK's documented layout; unverified.** Install a JDK (`sudo apt install openjdk-21-jdk`, `sudo dnf install java-21-openjdk-devel`, `sudo pacman -S jdk21-openjdk`), download the *command line tools only* package from [developer.android.com/studio](https://developer.android.com/studio), and unpack it so its `bin/` sits at `$ANDROID_HOME/cmdline-tools/latest/bin/`. Then run the two `sdkmanager` lines of the macOS section with `$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager`. On an x86_64 machine, run the programs on a connected arm64 device (USB debugging on) rather than an emulator.
+
+### Build and run on Android
+
+From the repository root (see **Get the source** below):
+
+```sh
+export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+cmake -S . -B build-android -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/28.2.13676358/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=24 -DANDROID_HOME="$ANDROID_HOME"
+cmake --build build-android --parallel
+```
+
+The configure prints `TLS stack: none` and the SDK and JDK it found. The build writes one APK per program under `build-android/android/`. Start the emulator, wait for it to finish booting, then install and start `hello_world`:
+
+```sh
+emulator -avd polyrhythm_api35 -no-snapshot-save &
+adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
+cmake --build build-android --target install-retropp-hello-world
+cmake --build build-android --target start-retropp-hello-world
+```
+
+"Hello, world!" appears on the emulator's screen. `adb logcat` shows what the program logs. [build-and-consume.md § Android](build-and-consume.md#android) covers declaring your own program and what the APK holds.
+
+---
+
 ## Get the source
 
 **The submodules are not optional** — SDL3, SameBoy and Snaggletooth live in them, and a clone without them fails to
@@ -258,6 +315,8 @@ is in `build/examples/` — `ls` it to see the full list.
 
 A window should open. That is the whole toolchain — compiler, shader compilation, SDL, the GPU
 backend — working end to end.
+
+The Android build of the same tree is configured and verified in [Android](#android).
 
 ---
 

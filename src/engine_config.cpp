@@ -22,12 +22,18 @@ namespace {
 // Resolve the configured asset root to an ABSOLUTE path. An absolute path is used as-is; a relative
 // one (empty by default → the executable directory itself) is joined onto the executable directory
 // (SDL_GetBasePath — cached by SDL3, not freed). The loaders then resolve LoadFromPath assets against the
-// fanned-out absolute root via assetPath().
+// fanned-out absolute root via assetPath(). On Android the configured root is returned as it is: the APK's
+// asset system resolves a relative logical path, and SDL's base path there names no directory an asset
+// lives in.
 std::filesystem::path resolveAssetRoot(const std::filesystem::path& configured) {
     if (configured.is_absolute()) return configured;
+#if defined(__ANDROID__)
+    return configured;
+#else
     const char* base = SDL_GetBasePath();
     if (base == nullptr) return configured;  // base dir unavailable → leave it relative to the cwd
     return std::filesystem::path(base) / configured;
+#endif
 }
 }  // namespace
 

@@ -8,6 +8,9 @@
 #include "lodepng.h"
 #include "retropp/asset_policy.h"    // resolveAssetPolicy
 #include "retropp/asset_registry.h"  // detail::findEmbeddedAsset
+#if defined(__ANDROID__)
+#include "src/android_assets.h"      // detail::readAssetFile — the read through SDL's stream
+#endif
 
 namespace retropp {
 
@@ -131,10 +134,15 @@ IndexGrid loadMapPng(LiteralPath path, std::optional<AssetPolicy> policy) {
     }
     // LoadFromPath (or an un-baked Embed): resolve the logical path against the runtime asset root.
     const std::filesystem::path full = assetRoot() / path.c_str();
+#if defined(__ANDROID__)
+    // On Android the bytes come through SDL's stream (detail::readAssetFile), which reaches the APK's assets.
+    const std::vector<std::uint8_t> file = detail::readAssetFile(full, "loadMapPng");
+#else
     std::vector<unsigned char> file;
     if (const unsigned err = lodepng::load_file(file, full.string())) {
         throw std::runtime_error(std::string{"loadMapPng: "} + lodepng_error_text(err));
     }
+#endif
     return loadMapPngFromMemory(std::span<const std::uint8_t>(file.data(), file.size()));
 }
 
@@ -226,10 +234,15 @@ LoadedImage loadPngFromMemory(std::span<const std::uint8_t> bytes) {
 }
 
 LoadedImage loadPng(const std::filesystem::path& path) {
+#if defined(__ANDROID__)
+    // On Android the bytes come through SDL's stream (detail::readAssetFile), which reaches the APK's assets.
+    const std::vector<std::uint8_t> file = detail::readAssetFile(path, "loadPng");
+#else
     std::vector<unsigned char> file;
     if (const unsigned err = lodepng::load_file(file, path.string())) {
         throw std::runtime_error(std::string{"loadPng: "} + lodepng_error_text(err));
     }
+#endif
     return loadPngFromMemory(std::span<const std::uint8_t>(file.data(), file.size()));
 }
 

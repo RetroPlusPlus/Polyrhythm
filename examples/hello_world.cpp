@@ -39,12 +39,12 @@ int main() {
     Renderer    renderer{platform.device(), platform.sdlWindow()};
     RunLoop     loop{clock};
 
-    // Load the committed text image. loadAtlas decodes the PNG, uploads it once, and slices it — here
-    // as ONE whole-image asset (ContentKind::Single) — returning a manifest whose single slot gives us
-    // the image's atlas cell and pixel size. The assets dir is copied next to the executable after the
-    // build; SDL_GetBasePath finds it.
+    // Load the committed text image by its logical path (project-root-relative). loadAtlas decodes the
+    // PNG, uploads it once, and slices it — here as ONE whole-image asset (ContentKind::Single) —
+    // returning a manifest whose single slot gives us the image's atlas cell and pixel size. The build
+    // copies the file beside the executable, and into the APK on Android, at that same path.
     const AtlasManifest text = renderer.loadAtlas(
-        "assets/hello_world.png",
+        "examples/assets/hello_world.png",
         AssetDimensions::GameBoy8x8, ContentKind::Single,
         ReadOrder::LeftRightThenDown, /*count=*/0, TransparentIndices::GameBoy);
 
