@@ -63,6 +63,9 @@ The identity maps to each platform's conventional per-user data location:
 | Windows | `%APPDATA%\MyStudio\MyGame\` |
 | macOS | `~/Library/Application Support/MyStudio/MyGame/` |
 | Linux | `$XDG_DATA_HOME/MyStudio/MyGame/` (or `~/.local/share/...`) |
+| Android | `/data/data/<package>/files/` — the app's internal storage |
+
+On Android every app has storage of its own, so the identity names no directory there: each identity a program resolves answers the same `files/` directory.
 
 The identity is deliberately **required, with no defaults** — `setActive()` itself refuses a
 config with either field empty (`std::invalid_argument`), and a default-constructed `SaveStore`
@@ -117,6 +120,8 @@ Beside the application is one directory, the application's name followed by `_da
 
 `portable.txt` goes in the application's directory itself — beside the executable, or beside the bundle. A
 bundle is signed as a whole, which is why the files sit beside it and never inside it.
+
+A portable install is a desktop arrangement. On Android the application's directory is the working directory, `/`, which is read-only, so a portable resolution there ends the run as below; a program for Android leaves `enabled` off and ships no `portable.txt`.
 
 The switch is read at each resolution: a store resolves its directory once, when it is constructed, so a
 program that writes or removes the file sees the change in the next store it constructs. A portable
