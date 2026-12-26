@@ -32,8 +32,8 @@ struct WindowConfig {
 
 // Presentation-enhancement settings — every user-opt-in enhancement, defaulted so a default config
 // plays exactly like the original (faithful color/sampling, windowed) at a sensible default size.
-// `fullscreen`, `sampling`, `scale` and `pixelAspect` default off / identity; `windowScale` is the one
-// sizing field. A world zoom factor, an audio-pack selection, and post-process filter selection are
+// `fullscreen`, `sampling`, `scale` and `pixelAspect` default off / identity — on Android `scale` defaults to
+// ScaleMode::Fractional; `windowScale` is the one sizing field. A world zoom factor, an audio-pack selection, and post-process filter selection are
 // appended later (additive — never a reshape).
 struct EnhancementToggles {
     int          windowScale = 4;                       // window = viewport × this (LOGICAL points),
@@ -43,7 +43,11 @@ struct EnhancementToggles {
     bool         fullscreen  = false;                   // native OS fullscreen toggle; on Android the window is
                                                         // the screen and this has no effect
     SamplingMode sampling    = SamplingMode::Nearest;   // blit sampler: Nearest (faithful) / Bilinear
+#if defined(__ANDROID__)
+    ScaleMode    scale       = ScaleMode::Fractional;   // the fill: on Android the largest scale that fits
+#else
     ScaleMode    scale       = ScaleMode::Integer;      // the fill: whole multiples / the largest scale that fits
+#endif
     PixelAspect  pixelAspect = PixelAspect::Square;     // a viewport pixel's shape on the display, under Fractional
     // world zoom factor, audio-pack id, post-process filter selection: appended when they land
 };

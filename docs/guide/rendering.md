@@ -33,7 +33,7 @@
 
 ## The model
 
-The renderer draws every frame into an **offscreen internal viewport** at its internal resolution (160×144 by default), then **blits that viewport onto the window**, centered, with bars filling any leftover — at the largest whole multiple that fits by default (`ScaleMode::Integer`), or at the largest scale that fits, whole or not, with the console's pixel aspect (`ScaleMode::Fractional`). Game content is authored once at the small native resolution; the renderer fills whatever window it's given. This two-stage path (render small → fill window) is what keeps every viewport pixel a solid block at any window size. The presentation *size* — how big that window is — is the window-scale concern owned by the platform (`EngineConfig::enhancements.windowScale` + `window().size()`, see [platform-and-windowing.md](platform-and-windowing.md)); the renderer's output knobs are the **fill**, the **pixel aspect** and the **sampling** (nearest/bilinear), below. Post-process display filters (CRT and friends) are a later stage (planned — see the Coverage table in the [guide index](README.md)).
+The renderer draws every frame into an **offscreen internal viewport** at its internal resolution (160×144 by default), then **blits that viewport onto the window**, centered, with bars filling any leftover — at the largest whole multiple that fits by default on the desktop (`ScaleMode::Integer`), or at the largest scale that fits, whole or not, with the console's pixel aspect (`ScaleMode::Fractional`, the default on Android). Game content is authored once at the small native resolution; the renderer fills whatever window it's given. This two-stage path (render small → fill window) is what keeps every viewport pixel a solid block at any window size. The presentation *size* — how big that window is — is the window-scale concern owned by the platform (`EngineConfig::enhancements.windowScale` + `window().size()`, see [platform-and-windowing.md](platform-and-windowing.md)); the renderer's output knobs are the **fill**, the **pixel aspect** and the **sampling** (nearest/bilinear), below. Post-process display filters (CRT and friends) are a later stage (planned — see the Coverage table in the [guide index](README.md)).
 
 The renderer is constructed from a live device + window (handed out by `SdlPlatform`) — drawing is
 the renderer's job, the platform owns the window/device/input.
@@ -45,7 +45,7 @@ public:
     // Renderer{device, window} inherits them (see platform-and-windowing.md).
     static inline ViewportResolution defaultViewport      = ViewportResolution::GameBoyColor;  // 160×144
     static inline SamplingMode       defaultSamplingMode  = SamplingMode::Nearest;             // crisp
-    static inline ScaleMode          defaultScaleMode     = ScaleMode::Integer;                // whole multiples
+    static inline ScaleMode          defaultScaleMode     = ScaleMode::Integer;                // whole multiples; on Android Fractional
     static inline PixelAspect        defaultPixelAspect   = PixelAspect::Square;               // square pixels
     static inline bool               defaultInterpolation = true;                              // smooth motion
     static inline EvaluationGrid     defaultEvaluationGrid = EvaluationGrid::Viewport;          // crisp analytic paths
@@ -159,8 +159,8 @@ PixelSize outputViewport() noexcept;                 // output_rect.h — the vi
 
 Each frame the renderer reads the window's `drawableSize()` and fills it with the viewport, centered, the leftover split into bars. On Android the area the fill covers is the screen's safe area, and the band outside it is bars ([platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen)). It tracks resizes, so the content follows the window live. There are two fills:
 
-- **`ScaleMode::Integer`** (the default) — the **largest whole multiple of the viewport that fits** (`integerScaleToFitRect`). Every viewport pixel is a square block of whole output pixels.
-- **`ScaleMode::Fractional`** — the **largest scale that fits, whole or not**, with the [pixel aspect](#pixel-aspect-pixelaspect) applied (`fractionalScaleToFitRect`). The axis the window binds is filled exactly; the other is the picture's shape rounded to whole output pixels, so the picture's edge never blends with the bars. Each viewport pixel is a solid block, and the one output pixel on each block edge carries the two pixels it covers in proportion to its coverage — so a scrolling edge or a walking sprite moves without the shimmer of blocks alternating between two widths. A window smaller than the viewport shows the picture shrunk to fit it.
+- **`ScaleMode::Integer`** (the default on the desktop) — the **largest whole multiple of the viewport that fits** (`integerScaleToFitRect`). Every viewport pixel is a square block of whole output pixels.
+- **`ScaleMode::Fractional`** (the default on Android) — the **largest scale that fits, whole or not**, with the [pixel aspect](#pixel-aspect-pixelaspect) applied (`fractionalScaleToFitRect`). The axis the window binds is filled exactly; the other is the picture's shape rounded to whole output pixels, so the picture's edge never blends with the bars. Each viewport pixel is a solid block, and the one output pixel on each block edge carries the two pixels it covers in proportion to its coverage — so a scrolling edge or a walking sprite moves without the shimmer of blocks alternating between two widths. A window smaller than the viewport shows the picture shrunk to fit it.
 
 ```cpp
 config.enhancements.scale = ScaleMode::Fractional;   // the startup fill; setActive() seeds Renderer::defaultScaleMode

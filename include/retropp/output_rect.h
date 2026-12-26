@@ -18,8 +18,8 @@ namespace retropp {
 // Scoped to the calling thread, like the frame-timing channel: the thread that renders is the thread that pumps
 // events. The channel holds exactly what the last publish said, and a rect published alone states no viewport
 // (outputViewport() is {}). Before a first frame is presented on a thread both are empty, and the platform maps
-// against the whole-multiple fit of its own window and its startup viewport until then — on Android, of the
-// screen's safe area.
+// against the whole-multiple fit of its own window and its startup viewport until then — on Android, against the
+// fit of the screen's safe area under the active config's scale mode.
 void                    publishOutputRect(IntRect rect, PixelSize viewport = {}) noexcept;
 [[nodiscard]] IntRect   outputRect() noexcept;
 [[nodiscard]] PixelSize outputViewport() noexcept;

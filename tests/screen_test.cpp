@@ -2,7 +2,8 @@
 //
 // ScreenAndroid pins what the Android platform answers when its window is the screen. The renderer draws the
 // picture inside the screen's safe area — the screen less the system bars and the camera cutout — and publishes
-// that rect, so the pointer maps into the picture through it; the usable display size is the safe area's; a
+// that rect, so the pointer maps into the picture through it; the fill is Fractional unless a game sets another,
+// so the picture reaches the safe area's edges on the axis that binds; the usable display size is the safe area's; a
 // window size asked for leaves the screen as it is; the window's position is the origin; the window is
 // fullscreen from the start and a fullscreen set changes nothing; the system bars are the window's chrome, and
 // hiding it grows the safe area into the room the bars leave; the screen turns to the picture's shape when the
@@ -55,9 +56,12 @@ bool contains(IntRect outer, IntRect inner) {
            inner.y + inner.height <= outer.y + outer.height;
 }
 
-// Where the picture belongs: the whole multiple of the picture that fits the safe area, centered in it.
-IntRect pictureIn(IntRect safe, PixelSize picture) {
-    const IntRect fit = integerScaleToFitRect(PixelSize{safe.width, safe.height}, picture);
+// Where the picture belongs under a fill: the largest scale, or the largest whole multiple, that fits the safe
+// area, centered in it.
+IntRect pictureIn(IntRect safe, PixelSize picture, ScaleMode fill = ScaleMode::Fractional) {
+    const PixelSize area{safe.width, safe.height};
+    const IntRect   fit = fill == ScaleMode::Fractional ? fractionalScaleToFitRect(area, picture, PixelAspect::Square)
+                                                      : integerScaleToFitRect(area, picture);
     return IntRect{.x = safe.x + fit.x, .y = safe.y + fit.y, .width = fit.width, .height = fit.height};
 }
 
@@ -149,6 +153,26 @@ TEST(ScreenAndroid, ThePictureLiesInsideTheSafeArea) {
     EXPECT_TRUE(contains(safe, drawn)) << "the picture at " << describe(drawn) << ", the safe area " << describe(safe);
     EXPECT_EQ(drawn, pictureIn(safe, kPicture.size()))
         << "the picture at " << describe(drawn) << ", expected " << describe(pictureIn(safe, kPicture.size()));
+    EXPECT_EQ(screen.renderer().scaleMode(), ScaleMode::Fractional) << "the fill of a game that sets none";
+    EXPECT_TRUE(drawn.height == safe.height || drawn.width == safe.width)
+        << "the picture at " << describe(drawn) << " reaches no edge of the safe area " << describe(safe);
+}
+
+TEST(ScreenAndroid, TheIntegerFillIsAWholeMultipleInsideTheSafeArea) {
+#if !defined(__ANDROID__)
+    GTEST_SKIP() << kNotTheScreen;
+#endif
+    Screen screen;
+    ASSERT_TRUE(screen.isSettled());
+    screen.renderer().scaleMode(ScaleMode::Integer);
+    screen.frame();
+
+    const IntRect safe  = screen.safe();
+    const IntRect drawn = outputRect();
+    EXPECT_TRUE(contains(safe, drawn)) << "the picture at " << describe(drawn) << ", the safe area " << describe(safe);
+    EXPECT_EQ(drawn, pictureIn(safe, kPicture.size(), ScaleMode::Integer)) << "the picture at " << describe(drawn);
+    EXPECT_EQ(drawn.width % kPicture.width, 0);
+    EXPECT_EQ(drawn.height % kPicture.height, 0);
 }
 
 TEST(ScreenAndroid, TheUsableDisplaySizeIsTheSafeArea) {
@@ -208,6 +232,8 @@ TEST(ScreenAndroid, HidingTheChromeHidesTheSystemBars) {
         << "the safe area stayed " << describe(screen.safe()) << " with the chrome hidden";
     EXPECT_TRUE(screen.platform().suppressNativeWindowChrome());
     EXPECT_EQ(screen.safe(), whole) << "the safe area is " << describe(screen.safe()) << " with the chrome hidden";
+    screen.frame();
+    EXPECT_EQ(outputRect(), pictureIn(whole, kPicture.size())) << "the picture at " << describe(outputRect());
 
     screen.platform().suppressNativeWindowChrome(false);
     EXPECT_TRUE(pumpUntil(screen.platform(), &screen.renderer(), [&] { return screen.safe() == shown; }))
@@ -267,6 +293,10 @@ TEST(ScreenAndroid, ThePointerMapsThroughTheRectInsideTheSafeArea) {
     pointAt(screen.platform(), picture.x, picture.y);
     const AnalogInput& at = screen.platform().input().players[0].analog;
     EXPECT_EQ(at.cursor, (Vec2i{0, 0})) << "the picture's first pixel is at " << describe(picture);
+    EXPECT_TRUE(at.cursorOnScreen);
+
+    pointAt(screen.platform(), picture.x + picture.width - 1, picture.y + picture.height - 1);
+    EXPECT_EQ(at.cursor, (Vec2i{kPicture.width - 1, kPicture.height - 1})) << "the picture's last pixel";
     EXPECT_TRUE(at.cursorOnScreen);
 
     // The pixel beside the picture on the side the safe area insets: above it, or left of it.
