@@ -1,11 +1,23 @@
 package @PACKAGE@;
 
+import android.content.Context;
+import android.graphics.Insets;
+import android.os.Build;
+import android.view.View;
+import android.view.WindowInsets;
+
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 // An Android program's activity, written by retropp_android_apk for each program. SDL is linked statically
 // into the program's own library, so the activity loads that one library, and SDL calls SDL_main in it. The
 // arguments main() receives are the string array the launching intent carries as "args"
 // (adb shell am start -n <package>/.@ACTIVITY@ --esa args <a>,<b>); the launcher passes none.
+//
+// The surface reports the screen's safe area to SDL as the screen less the system bars and the display cutout.
+// The gesture bands at the screen's edges are drawn in and tapped like the rest of the screen; only a swipe that
+// starts in one is the system's. A hidden bar counts as nothing, so with the bars hidden the safe area is the
+// whole screen.
 public class @ACTIVITY@ extends SDLActivity {
     @Override
     protected String[] getLibraries() {
@@ -16,5 +28,34 @@ public class @ACTIVITY@ extends SDLActivity {
     protected String[] getArguments() {
         final String[] args = getIntent().getStringArrayExtra("args");
         return args != null ? args : new String[0];
+    }
+
+    @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        return new SDLSurface(context) {
+            @Override
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                if (Build.VERSION.SDK_INT < 30 /* Android 11 (R) */) {
+                    return super.onApplyWindowInsets(v, insets);
+                }
+                final Insets safe = insets.getInsets(WindowInsets.Type.systemBars() |
+                                                     WindowInsets.Type.displayCutout());
+                SDLActivity.onNativeInsetsChanged(safe.left, safe.right, safe.top, safe.bottom);
+
+                // The on-screen keyboard, reported as SDL reports it.
+                if (insets.isVisible(WindowInsets.Type.ime())) {
+                    if (!mKeyboardVisible) {
+                        mKeyboardVisible = true;
+                        SDLActivity.onNativeScreenKeyboardShown();
+                    }
+                } else {
+                    if (mKeyboardVisible) {
+                        mKeyboardVisible = false;
+                        SDLActivity.onNativeScreenKeyboardHidden();
+                    }
+                }
+                return insets;
+            }
+        };
     }
 }

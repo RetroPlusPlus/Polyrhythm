@@ -92,7 +92,8 @@ public:
 
     // The window's top-left corner in logical points, signed (a window can sit at negative
     // coordinates on a multi-monitor desktop). position(pos) places the window — center on launch,
-    // snap, restore a saved position; position() reads where it actually is.
+    // snap, restore a saved position; position() reads where it actually is. On Android the window is the
+    // screen: position() is the origin and a move changes nothing.
     [[nodiscard]] Vec2i position() const;
     void position(Vec2i pos);
 
@@ -101,12 +102,14 @@ public:
     // is the first in the resized window, together with a picture size set in the same tick (Renderer::viewport);
     // on a window no renderer draws, at the next event pump. While the window changes size, the last frame drawn
     // into it stays at its own size, pinned to the top-left corner. size() reads the actual current size, user
-    // resizes included.
+    // resizes included. On Android the window is the screen: size() is the screen's, and a size asked for changes
+    // nothing.
     [[nodiscard]] PixelSize size() const;
     void size(PixelSize size);
 
     // OS-native fullscreen. fullscreen(true) enters it, fullscreen(false) leaves it; fullscreen()
-    // reads the actual current state.
+    // reads the actual current state. On Android the window is the screen and is fullscreen from the start:
+    // fullscreen() is true and the set changes nothing.
     [[nodiscard]] bool fullscreen() const;
     void fullscreen(bool enabled);
 

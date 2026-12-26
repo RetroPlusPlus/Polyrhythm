@@ -157,7 +157,7 @@ IntRect   outputRect() noexcept;                     // output_rect.h — the re
 PixelSize outputViewport() noexcept;                 // output_rect.h — the viewport that rect holds
 ```
 
-Each frame the renderer reads the window's `drawableSize()` and fills it with the viewport, centered, the leftover split into bars. It tracks resizes, so the content follows the window live. There are two fills:
+Each frame the renderer reads the window's `drawableSize()` and fills it with the viewport, centered, the leftover split into bars. On Android the area the fill covers is the screen's safe area, and the band outside it is bars ([platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen)). It tracks resizes, so the content follows the window live. There are two fills:
 
 - **`ScaleMode::Integer`** (the default) — the **largest whole multiple of the viewport that fits** (`integerScaleToFitRect`). Every viewport pixel is a square block of whole output pixels.
 - **`ScaleMode::Fractional`** — the **largest scale that fits, whole or not**, with the [pixel aspect](#pixel-aspect-pixelaspect) applied (`fractionalScaleToFitRect`). The axis the window binds is filled exactly; the other is the picture's shape rounded to whole output pixels, so the picture's edge never blends with the bars. Each viewport pixel is a solid block, and the one output pixel on each block edge carries the two pixels it covers in proportion to its coverage — so a scrolling edge or a walking sprite moves without the shimmer of blocks alternating between two widths. A window smaller than the viewport shows the picture shrunk to fit it.

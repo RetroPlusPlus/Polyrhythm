@@ -25,7 +25,8 @@ struct WindowConfig {
     // native decorations never flash at launch. Default false = the standard decorated window. For an
     // app that draws its OWN chrome (a custom draggable title bar), this removes the OS chrome that
     // would otherwise stack underneath it. Toggleable live afterward via
-    // Platform::suppressNativeWindowChrome (the runtime path uses SDL_SetWindowBordered).
+    // Platform::suppressNativeWindowChrome (the runtime path uses SDL_SetWindowBordered). On Android the
+    // chrome is the system bars, hidden from the first frame.
     bool suppressNativeWindowChrome = false;
 };
 
@@ -36,8 +37,11 @@ struct WindowConfig {
 // appended later (additive — never a reshape).
 struct EnhancementToggles {
     int          windowScale = 4;                       // window = viewport × this (LOGICAL points),
-                                                        // clamped down to fit the display (fitWindowScale)
-    bool         fullscreen  = false;                   // native OS fullscreen toggle
+                                                        // clamped down to fit the display (fitWindowScale);
+                                                        // on Android the screen's size is given and this has
+                                                        // no effect
+    bool         fullscreen  = false;                   // native OS fullscreen toggle; on Android the window is
+                                                        // the screen and this has no effect
     SamplingMode sampling    = SamplingMode::Nearest;   // blit sampler: Nearest (faithful) / Bilinear
     ScaleMode    scale       = ScaleMode::Integer;      // the fill: whole multiples / the largest scale that fits
     PixelAspect  pixelAspect = PixelAspect::Square;     // a viewport pixel's shape on the display, under Fractional

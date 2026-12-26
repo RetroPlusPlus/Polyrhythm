@@ -184,13 +184,18 @@ TEST(NetLinkDatagram, TheRingKeepsTheNewestAndTheOldestFallOff) {
     ASSERT_EQ(taken.status, net::Status::Ok);
     ASSERT_EQ(client.open(net::Udp{.host = "127.0.0.1", .port = taken.port}).status, net::Status::Ok);
 
-    constexpr int kSent = 300;
+    // A socket whose receive buffer is full drops what arrives next, and 300 datagrams fill a small one. Each
+    // batch ends with a Ready the server reads before the next batch goes, so the buffer holds one batch at most.
+    // The frames stay unread, and the ring fills with them.
+    constexpr int kSent  = 300;
+    constexpr int kBatch = 50;
     for (int i = 0; i < kSent; ++i) {
         const LinkFrame frame{.role = 1, .protocolState = 0, .payload = 0, .sequence = static_cast<std::uint16_t>(i)};
         ASSERT_EQ(client.send(Message::Frame, frame), net::Status::Ok) << "frame " << i;
+        if ((i + 1) % kBatch != 0) continue;
+        ASSERT_EQ(client.send(Message::Ready, Ready{.code = 1}), net::Status::Ok);
+        ASSERT_EQ(collect<Ready>(server, Message::Ready, 1).size(), 1u) << "after frame " << i;
     }
-    ASSERT_EQ(client.send(Message::Ready, Ready{.code = 1}), net::Status::Ok);
-    ASSERT_EQ(collect<Ready>(server, Message::Ready, 1).size(), 1u);
 
     // A loopback that drops a datagram lowers the count and raises the first; a ring that kept the oldest
     // would answer a first of 0, and one that dropped the newest a last below 299.

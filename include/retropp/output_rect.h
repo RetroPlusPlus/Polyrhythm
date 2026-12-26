@@ -12,12 +12,14 @@ namespace retropp {
 // under it whatever the renderer is set to and whatever size the picture is. With a size set through
 // Renderer::viewport, or a window size asked for, waiting to go into force, the renderer publishes the rect and
 // viewport the first frame at those sizes draws with, in the window at the size it is about to have, so the tick
-// that draws it samples the pointer in that picture's pixels.
+// that draws it samples the pointer in that picture's pixels. On Android the rect is the viewport's place inside
+// the screen's safe area.
 //
 // Scoped to the calling thread, like the frame-timing channel: the thread that renders is the thread that pumps
 // events. The channel holds exactly what the last publish said, and a rect published alone states no viewport
 // (outputViewport() is {}). Before a first frame is presented on a thread both are empty, and the platform maps
-// against the whole-multiple fit of its own window and its startup viewport until then.
+// against the whole-multiple fit of its own window and its startup viewport until then — on Android, of the
+// screen's safe area.
 void                    publishOutputRect(IntRect rect, PixelSize viewport = {}) noexcept;
 [[nodiscard]] IntRect   outputRect() noexcept;
 [[nodiscard]] PixelSize outputViewport() noexcept;
