@@ -1650,7 +1650,9 @@ struct Vm::Impl {
             stepSaveData();
         });
         // A state call from the game's thread is served between two steps, the moment the machine
-        // looks: a wake brings a waiting machine here at once.
+        // looks: a wake brings a waiting machine here at once. On Android the machine lands its battery
+        // save as it parks for the program leaving the screen, and its governor continues from the
+        // program's return, so the time away is never owed.
         runner->onEachLook([this] { serveStateCall(); });
         romRun.runner = std::move(runner);
         if (mode == vm::VmRunner::Mode::Threaded) {
@@ -1664,6 +1666,10 @@ struct Vm::Impl {
             gov.restart(std::chrono::steady_clock::now());
             vm::VmRunner*    raw = romRun.runner.get();
             vm::RunGovernor* g   = &gov;
+#if defined(__ANDROID__)
+            romRun.runner->onSuspend([this] { flushSaveData(); });
+            romRun.runner->onResume([g] { g->resumeAt(std::chrono::steady_clock::now()); });
+#endif
             romRun.runner->start(
                 [g, raw] {
                     const std::uint64_t owed =

@@ -227,6 +227,8 @@ arithmetic, the sub-cycle remainder carried rather than rounded at any speed. A 
 the machine's next pacing decision; a step already in flight completes first, so a pause settles one
 step after the call.
 
+On Android a machine on a thread of its own parks while the program is off the screen and resumes from there when the program returns, at the hardware's cadence, owing nothing for the time away; a keyed machine's battery save is on disk by the time the program has left the screen ([platform-and-windowing.md](../platform-and-windowing.md#leaving-the-screen-and-coming-back)).
+
 The machine runs headless. What it is doing is observed through the declared places.
 
 ### Advancing it on your own tick instead

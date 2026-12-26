@@ -30,6 +30,10 @@
 // machine that falls behind falls behind alone. A runner given a deadline parks until its next step is
 // due, so the step lands on its own schedule rather than on the interval a park would otherwise run.
 //
+// On Android a threaded runner parks untimed while the program is off the screen — the gate in
+// src/app_lifecycle.h — serving wakes as it does from any park, and steps on when the program returns;
+// its suspend hook runs as it parks and its resume hook as it leaves the park.
+//
 // A runner drives a machine, whatever that machine is for.
 //
 // INTERNAL — under src/vm/, never include/retropp/.
@@ -130,6 +134,14 @@ public:
     // Replaces any hook already installed. Install it before the machine is given a thread.
     void onEachLook(std::function<void()> hook);
 
+#if defined(__ANDROID__)
+    // Install what runs on the stepping thread as the machine parks for the program leaving the screen,
+    // and what runs as it leaves that park, before its next step. Each replaces any hook already
+    // installed. Install them before the machine is given a thread.
+    void onSuspend(std::function<void()> hook);
+    void onResume(std::function<void()> hook);
+#endif
+
     // CPU cycles the machine has run across every step so far — what stepOnce returned, summed. A
     // pacing closure reads it to answer how far the machine has run ahead of what it owes.
     [[nodiscard]] std::uint64_t cyclesRun() const noexcept {
@@ -182,6 +194,10 @@ private:
     std::function<void()>              afterStep_;
     std::function<void()>              look_;     // threaded only — every look at the machine
     std::function<void()>              place_;    // threaded only — the loop's first act
+#if defined(__ANDROID__)
+    std::function<void()>              suspend_;  // threaded only — as it parks for the program leaving the screen
+    std::function<void()>              resume_;   // threaded only — as it leaves that park
+#endif
     std::atomic<std::uint64_t>         cyclesRun_{0};
     std::atomic<std::uint64_t>         wakes_{0};  // counted by wake(); the park's predicate
 

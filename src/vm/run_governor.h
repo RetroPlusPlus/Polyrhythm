@@ -92,6 +92,14 @@ public:
         owed_   = 0;
     }
 
+#if defined(__ANDROID__)
+    // Continue the episode from `now`: time before `now` accrues nothing, and what is owed and the
+    // sub-cycle carry are kept, so a machine that was a frame ahead when it parked is still a frame
+    // ahead and its next step is due when its frame is. What a machine parked while the program was
+    // off the screen resumes through. Stepping thread only.
+    void resumeAt(std::chrono::steady_clock::time_point now) { anchor_ = now; }
+#endif
+
     // Total cycles owed through `now` for this episode. Folds the wall time since the last call
     // under the factor as it stands: elapsed × clock × num / den, integer-exact, remainder kept
     // against the next fold. A paused factor accrues nothing and re-anchors, so unpausing owes

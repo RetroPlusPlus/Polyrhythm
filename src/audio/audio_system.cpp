@@ -53,6 +53,7 @@
 #include "retropp/snes.h"              // snes::audioRam / dspRegister — the sampler's places
 #if defined(__ANDROID__)
 #include "src/android_assets.h"        // detail::readAssetFile — the read through SDL's stream
+#include "src/app_lifecycle.h"         // detail::AppLifecycle — the gate the threads park at off the screen
 #endif
 #include "src/audio/audio_system_testing.h"  // detail::AudioSystemTestAccess — the synchronous test seam
 #include "src/audio/auto_close.h"      // detail::shouldAutoStop — the one-shot-SFX lifecycle decision
@@ -679,6 +680,11 @@ struct AudioSystem::Impl {
             unitGovernor_->restart(std::chrono::steady_clock::now());
             vm::VmRunner*    raw = voice->runner.get();
             vm::RunGovernor* g   = &*unitGovernor_;
+#if defined(__ANDROID__)
+            // Back on the screen, the unit's clock continues from the return, owing nothing for the
+            // time away.
+            voice->runner->onResume([g] { g->resumeAt(std::chrono::steady_clock::now()); });
+#endif
             voice->runner->start(
                 [g, raw, cushion] {
                     // Step while the cycles run lag what the wall clock owes plus the cushion; both
@@ -2170,8 +2176,17 @@ struct AudioSystem::Impl {
     }
 
     // The self-pacing loop: drain cues, produce while playing, then park — timed while playing (periodic
-    // refill), untimed while idle (zero wakeups until a cue). Woken early by play()/stop()/shutdown.
+    // refill), untimed while idle (zero wakeups until a cue). Woken early by play()/stop()/shutdown. On
+    // Android the loop parks untimed while the program is off the screen (src/app_lifecycle.h); the device
+    // is paused by then, and the frames the ring holds play first when the program returns.
     void productionLoop() {
+#if defined(__ANDROID__)
+        detail::AppLifecycle& gate = detail::AppLifecycle::shared();
+        gate.listen(this, [this] {
+            { std::lock_guard<std::mutex> lock(mtx); }  // orders the gate's change before the wait's predicate
+            cv.notify_one();
+        });
+#endif
         for (;;) {
             drainCues();
             if (playing.load(std::memory_order_relaxed)) {
@@ -2188,6 +2203,15 @@ struct AudioSystem::Impl {
             if (cueQueue.sizeApprox() > 0) {
                 continue;
             }
+#if defined(__ANDROID__)
+            if (gate.suspended()) {
+                cv.wait(lock, [this, &gate] {
+                    return !running.load(std::memory_order_relaxed) || cueQueue.sizeApprox() > 0 ||
+                           !gate.suspended();
+                });  // no wake while the program is off the screen
+                continue;
+            }
+#endif
             if (playing.load(std::memory_order_relaxed)) {
                 cv.wait_for(lock, kProductionWaitInterval);  // periodic device-paced refill
             } else {
@@ -2196,6 +2220,9 @@ struct AudioSystem::Impl {
                 });  // park until a cue arrives or shutdown
             }
         }
+#if defined(__ANDROID__)
+        gate.unlisten(this);
+#endif
     }
 
     // Enqueue is on the main thread; this routes the wake: a started production thread is notified, while

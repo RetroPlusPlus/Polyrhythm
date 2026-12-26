@@ -18,6 +18,7 @@ depends on a live device — plus the startup configuration that drives it all.
 - [The production platform: `SdlPlatform`](#the-production-platform-sdlplatform)
 - [The window: `Window`](#the-window-window)
 - [The hosted-mode driver: `WindowedHost`](#the-hosted-mode-driver-windowedhost)
+- [Leaving the screen and coming back](#leaving-the-screen-and-coming-back)
 - [Frame pacing](#frame-pacing)
 - [Startup configuration: `EngineConfig`](#startup-configuration-engineconfig)
 - [Where to change things](#where-to-change-things)
@@ -31,6 +32,8 @@ public:
     virtual void        pumpEvents()           = 0;  // drain OS events, rebuild the input sample
     virtual bool        quitRequested() const  = 0;  // user asked to close the window (a one-shot latch)
     virtual void        clearQuitRequest() noexcept = 0;  // clear the latch (WindowedHost, on an exit Veto)
+    void suspendAction(LifecycleAction);   // runs when the program leaves the screen (Android); every machine parked first
+    void resumeAction(LifecycleAction);    // runs when it returns, before the next tick
     virtual const InputSample& input() const   = 0;  // per-slot action + analog sample, as of the last pump
 
     // Pointer modes.
@@ -301,6 +304,34 @@ The host also drives the platform's [window](#the-window-window) once per frame 
 since the pointer's raw delta is per-pump and a zero-tick frame must not drop automatic-movement
 drag motion. A game without interactive window behavior never notices.
 
+## Leaving the screen and coming back
+
+A game registers what it does when the program leaves the screen and when it comes back, beside the exit guard:
+
+```cpp
+SdlPlatform platform;
+Vm          machine{VMPlatform::GameBoyColor, VmConfig{.key = "adventure", .video = true}};
+std::vector<std::uint8_t> snapshot;
+bool                      paused = false;
+
+platform.suspendAction([&] {      // every machine is parked and its battery save is on disk
+    snapshot = machine.state();   // the machine exactly as it stands
+});
+platform.resumeAction([&] {       // back on the screen; nothing is owed for the time away
+    machine.speed(0, 1);          // hold the guest behind a pause screen until the player presses
+    paused = true;
+});
+loop.exitAction([&] { return ExitVerdict::Proceed; });
+machine.run();
+WindowedHost{loop, platform}.run();
+```
+
+On Android, when the program leaves the screen — Home, another app, the screen locking — the platform parks every machine running on a thread of its own where it stands, writes each keyed machine's battery save to disk, parks audio production, and runs the suspend action; SDL then holds the loop until the program returns. Nothing steps while the program is off the screen. When it returns, every machine resumes from where it parked at the hardware's cadence, the resume action runs, and the next refresh covers no time, so the loop owes nothing for the time away either; the next tick follows.
+
+Both actions run on the host thread, inside the event pump, between host frames — where the exit guard runs — so the world they see is settled. A verb the suspend action issues to a parked machine lands at that machine's first step after the program returns, as a verb to a running machine lands at its next step. A machine advanced by the game's tick (`Vm::Advance::OnTick`) has no thread of its own and stands still with the loop. Each registration replaces the action registered before it.
+
+A program on the desktop is never suspended and neither action runs; a program with no window (`RunLoop::run()`) has no platform and no lifecycle. When Android ends the program, the loop receives the quit as it receives the window's close button, the exit guard runs, and `main` returns within the second Android allows.
+
 ## Frame pacing
 
 `WindowedHost` calls `Platform::waitForRefresh()` at the top of every iteration and advances the world by the `frameTime` it returns — the game time between the display's refreshes — so the host draws one frame per refresh.
@@ -313,7 +344,7 @@ struct Refresh {
 };
 ```
 
-On macOS 14 and later, `SdlPlatform` takes each refresh from a display link for its window (`CADisplayLink`, from the window's `NSWindow`): the frame is placed at the time the display shows it, `fromDisplay` is `true`, and a window dragged to a display with a different refresh rate re-paces on its own. Before each wait the renderer takes the drawable the frame draws into, and the window keeps two drawables, so at most one finished frame waits for the screen and the time from input to screen is one refresh. On every other platform, and for a minimized or hidden window, the body on `Platform` paces by timer: it sleeps to a monotonic deadline spaced by the refresh period (`nextFrameDeadline`, pure, in `pacing.h`) and places the frame at its wake.
+On macOS 14 and later, `SdlPlatform` takes each refresh from a display link for its window (`CADisplayLink`, from the window's `NSWindow`): the frame is placed at the time the display shows it, `fromDisplay` is `true`, and a window dragged to a display with a different refresh rate re-paces on its own. Before each wait the renderer takes the drawable the frame draws into, and the window keeps two drawables, so at most one finished frame waits for the screen and the time from input to screen is one refresh. On every other platform, and for a minimized or hidden window, the body on `Platform` paces by timer: it sleeps to a monotonic deadline spaced by the refresh period (`nextFrameDeadline`, pure, in `pacing.h`) and places the frame at its wake. On Android the first refresh after the program returns to the screen covers no time: the timer anchors afresh, so its `frameTime` is zero ([Leaving the screen and coming back](#leaving-the-screen-and-coming-back)).
 
 The timer body is built from three `Platform` methods: `nowMonotonic()` (current monotonic time, same clock domain as the sleep), `displayRefreshPeriod()` (queried live each iteration, so dragging the window to a different-refresh monitor re-paces with no event handling; 60 Hz fallback), and `sleepPrecise()` (high-resolution sleep, no-op when ≤ 0). A backend with a display signal overrides `waitForRefresh()`. This is presentation pacing only; the sim's own catch-up clamp is `kMaxFrameTime`. The full rules are in [run-loop-and-timing.md](run-loop-and-timing.md#frame-pacing).
 

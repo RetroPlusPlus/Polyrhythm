@@ -73,6 +73,28 @@ public:
     // no-ops.
     virtual void clearQuitRequest() noexcept = 0;
 
+    // ── Leaving the screen and coming back ──────────────────────────────────────
+    // On Android a program leaves the screen — Home, another app, the screen locking — and comes back.
+    // When it leaves, the platform parks every machine running on a thread of its own where it stands,
+    // writes each keyed machine's battery save to disk and parks audio production, then runs the suspend
+    // action over the settled world. When it returns, every machine resumes from where it parked at the
+    // hardware's cadence, the resume action runs, and the next refresh is a first frame: it covers no
+    // time, so the time away is never owed. Both actions run on the host thread between host frames,
+    // where the exit guard runs. On the desktop a program is never suspended and neither action runs; a
+    // program with no window (RunLoop::run()) has no platform and no lifecycle.
+    using LifecycleAction = std::function<void()>;
+
+    // Register what the game does when the program leaves the screen — an autosave, a note of where it
+    // stood. When it runs, every machine is parked and its battery save is on disk; a verb it issues to a
+    // parked machine lands at that machine's first step after the program returns. Replaces any action
+    // already registered (the exitAction idiom, run_loop.h).
+    void suspendAction(LifecycleAction fn);
+
+    // Register what the game does when the program returns to the screen — a pause screen, a held guest.
+    // It runs before the next tick and the next refresh, so the first tick after the return sees what it
+    // set. Replaces any action already registered.
+    void resumeAction(LifecycleAction fn);
+
     // The input sample as of the most recent pumpEvents(): per player slot, the active action set,
     // per-action values, the analog/pointer surface, and the active-device signal. Cursor is in
     // VIEWPORT pixels (the platform maps against the rect the renderer drew so the coordinate
@@ -226,7 +248,9 @@ public:
     // (nextFrameDeadline, pacing.h) and reports the time it woke as displayAt, with fromDisplay false. The
     // first call anchors the deadline and sleeps nothing; each later call sleeps the rest of a period. A
     // frame's frameTime is the time since the previous refresh — zero on the first call, never negative —
-    // so with a zero period (free-running) it is the time between wakes.
+    // so with a zero period (free-running) it is the time between wakes. On Android the first call after
+    // the program returns to the screen anchors afresh: it sleeps nothing and its frameTime is zero, so
+    // no time away is owed.
     [[nodiscard]] virtual Refresh waitForRefresh();
 
     // ── Threads ─────────────────────────────────────────────────────────────────
@@ -365,6 +389,12 @@ protected:
         (void)on;
     }
 
+    // The backend's two reports of the lifecycle: the program has left the screen, with every machine
+    // parked, and the program has returned. Each runs the registered action, if one is registered. A
+    // backend that never sees the program leave the screen never calls them.
+    void enterBackground();
+    void enterForeground();
+
 private:
     friend class GamepadOutput;
     friend class SdlPlatform;  // its display realization of waitForRefresh() shares lastRefreshAt_ with the body here
@@ -381,6 +411,8 @@ private:
     bool lastFlushedCursorHidden_    = false;  // last value passed to cursorVisible(bool) by the flush, inverted (the diff base)
     std::chrono::nanoseconds pacingDeadline_ = std::chrono::nanoseconds::min();  // the timer realization's next deadline (min: no refresh yet)
     std::chrono::nanoseconds lastRefreshAt_  = std::chrono::nanoseconds::min();  // the previous refresh's displayAt (min: no refresh yet)
+    LifecycleAction suspendAction_;  // the game's action for the program leaving the screen (empty: none)
+    LifecycleAction resumeAction_;   // the game's action for the program returning (empty: none)
 };
 
 // Defined here — GamepadOutput must be complete for gamepad() above, and Platform must be complete for
