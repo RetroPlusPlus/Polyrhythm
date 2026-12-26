@@ -1,19 +1,21 @@
-// The picture inside the screen's safe area, and the window's chrome hidden and shown.
+// The picture inside the screen's safe area, under both fills, and the window's chrome hidden and shown.
 //
 // The Game Boy Color's 160×144 picture: a checker of 8×8 tiles in two grays, framed by a one-tile orange border
-// all the way round so the picture's edge reads at a glance, and three lines the platform's numbers rewrite every
-// frame — WINDOW, the window's size; USABLE, the usable display size; PICTURE, the rect the renderer drew the
-// picture into (outputRect()), in pixels. F, or a press of the left button, hides the window's chrome or shows
-// it. Whenever a number or the chrome changes, the three lines and the chrome's state go to stdout.
+// all the way round so the picture's edge reads at a glance, and four lines rewritten every frame — WINDOW, the
+// window's size; USABLE, the usable display size; PICTURE, the rect the renderer drew the picture into
+// (outputRect()), in pixels; FILL, the renderer's scale mode. S, or a press on the lines, switches the fill
+// between the largest scale that fits and the largest whole multiple. F, or a press anywhere else, hides the
+// window's chrome or shows it. Whenever a line or the chrome changes, all of them go to stdout.
 //
-// On the desktop the picture fills a titled window, and the chrome is its title bar and border: hiding it leaves
-// the picture as it is. On Android the window is the screen and the picture is drawn inside its safe area, beside
-// the status bar rather than under it; the chrome is the system bars, and a tap — the first finger is the mouse —
-// hides them, and the picture grows into the room they leave at the next frame. Turning the screen to the other
-// landscape moves the picture with the safe area.
+// On the desktop the window opens at a whole multiple of the picture, which both fills cover, and the chrome is
+// its title bar and border. On Android the window is the screen and the picture is drawn inside its safe area,
+// beside the status bar rather than under it; it opens under ScaleMode::Fractional, the default there, and reaches
+// the safe area's edges. The first finger is the mouse, so a tap is the press. The chrome is the system bars, and
+// the picture grows into the room they leave at the next frame.
 //
-//   F, left button   hide / show the window's chrome
-//   Escape           quit
+//   S, a press on the lines   switch the fill
+//   F, a press elsewhere      hide / show the window's chrome
+//   Escape                    quit
 
 #include <array>
 #include <cstddef>
@@ -33,6 +35,7 @@
 #include "retropp/image.h"  // TransparentIndices
 #include "retropp/input.h"
 #include "retropp/input_actions.h"
+#include "retropp/output.h"  // ScaleMode
 #include "retropp/output_rect.h"
 #include "retropp/palette.h"
 #include "retropp/renderer.h"
@@ -47,6 +50,7 @@ using namespace retropp;
 
 constexpr int                kTile    = 8;
 constexpr int                kAdvance = 6;  // a 5-pixel glyph and a pixel of space
+constexpr int                kPanelRows = 6;  // the tile rows under the border the lines sit on
 constexpr ViewportResolution kPicture = ViewportResolution::GameBoyColor;  // 160×144
 
 // ── A 5×7 font, one byte per row, the low five bits the columns (bit 4 = left): the characters the lines use ──
@@ -57,12 +61,14 @@ struct Character {
     Glyph glyph;
 };
 
-constexpr std::array<Character, 27> kFont{{
+constexpr std::array<Character, 29> kFont{{
     {'A', {0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001}},
     {'B', {0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110}},
     {'C', {0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110}},
     {'D', {0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110}},
     {'E', {0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111}},
+    {'F', {0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000}},
+    {'G', {0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111}},
     {'I', {0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110}},
     {'L', {0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111}},
     {'N', {0b10001, 0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001}},
@@ -118,7 +124,7 @@ std::string rectText(IntRect rect) {
            std::to_string(rect.height);
 }
 
-enum class Action : std::uint8_t { Chrome, Quit };
+enum class Action : std::uint8_t { Fill, Chrome, Press, Quit };
 
 }  // namespace
 
@@ -136,7 +142,9 @@ int main() {
     Renderer    renderer{platform.device(), platform.sdlWindow()};
 
     platform.actions(ActionMap{
-        {Action::Chrome, {SDL_SCANCODE_F, MouseButton::Left}},
+        {Action::Fill, {SDL_SCANCODE_S}},
+        {Action::Chrome, {SDL_SCANCODE_F}},
+        {Action::Press, {MouseButton::Left}},
         {Action::Quit, {SDL_SCANCODE_ESCAPE}},
     });
 
@@ -172,7 +180,7 @@ int main() {
     for (int row = 0; row < kRows; ++row) {
         for (int col = 0; col < kCols; ++col) {
             PaletteId palette = (row + col) % 2 == 0 ? lightPal : darkPal;
-            if (row >= 1 && row <= 6 && col >= 1 && col <= kCols - 2) palette = panelPal;
+            if (row >= 1 && row <= kPanelRows && col >= 1 && col <= kCols - 2) palette = panelPal;
             if (row == 0 || col == 0 || row == kRows - 1 || col == kCols - 1) palette = borderPal;
             cells.push_back(TileCell{.atlas = solid, .tile = 0, .palette = palette});
         }
@@ -183,7 +191,14 @@ int main() {
 
     loop.simTick([&](const InputState& in) {
         if (in.justPressed(Action::Quit)) loop.exitRequest();
-        if (in.justPressed(Action::Chrome)) {
+        // A press on the panel is the fill's; anywhere else, the chrome's.
+        const bool pressed = in.justPressed(Action::Press);
+        const bool onLines = in.cursorOnScreen() && in.cursor().y < (1 + kPanelRows) * kTile;
+        if (in.justPressed(Action::Fill) || (pressed && onLines)) {
+            renderer.scaleMode(renderer.scaleMode() == ScaleMode::Fractional ? ScaleMode::Integer
+                                                                             : ScaleMode::Fractional);
+        }
+        if (in.justPressed(Action::Chrome) || (pressed && !onLines)) {
             platform.suppressNativeWindowChrome(!platform.suppressNativeWindowChrome());
             chromeHidden = platform.suppressNativeWindowChrome();
         }
@@ -193,12 +208,13 @@ int main() {
     std::vector<Sprite> text;
     loop.renderLoop([&] {
         // The rect the renderer published for the frame before this one: where the picture is on the window.
-        const std::array<std::string, 3> lines{
+        const std::array<std::string, 4> lines{
             "WINDOW " + sizeText(platform.windowSize()),
             "USABLE " + sizeText(platform.usableDisplaySize()),
             "PICTURE " + rectText(outputRect()),
+            std::string{"FILL "} + (renderer.scaleMode() == ScaleMode::Fractional ? "FRACTIONAL" : "INTEGER"),
         };
-        const std::string report = lines[0] + "\n" + lines[1] + "\n" + lines[2] + "\nCHROME " +
+        const std::string report = lines[0] + "\n" + lines[1] + "\n" + lines[2] + "\n" + lines[3] + "\nCHROME " +
                                    (chromeHidden ? "hidden" : "shown") + "\n";
         if (report != printed) {
             std::fputs(report.c_str(), stdout);
@@ -213,7 +229,7 @@ int main() {
                 if (tile < 0) continue;
                 text.push_back(Sprite{.key     = ObjectKey{"glyph-" + std::to_string(line) + "-" + std::to_string(i)},
                                       .x       = 12 + static_cast<int>(i) * kAdvance,
-                                      .y       = 14 + static_cast<int>(line) * 12,
+                                      .y       = 12 + static_cast<int>(line) * 11,
                                       .atlas   = glyphs,
                                       .tile    = static_cast<std::uint16_t>(tile),
                                       .palette = inkPal});
@@ -238,9 +254,9 @@ int main() {
         renderer.renderFrame(frame);
     });
 
-    std::printf("Safe area: the 160x144 picture with its edge bordered, and the window's size, the usable display size "
-                "and the picture's rect written on it; F or the left button hides or shows the window's chrome; "
-                "Escape quits.\n");
+    std::printf("Safe area: the 160x144 picture with its edge bordered, and the window's size, the usable display size, "
+                "the picture's rect and the fill written on it; S or a press on the lines switches the fill; F or a "
+                "press elsewhere hides or shows the window's chrome; Escape quits.\n");
     WindowedHost{loop, platform}.run();
     return 0;
 }

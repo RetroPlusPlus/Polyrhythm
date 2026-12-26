@@ -42,12 +42,17 @@ using namespace retropp;
 
 // ── The config and the renderer's defaults ─────────────────────────────────────────────────────
 
-// A default config fills the window at whole multiples with square pixels, and so does a renderer that no
-// setActive() has seeded.
+// A default config fills the window at whole multiples with square pixels — on Android at the largest scale that
+// fits — and so does a renderer that no setActive() has seeded.
 TEST(FractionalScalingConfig, TheConfigDefaultsAreIntegerAndSquare) {
-    EXPECT_EQ(EnhancementToggles{}.scale, ScaleMode::Integer);
+#if defined(__ANDROID__)
+    constexpr ScaleMode kPlatformFill = ScaleMode::Fractional;
+#else
+    constexpr ScaleMode kPlatformFill = ScaleMode::Integer;
+#endif
+    EXPECT_EQ(EnhancementToggles{}.scale, kPlatformFill);
     EXPECT_EQ(EnhancementToggles{}.pixelAspect, PixelAspect::Square);
-    EXPECT_EQ(Renderer::defaultScaleMode, ScaleMode::Integer);
+    EXPECT_EQ(Renderer::defaultScaleMode, kPlatformFill);
     EXPECT_EQ(Renderer::defaultPixelAspect, PixelAspect::Square);
 }
 
@@ -204,12 +209,12 @@ protected:
     }
 };
 
-// Under the default fill the output is the viewport's nearest upscale by the largest whole multiple that fits,
+// Under the Integer fill the output is the viewport's nearest upscale by the largest whole multiple that fits,
 // centered, and every pixel beside it is the bars' opaque black: 197×201 holds 192×192 at (2, 4).
 TEST_F(FractionalScalingDeviceTest, IntegerModeOutputIsTheViewportNearestUpscaledAndTheBarsAreBlack) {
     Scene scene{.renderer = Renderer{device_, /*window=*/nullptr, ViewportResolution{kW, kH}}};
     show(scene);
-    ASSERT_EQ(scene.renderer.scaleMode(), ScaleMode::Integer);
+    scene.renderer.scaleMode(ScaleMode::Integer);
     const std::vector<Rgba8> src = scene.renderer.captureViewport(scene.frame);
 
     constexpr PixelSize      out{197, 201};

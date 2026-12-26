@@ -536,13 +536,18 @@ void SdlPlatform::buildSample() {
 IntRect SdlPlatform::blitRect() const {
     const IntRect drawn = outputRect();
 #if defined(__ANDROID__)
-    // Before the first frame is drawn, the integer fit of the screen's safe area, where the renderer draws it.
+    // Before the first frame is drawn, the fit of the screen's safe area under the active config's scale mode.
     if (drawn.width > 0 && drawn.height > 0) return drawn;
     SDL_Rect safe{};
     if (!SDL_GetWindowSafeArea(window_, &safe) || safe.w <= 0 || safe.h <= 0) {
-        return integerScaleToFitRect(drawableSize(), viewport_);
+        const PixelSize screen = drawableSize();
+        safe                   = SDL_Rect{0, 0, screen.width, screen.height};
     }
-    const IntRect fit = integerScaleToFitRect(PixelSize{safe.w, safe.h}, viewport_);
+    const EnhancementToggles& fill = EngineConfig::active.enhancements;
+    const PixelSize           area{safe.w, safe.h};
+    const IntRect             fit = fill.scale == ScaleMode::Fractional
+                                        ? fractionalScaleToFitRect(area, viewport_, fill.pixelAspect)
+                                        : integerScaleToFitRect(area, viewport_);
     return IntRect{.x = safe.x + fit.x, .y = safe.y + fit.y, .width = fit.width, .height = fit.height};
 #else
     return drawn.width > 0 && drawn.height > 0 ? drawn : integerScaleToFitRect(drawableSize(), viewport_);

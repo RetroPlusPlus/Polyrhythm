@@ -3199,9 +3199,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # hardware's rate. Dev-run only; the cases in app_lifecycle_test.cpp prove it.
     retropp_add_example(background DIRECTORY mobile/common/background)
 
-    # ── Safe-area demo — the Game Boy Color picture with its edge bordered, and three lines the platform's numbers
-    # rewrite every frame: the window's size, the usable display size and the rect the picture is drawn into. F or
-    # the left button hides or shows the window's chrome. On Android the window is the screen: the picture is
+    # ── Safe-area demo — the Game Boy Color picture with its edge bordered, and four lines rewritten every
+    # frame: the window's size, the usable display size, the rect the picture is drawn into and the fill. S or a
+    # press on the lines switches the fill; F or a press elsewhere hides or shows the window's chrome. On Android the window is the screen: the picture is
     # drawn inside its safe area, the chrome is the system bars, and the picture grows into the room they leave
     # when they hide. Dev-run only; the cases in screen_test.cpp prove it.
     retropp_add_example(safe_area DIRECTORY mobile/common/safe_area)

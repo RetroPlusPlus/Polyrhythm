@@ -75,8 +75,13 @@ public:
 
     // The settable default fill — seeded by EngineConfig::setActive() from config.enhancements.scale so a bare
     // `Renderer{device, window}` inherits the host's configured fill. Initializes to Integer (whole multiples
-    // until setActive() changes it). scaleMode() remains the per-renderer runtime override.
+    // until setActive() changes it), on Android to Fractional. scaleMode() remains the per-renderer runtime
+    // override.
+#if defined(__ANDROID__)
+    static inline ScaleMode defaultScaleMode = ScaleMode::Fractional;
+#else
     static inline ScaleMode defaultScaleMode = ScaleMode::Integer;
+#endif
 
     // The settable default pixel aspect — seeded by EngineConfig::setActive() from
     // config.enhancements.pixelAspect, honored under ScaleMode::Fractional. Initializes to Square (until

@@ -282,13 +282,15 @@ platform.window().size({640, 576});                      // changes nothing; siz
 
 On Android the window is the screen. Its size is the screen's and is given; a size asked for through `window().size` changes nothing and the read reports the screen; the position is the origin and a move changes nothing; nothing drags it; it is fullscreen from the start, `fullscreen()` reads true and `window().fullscreen` changes nothing.
 
-The picture is drawn inside the screen's safe area — the screen less the system bars and the camera cutout — centered under the scale mode, the band outside it bars, so nothing the OS draws covers the picture, and the pointer and a touch map into the picture through the rect the renderer publishes. The gesture bands at the screen's edges are part of the picture's area: they are drawn in and tapped like the rest of the screen, and only a swipe that starts in one is the system's. `usableDisplaySize()` is the safe area's size. A point is a pixel: the picture is drawn at the scale the safe area fits, in pixels, and `windowScale` has no effect.
+The picture is drawn inside the screen's safe area — the screen less the system bars and the camera cutout — centered under the scale mode, the band outside it bars, so nothing the OS draws covers the picture, and the pointer and a touch map into the picture through the rect the renderer publishes. The gesture bands at the screen's edges are part of the picture's area: they are drawn in and tapped like the rest of the screen, and only a swipe that starts in one is the system's. `usableDisplaySize()` is the safe area's size. A point is a pixel, and `windowScale` has no effect.
+
+The fill is `ScaleMode::Fractional` unless a game sets another: the picture is drawn at the largest scale that fits the safe area, whole or not, and reaches its edges on the axis that binds. `enhancements.scale = ScaleMode::Integer`, or `renderer.scaleMode(ScaleMode::Integer)` during play, draws it at the largest whole multiple that fits ([rendering.md § Filling the window](rendering.md#filling-the-window-scalemode)).
 
 The system bars are the window's chrome: `suppressNativeWindowChrome(true)` hides them, and the picture grows into the room they leave at the next frame; `suppressNativeWindowChrome()` reads it; `WindowConfig::suppressNativeWindowChrome` hides them from the first frame; the bars are shown until a game hides them.
 
 The screen turns to the picture's shape when the window is made: a picture wider than tall runs landscape, either way up; a picture taller than wide, or square, runs portrait. A picture whose shape changes during play through `Renderer::viewport` is drawn in the screen as it is, letterboxed.
 
-See `examples/mobile/common/safe_area` (the bordered picture with the window's size, the usable display size and the picture's rect written on it; F, or a tap, hides and shows the chrome).
+See `examples/mobile/common/safe_area` (the bordered picture with the window's size, the usable display size and the picture's rect and the fill written on it; a tap on the lines switches the fill, a tap elsewhere hides and shows the chrome).
 
 ## The hosted-mode driver: `WindowedHost`
 
@@ -381,7 +383,8 @@ struct EnhancementToggles {        // faithful defaults at a sensible window siz
                                                        // clamped down to fit the display
     bool         fullscreen  = false;                  // native OS fullscreen toggle
     SamplingMode sampling    = SamplingMode::Nearest;  // blit sampler: Nearest (faithful) / Bilinear
-    ScaleMode    scale       = ScaleMode::Integer;     // the fill: whole multiples / the largest scale that fits
+    ScaleMode    scale       = ScaleMode::Integer;     // the fill: whole multiples / the largest scale that fits;
+                                                       // on Android the default is ScaleMode::Fractional
     PixelAspect  pixelAspect = PixelAspect::Square;    // a viewport pixel's shape on the display, under Fractional
 };
 

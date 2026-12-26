@@ -23,16 +23,17 @@ enum class SamplingMode {
 // scale it is drawn at and what is left over as bars.
 //
 //   Integer    — the largest whole multiple of the viewport that fits, centered, the leftover as bars. Every
-//                viewport pixel is a square block of whole output pixels. The default.
+//                viewport pixel is a square block of whole output pixels. The default on the desktop.
 //   Fractional — the largest scale that fits, whole or not, with the pixel aspect applied, centered, the bars
 //                what the window's shape leaves. Each viewport pixel is a solid block and the one output pixel
 //                on each block edge carries the two pixels in proportion to its coverage, so a scrolling edge
-//                moves without shimmer. A window smaller than the viewport shows the picture shrunk.
+//                moves without shimmer. A window smaller than the viewport shows the picture shrunk. The
+//                default on Android.
 //
 // Identity is the named enumerator. Lives here beside SamplingMode so the SDL-free config layer carries it.
 enum class ScaleMode {
-    Integer,     // whole multiples — the default
-    Fractional,  // the largest scale that fits, the pixel aspect applied
+    Integer,     // whole multiples — the default on the desktop
+    Fractional,  // the largest scale that fits, the pixel aspect applied — the default on Android
 };
 
 // The shape of one viewport pixel on the display, as the ratio of its width to its height. {1, 1} is a square

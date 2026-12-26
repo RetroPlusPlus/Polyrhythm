@@ -115,7 +115,7 @@ inline constexpr AssetDimensions AssetDimensions::Genesis32x32{32, 32};
 
 // Largest integer multiple of `viewport` that fits within `drawable`, centered, with the
 // leftover split into letterbox/pillarbox margins (the negative-margin case below). This is
-// ScaleMode::Integer's fill, the default; fractionalScaleToFitRect below is ScaleMode::Fractional's.
+// ScaleMode::Integer's fill, the desktop's default; fractionalScaleToFitRect below is ScaleMode::Fractional's.
 //
 // Clamps the scale to a minimum of 1×: if the window is smaller than the viewport the
 // content is shown at 1× and the centered rect's origin goes negative (it overflows the
