@@ -159,7 +159,7 @@ once. See [input.md](input.md) for the full input surface.
 inline constexpr std::chrono::nanoseconds kMaxFrameTime{250'000'000};  // 250 ms
 ```
 
-`advance` caps the frame time it feeds the accumulator — read from the clock or given — at `kMaxFrameTime`. If a host frame takes longer (a breakpoint, a long stall), the sim runs at most that many ticks instead of an unbounded catch-up burst — it slows rather than freezes. This is independent of the timing profile.
+`advance` caps the frame time it feeds the accumulator — read from the clock or given — at `kMaxFrameTime`. If a host frame takes longer (a breakpoint, a long stall), the sim runs at most that many ticks instead of an unbounded catch-up burst — it slows rather than freezes. This is independent of the timing profile. On Android the first refresh after the program returns to the screen covers no time at all — see [platform-and-windowing.md](platform-and-windowing.md#leaving-the-screen-and-coming-back).
 
 ## Exiting the application
 

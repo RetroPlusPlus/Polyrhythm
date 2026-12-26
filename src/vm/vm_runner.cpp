@@ -2,6 +2,10 @@
 
 #include "src/vm/machine_threads.h"
 
+#if defined(__ANDROID__)
+#include "src/app_lifecycle.h"
+#endif
+
 #include <algorithm>
 #include <span>
 #include <stdexcept>
@@ -73,6 +77,12 @@ void VmRunner::beforeEachStep(std::function<void()> hook) { beforeStep_ = std::m
 
 void VmRunner::onEachLook(std::function<void()> hook) { look_ = std::move(hook); }
 
+#if defined(__ANDROID__)
+void VmRunner::onSuspend(std::function<void()> hook) { suspend_ = std::move(hook); }
+
+void VmRunner::onResume(std::function<void()> hook) { resume_ = std::move(hook); }
+#endif
+
 void VmRunner::beforeFirstStep(std::function<void()> work) {
     if (mode_ == Mode::Inline) {
         work();  // the calling thread is the stepping thread — placement happens here and now
@@ -88,6 +98,9 @@ void VmRunner::start(std::function<std::size_t()> backlog, std::size_t highWater
     highWater_ = highWater;
     finished_.store(false, std::memory_order_relaxed);
     ++machineThreads;  // counted from before its thread exists until its loop leaves
+#if defined(__ANDROID__)
+    detail::AppLifecycle::shared().runnerStarted(this, [this] { wake(); });
+#endif
     thread_ = std::thread([this] { loop(); });
 }
 
@@ -107,6 +120,10 @@ void VmRunner::loop() {
     if (place_) {
         place_();
     }
+#if defined(__ANDROID__)
+    detail::AppLifecycle& gate   = detail::AppLifecycle::shared();
+    bool                  parked = false;  // parked for the closed gate
+#endif
     for (;;) {
         // The wakes seen as of this look. A wake that lands after this point — while the look runs,
         // while the backlog is asked, while the lock is being taken — is one the park below must not
@@ -118,6 +135,36 @@ void VmRunner::loop() {
         if (look_) {
             look_();
         }
+#if defined(__ANDROID__)
+        // While the program is off the screen the machine steps nothing: the first look that finds the
+        // gate closed runs the suspend hook and counts the machine parked, and every look parks untimed
+        // until a wake — served by the look above, as from any park — or the gate opening.
+        if (gate.suspended()) {
+            if (!parked) {
+                if (suspend_) {
+                    suspend_();
+                }
+                parked = true;
+                gate.runnerParked();
+            }
+            std::unique_lock<std::mutex> lock(mtx_);
+            if (stop_.load(std::memory_order_relaxed)) {
+                break;
+            }
+            cv_.wait(lock, [this, seen, &gate] {
+                return stop_.load(std::memory_order_relaxed) ||
+                       wakes_.load(std::memory_order_relaxed) != seen || !gate.suspended();
+            });
+            continue;
+        }
+        if (parked) {
+            parked = false;
+            gate.runnerUnparked();
+            if (resume_) {
+                resume_();
+            }
+        }
+#endif
         if (!backlog_ || backlog_() < highWater_) {
             stepOnce();
             continue;
@@ -136,6 +183,12 @@ void VmRunner::loop() {
                    wakes_.load(std::memory_order_relaxed) != seen;
         });
     }
+#if defined(__ANDROID__)
+    if (parked) {
+        gate.runnerUnparked();
+    }
+    gate.runnerLeft(this);
+#endif
     --machineThreads;
     finished_.store(true, std::memory_order_release);
 }

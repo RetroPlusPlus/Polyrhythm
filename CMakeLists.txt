@@ -1794,9 +1794,10 @@ if(APPLE)
     target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework AppKit")
 endif()
 # On Android a LoadFromPath asset is inside the APK, and the loaders read it through SDL's file stream; the
-# one file that does is compiled there only (src/android_assets.h).
+# one file that does is compiled there only (src/android_assets.h). The gate every machine thread parks at
+# while the program is off the screen is Android's alone (src/app_lifecycle.h).
 if(ANDROID)
-    target_sources(retroppengine PRIVATE src/android_assets.cpp)
+    target_sources(retroppengine PRIVATE src/android_assets.cpp src/app_lifecycle.cpp)
 endif()
 
 # ── Custom-shader parameter reflection ────────────────────────────────────────────
@@ -3189,6 +3190,13 @@ if(RETROPP_BUILD_EXAMPLES)
     # largest step in ticks. Dev-run only; the cases in windowed_host_test.cpp, platform_refresh_test.cpp and
     # display_link_test.cpp prove the pacing.
     retropp_add_example(late_frame)
+
+    # ── Background demo — a cartridge on its own thread, its picture changing color every frame, across the
+    # program leaving the screen and coming back. Once a second it prints its uptime, the tick count and the
+    # cartridge's frame count. On Android the machine parks and its battery save is written as the program
+    # leaves; on the return the game pauses it behind a pause screen until a press, and it steps on at the
+    # hardware's rate. Dev-run only; the cases in app_lifecycle_test.cpp prove it.
+    retropp_add_example(background)
 
     # ── Cracked-wall demo — a brick wall over a drifting background, colored through three 16-bit RGBA
     # palette images (loadPaletteImage). The holes are the palette entries' own alpha: an alpha-0 entry

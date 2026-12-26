@@ -176,6 +176,8 @@ What goes into the APK:
 - **Shaders.** Compiled to SPIR-V by the build machine's `glslang`; SDL's GPU runs them on Vulkan.
 - **SNES code.** The 65816 and SPC700 assemblers an Embed routine or the SNES sound driver runs at build time are the build machine's own, built by the configure under `build-android/host-tools/`.
 
+**Leaving the screen.** When the program leaves the screen the platform parks every machine, lands every battery save and tells the game; when it returns nothing is owed — [platform-and-windowing.md § Leaving the screen and coming back](platform-and-windowing.md#leaving-the-screen-and-coming-back).
+
 The platform's test program builds for Android as the APK `retroppengine-tests.apk`, carrying its fixtures, and the Android build tree's `ctest` installs it on the connected device or emulator and runs it there: `ctest --test-dir build-android -E 'HoldsHardwareCadenceLive|NetTlsTrustRoots'` runs the cases in one process on the device and the example programs one by one, `-R HoldsHardwareCadenceLive` the two cadence programs, `-R NetTlsTrustRoots` the trust-root cases — each program's output is read from the log and written under `build-android/android/logs/`. Running a program's test row this way takes CMake 3.29 or later. On Android a TLS stream does not come up: `tlsClient` and `tlsServer` answer `Status::Other`, as does `open` with a `TlsClientConfig` once its connection is made, and the configure prints `TLS stack: none`; the cases that secure a stream skip there, saying so.
 
 In this repository `hello_world` and every example in its own directory are programs, each packaged as `org.retropp.examples.<name>`.

@@ -604,7 +604,8 @@ public:
     // Boot the hosted image and run it. After stop(), running again resumes from where the machine
     // parked; reset() first for a fresh boot. Throws std::logic_error unless this VM hosts a
     // cartridge (hostRom first), if the machine is already running, or on a machine whose core keeps
-    // no clock of its own.
+    // no clock of its own. On Android a machine on a thread of its own parks while the program is off
+    // the screen and resumes from there when it returns, owing nothing for the time away.
     void run(Advance how = Advance::Continuously);
 
     // Execution speed as a fraction of the platform's own: {1, 1} is the hardware's speed (the

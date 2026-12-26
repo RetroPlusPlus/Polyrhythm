@@ -20,6 +20,10 @@
 #include <string>
 #include <utility>
 
+#if defined(__ANDROID__)
+#include "app_lifecycle.h"
+#endif
+
 #if defined(__APPLE__)
 #include <QuartzCore/CABase.h>  // CACurrentMediaTime — the clock the display link reports in
 #include <objc/message.h>
@@ -180,6 +184,9 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     if (devices == Devices::InputOnly) {
         SDL_SetWindowHitTest(window_, &SdlPlatform::hitTest, this);
         startDisplayLink();
+#if defined(__ANDROID__)
+        SDL_AddEventWatch(&SdlPlatform::appEvent, this);  // the program leaving the screen and coming back
+#endif
         return;
     }
 
@@ -222,9 +229,15 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     if (config.enhancements.fullscreen) {
         fullscreen(true);
     }
+#if defined(__ANDROID__)
+    SDL_AddEventWatch(&SdlPlatform::appEvent, this);  // the program leaving the screen and coming back
+#endif
 }
 
 SdlPlatform::~SdlPlatform() {
+#if defined(__ANDROID__)
+    SDL_RemoveEventWatch(&SdlPlatform::appEvent, this);  // first: no event reaches a platform going away
+#endif
     // Reverse construction order. Stop every pad's motors first, so a rumble never outlives the program;
     // a game never sends a stop of its own at shutdown. A pad driver may hold a stop back to keep to its
     // write rate and send it on a later device update (SDL's Switch driver writes at most once every
@@ -817,6 +830,31 @@ Vec2i SdlPlatform::windowPosition() const {
 void SdlPlatform::windowPosition(Vec2i pos) {
     SDL_SetWindowPosition(window_, pos.x, pos.y);  // logical points, handed to the OS as given
 }
+
+#if defined(__ANDROID__)
+// The program leaving the screen: the gate closes and every machine thread parks — its battery save
+// landed, audio production parked — and only then does the game's suspend action run, so what it reads
+// is a machine standing still. The program back on the screen: the gate opens, the two pacing anchors
+// clear so the next refresh covers no time, and the game's resume action runs before the next tick.
+bool SDLCALL SdlPlatform::appEvent(void* userdata, SDL_Event* event) {
+    auto* self = static_cast<SdlPlatform*>(userdata);
+    switch (event->type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        detail::AppLifecycle::shared().suspend();
+        self->enterBackground();
+        break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        detail::AppLifecycle::shared().resume();
+        self->pacingDeadline_ = std::chrono::nanoseconds::min();
+        self->lastRefreshAt_  = std::chrono::nanoseconds::min();
+        self->enterForeground();
+        break;
+    default:
+        break;
+    }
+    return true;  // a watch's answer is ignored; the event stays queued
+}
+#endif
 
 SDL_HitTestResult SDLCALL SdlPlatform::hitTest(SDL_Window* /*window*/, const SDL_Point* area, void* data) {
     auto* self = static_cast<SdlPlatform*>(data);

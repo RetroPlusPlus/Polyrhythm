@@ -116,6 +116,11 @@ struct GamepadInfo {
 // is. While the game declares textInput for the keyboard's slot, a key that types — a character, or
 // Backspace, which the text carries as '\b' — is text: it drives no action until it is released, and
 // every other key, the mouse and every pad still drive their actions.
+//
+// On Android the platform watches SDL's application events: when the program leaves the screen it parks
+// every machine running on a thread of its own, lands each one's battery save and parks audio production
+// before SDL blocks the loop, then runs the registered suspend action; when the program returns it opens
+// the gate, makes the next refresh one that covers no time and runs the resume action.
 class SdlPlatform : public Platform {
 public:
     // The canonical startup constructor: window from config.window. The default argument reads
@@ -178,7 +183,8 @@ public:
     // however late the link's callback runs: displayAt is the time the display reports for the frame being
     // prepared, frameTime the time since the previous refresh — refreshes the host was too late for are
     // spanned — and fromDisplay is true. A minimized or hidden window, a quarter second with no refresh at all,
-    // and a platform with no link take Platform::waitForRefresh()'s timer frame.
+    // and a platform with no link take Platform::waitForRefresh()'s timer frame. On Android the first refresh
+    // after the program returns to the screen covers no time: its frameTime is zero.
     [[nodiscard]] Refresh waitForRefresh() override;
 
     // The machine's logical cores (SDL_GetNumLogicalCPUCores), 0 when SDL cannot tell. Threads start
@@ -272,6 +278,13 @@ private:
     // DRAGGABLE on a hit, NORMAL otherwise. The predicate registration and the OS query both run on the
     // platform thread, so no locking.
     static SDL_HitTestResult SDLCALL hitTest(SDL_Window* window, const SDL_Point* area, void* data);
+#if defined(__ANDROID__)
+    // The watch on SDL's application events, installed with `this` as the userdata once the window exists
+    // and removed as the destructor's first act. SDL runs it on the host thread inside the event pump, as
+    // each event is posted and before SDL blocks the loop. It acts on two: the program about to leave the
+    // screen, and the program back on it. Every event stays queued.
+    static bool SDLCALL appEvent(void* userdata, SDL_Event* event);
+#endif
     void sampleSlot(int slot, const bool* keys,
                     const std::array<std::uint8_t, kMaxActions>& qualifiedMasks);
     // The rect the renderer drew the viewport into this frame (output_rect.h), or — before a first frame is

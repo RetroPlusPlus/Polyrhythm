@@ -248,7 +248,9 @@ public:
     // (nextFrameDeadline, pacing.h) and reports the time it woke as displayAt, with fromDisplay false. The
     // first call anchors the deadline and sleeps nothing; each later call sleeps the rest of a period. A
     // frame's frameTime is the time since the previous refresh — zero on the first call, never negative —
-    // so with a zero period (free-running) it is the time between wakes.
+    // so with a zero period (free-running) it is the time between wakes. On Android the first call after
+    // the program returns to the screen anchors afresh: it sleeps nothing and its frameTime is zero, so
+    // no time away is owed.
     [[nodiscard]] virtual Refresh waitForRefresh();
 
     // ── Threads ─────────────────────────────────────────────────────────────────

@@ -272,6 +272,8 @@ Four kinds of thread carry a sounding audio system, and your game owns exactly o
   up to its latency target (~50 ms). It is the one thread that touches the mix.
 - **The device's own thread** drains the buffer at the output's rate.
 
+On Android every machine thread and the production thread park while the program is off the screen, and the device is paused; the frames the output holds play first when it returns ([platform-and-windowing.md](platform-and-windowing.md#leaving-the-screen-and-coming-back)).
+
 **A machine runs ahead only to the latency target.** Each one steps while what is waiting downstream of it
 — its own lane plus the output buffer those frames are mixed into — is under that target, and parks when
 it is not. So the frames standing between a machine and your speakers are that target and the step the
