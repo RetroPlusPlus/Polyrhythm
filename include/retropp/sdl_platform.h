@@ -121,6 +121,12 @@ struct GamepadInfo {
 // every machine running on a thread of its own, lands each one's battery save and parks audio production
 // before SDL blocks the loop, then runs the registered suspend action; when the program returns it opens
 // the gate, makes the next refresh one that covers no time and runs the resume action.
+//
+// On Android the window is the screen: the renderer draws the picture inside the screen's safe area — the
+// screen less the system bars and the cutout — and publishes that rect; a size or a position asked for changes
+// nothing; the usable display size is the safe area's; the window is fullscreen from the start, and its chrome
+// is the system bars, which suppressNativeWindowChrome hides; the screen turns to the picture's shape when the
+// window is made.
 class SdlPlatform : public Platform {
 public:
     // The canonical startup constructor: window from config.window. The default argument reads
@@ -145,7 +151,8 @@ public:
 
     // The window size in logical points (SDL_Get/SetWindowSize) and the window's display's usable
     // area in logical points (SDL_GetDisplayUsableBounds) — together they let the output scaling
-    // pick the largest window scale that fits the screen. See the Platform seam for units.
+    // pick the largest window scale that fits the screen. See the Platform seam for units. On Android the window's
+    // size is the screen's, and the usable area is the screen's safe area (SDL_GetWindowSafeArea).
     [[nodiscard]] PixelSize windowSize() const override;
     void windowSize(PixelSize size) override;
     [[nodiscard]] PixelSize usableDisplaySize() const override;
@@ -153,14 +160,16 @@ public:
     // Native fullscreen via SDL_SetWindowFullscreen with a NULL fullscreen-mode — SDL3's
     // borderless desktop fullscreen, which on macOS is a real fullscreen Space (the
     // platform-native idiom, not a fake borderless window). Does not make the window freely
-    // resizable; the renderer's fill handles the new target size.
+    // resizable; the renderer's fill handles the new target size. On Android the window is the screen: the read
+    // is true and the set changes nothing.
     void fullscreen(bool enabled) override;
     [[nodiscard]] bool fullscreen() const override { return fullscreen_; }
 
     // Suppress / restore the native OS window chrome at runtime via SDL_SetWindowBordered (bordered =
     // !suppress), tracking the state on success only (mirrors fullscreen). The startup config
     // (WindowConfig::suppressNativeWindowChrome) seeds both the borderless window-creation flag and
-    // this tracked state. See the Platform seam for the contract.
+    // this tracked state. See the Platform seam for the contract. On Android the chrome is the system bars, hidden
+    // through SDL's immersive mode (SDL_SetWindowFullscreen).
     void suppressNativeWindowChrome(bool suppress) override;
     [[nodiscard]] bool suppressNativeWindowChrome() const override { return chromeSuppressed_; }
 

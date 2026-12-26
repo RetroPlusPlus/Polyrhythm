@@ -441,7 +441,7 @@ public:
     // Integer draws the viewport at the largest whole multiple that fits; Fractional at the largest scale that
     // fits with the pixel aspect applied, each viewport pixel a solid block whose edges one output pixel carries
     // in proportion (output.h). The pixel aspect is honored under Fractional. Output SIZE is the window's,
-    // owned by the platform (window().size()), under either mode.
+    // owned by the platform (window().size()), under either mode. On Android the output is the screen's safe area.
     void scaleMode(ScaleMode mode) noexcept { scaleMode_ = mode; }
     [[nodiscard]] ScaleMode scaleMode() const noexcept { return scaleMode_; }
     void pixelAspect(PixelAspect aspect) noexcept { pixelAspect_ = aspect; }

@@ -1977,6 +1977,7 @@ if(RETROPP_BUILD_TESTS)
         tests/engine_config_test.cpp
         tests/windowed_host_test.cpp
         tests/app_lifecycle_test.cpp
+        tests/screen_test.cpp
         tests/pacing_test.cpp
         tests/geometry_test.cpp
         tests/output_test.cpp
@@ -3196,7 +3197,14 @@ if(RETROPP_BUILD_EXAMPLES)
     # cartridge's frame count. On Android the machine parks and its battery save is written as the program
     # leaves; on the return the game pauses it behind a pause screen until a press, and it steps on at the
     # hardware's rate. Dev-run only; the cases in app_lifecycle_test.cpp prove it.
-    retropp_add_example(background)
+    retropp_add_example(background DIRECTORY mobile/common/background)
+
+    # ── Safe-area demo — the Game Boy Color picture with its edge bordered, and three lines the platform's numbers
+    # rewrite every frame: the window's size, the usable display size and the rect the picture is drawn into. F or
+    # the left button hides or shows the window's chrome. On Android the window is the screen: the picture is
+    # drawn inside its safe area, the chrome is the system bars, and the picture grows into the room they leave
+    # when they hide. Dev-run only; the cases in screen_test.cpp prove it.
+    retropp_add_example(safe_area DIRECTORY mobile/common/safe_area)
 
     # ── Cracked-wall demo — a brick wall over a drifting background, colored through three 16-bit RGBA
     # palette images (loadPaletteImage). The holes are the palette entries' own alpha: an alpha-0 entry

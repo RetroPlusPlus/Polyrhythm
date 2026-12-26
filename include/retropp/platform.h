@@ -140,21 +140,24 @@ public:
     // window size; the read reports the realized size. When the resize lands is as Window::size states. The
     // developer surface is window().size().
     // Host-OS-agnostic — a backend with no resizable window reports its fixed size and no-ops the
-    // resize.
+    // resize. On Android the window is the screen: a size asked for changes nothing, and the read reports the
+    // screen, in pixels — a point is a pixel there.
     [[nodiscard]] virtual PixelSize windowSize() const = 0;
     virtual void windowSize(PixelSize size) = 0;
 
     // The usable area of the display the window is on, in LOGICAL points (the desktop work area minus
     // OS chrome — menu bar / dock / taskbar). Same units as windowSize, so the scaling logic can
     // pick the largest window scale that fits the screen and never overflow it (see fitWindowScale in
-    // geometry.h). A backend without a queryable display returns a safe fallback.
+    // geometry.h). A backend without a queryable display returns a safe fallback. On Android it is the safe
+    // area's size: the screen less the system bars and the camera cutout.
     [[nodiscard]] virtual PixelSize usableDisplaySize() const = 0;
 
     // Seam primitive behind Window::fullscreen — OS-native fullscreen. The production platform uses
     // the host's real fullscreen affordance (on macOS a fullscreen Space, not a fake borderless
     // window). Fullscreen does NOT make the window freely resizable; the fill handles the new target
     // size. The developer surface is window().fullscreen().
-    // Host-OS-agnostic — a future touch/mobile backend implements it per its OS or no-ops.
+    // On Android the window is the screen and is fullscreen from the start: the read is true and the set changes
+    // nothing.
     virtual void fullscreen(bool enabled) = 0;
 
     // Whether the platform is currently in fullscreen.
@@ -167,7 +170,8 @@ public:
     // the window borderless from the first frame so the native chrome never flashes; this runtime knob
     // flips it live afterward. Noun-submit: the argument overload submits, the argument-free overload
     // reads the current state. Host-OS-agnostic — a backend without decorations no-ops. The production
-    // platform uses SDL_SetWindowBordered.
+    // platform uses SDL_SetWindowBordered. On Android the chrome is the system bars: true hides them, and the
+    // picture grows into the room they leave at the next frame; false shows them.
     virtual void suppressNativeWindowChrome(bool suppress) = 0;
     [[nodiscard]] virtual bool suppressNativeWindowChrome() const = 0;
 
@@ -192,7 +196,8 @@ public:
     // in LOGICAL points (signed, because a window can sit at negative coordinates on a multi-monitor
     // desktop). windowPosition(pos) places the window, handed to the OS as given; windowPosition()
     // reads it. The developer surface is window().position(). Host-OS-agnostic — a backend with no
-    // positionable window reports the origin and no-ops the move.
+    // positionable window reports the origin and no-ops the move. On Android the read is the origin and a move
+    // changes nothing.
     [[nodiscard]] virtual Vec2i windowPosition() const = 0;
     virtual void windowPosition(Vec2i pos) = 0;
 
@@ -203,7 +208,7 @@ public:
     // handing the window to the OS window manager on a hit. The shapes themselves are draw-state
     // vocabulary and never cross this seam — only the predicate does. One stored implementation on the
     // base (the flushVibration model); no predicate registered (the default) = never a hit = an
-    // ordinary window.
+    // ordinary window. On Android nothing drags the window.
     using DragTest = bool (*)(void* user, Vec2i viewportPos);
     void dragTest(DragTest test, void* user) noexcept {
         dragTest_     = test;

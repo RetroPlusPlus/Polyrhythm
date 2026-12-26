@@ -1023,6 +1023,24 @@ SDL_GPUGraphicsPipeline* createBlitPipeline(SDL_GPUDevice* device, const ShaderV
     return created;
 }
 
+#if defined(__ANDROID__)
+// The area of the screen the picture fills on Android: the window's safe area — the screen less the system bars
+// and the camera cutout — in its pixels (a point is a pixel there). The whole of `screen` when the window reports
+// none, or when there is no window.
+IntRect pictureArea(SDL_Window* window, PixelSize screen) {
+    SDL_Rect safe{};
+    if (window != nullptr && SDL_GetWindowSafeArea(window, &safe) && safe.w > 0 && safe.h > 0) {
+        return IntRect{.x = safe.x, .y = safe.y, .width = safe.w, .height = safe.h};
+    }
+    return IntRect{.x = 0, .y = 0, .width = screen.width, .height = screen.height};
+}
+
+// A rect placed in `area`'s size, moved to where that area lies on the screen.
+IntRect placedIn(IntRect area, IntRect rect) {
+    return IntRect{.x = area.x + rect.x, .y = area.y + rect.y, .width = rect.width, .height = rect.height};
+}
+#endif
+
 }  // namespace
 
 const Renderer* Renderer::instance_ = nullptr;
@@ -7951,8 +7969,10 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     if (window_ != nullptr) {
         if (const std::optional<PixelSize> size = detail::takeRequestedWindowSize(window_)) change_.windowSize(*size);
     }
+#if !defined(__ANDROID__)
     // In fullscreen the window's size is held for the windowed state, so the drawable stays the display's.
     const bool fullscreen = window_ != nullptr && (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+#endif
 
     // The command buffer acquireFrame() took at the top of the iteration, with the swapchain texture it holds, when
     // one is held; otherwise one acquired here. Both are taken from the held state, which is empty again from here.
@@ -7992,10 +8012,15 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     // to land on; off / headless it stays 1 (viewport res, blit upscales) — the faithful, byte-identical path.
     // The targets are recreated when the compose grid changes — a window resize, or a change of size going into
     // force at the top of this frame — and a recreate here nulls lastComposed_, so that frame recomposes.
+    // On Android the area the picture fills is the screen's safe area; the band outside it is bars.
     PixelSize drawable{};
     if (window_ != nullptr) {
         if (int w = 0, h = 0; SDL_GetWindowSizeInPixels(window_, &w, &h)) drawable = PixelSize{w, h};
     }
+#if defined(__ANDROID__)
+    const IntRect area = pictureArea(window_, drawable);
+    drawable           = PixelSize{area.width, area.height};
+#endif
     resizeComposeTargets(resolveComposeScale(drawable));
 
     // ── Frame-level compose skip ────────────────────────────────────────────────────────────────
@@ -8067,12 +8092,18 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         // The compose image fills the window under the scale mode, centered, with bars for the leftover:
         // the largest whole multiple that fits (Integer) or the largest scale that fits with the pixel aspect
         // applied (Fractional). Output SIZE is the window's size (Platform owns it, via window().size(), sized
-        // to viewport × the chosen scale); the blit fills whatever window it's given.
+        // to viewport × the chosen scale); the blit fills whatever window it's given. On Android the area the
+        // picture fills is the screen's safe area; the band outside it is bars.
         const PixelSize target{static_cast<int>(width), static_cast<int>(height)};
         // Between a window resize and the first frame at the change's sizes, a frame draws the picture in force
         // where the last frame before the resize drew it, as the platform holds that frame while the window changes
         // size (pinned to the top-left corner a resize leaves in place); nothing moves until the change is in force.
+#if defined(__ANDROID__)
+        const IntRect dest =
+            windowSizeApplied_ ? heldDest_ : placedIn(area, blitDestination(PixelSize{area.width, area.height}));
+#else
         const IntRect dest = windowSizeApplied_ ? heldDest_ : blitDestination(target);
+#endif
         if (!windowSizeApplied_) heldDest_ = dest;
         drawBlit(pass, cmd, blitSource, BlitPipelines{.passthrough = blit_, .fractional = blitFractional_}, dest,
                  target);
@@ -8082,12 +8113,19 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         // (output_rect.h). With a change waiting, the rect and viewport its first frame will draw with, in the
         // window at the size the change gives it: the input the next tick samples is mapped into the picture that
         // tick builds for. SDL keeps a resized window's top-left corner in place, so a pointer that stays where it
-        // is keeps its window position across the resize.
+        // is keeps its window position across the resize. On Android the rect is inside the safe area, so a touch
+        // maps into the picture.
         if (change_.waiting()) {
             const ViewportResolution picture = change_.viewport().value_or(viewport_);
+#if defined(__ANDROID__)
+            const PixelSize output{area.width, area.height};
+            publishOutputRect(placedIn(area, blitDestination(output, picture, resolveComposeScale(output, picture))),
+                              picture.size());
+#else
             const PixelSize          output =
                 change_.windowSize() && !fullscreen ? detail::drawableAt(window_, *change_.windowSize()) : target;
             publishOutputRect(blitDestination(output, picture, resolveComposeScale(output, picture)), picture.size());
+#endif
         } else {
             publishOutputRect(dest, viewport_.size());
         }

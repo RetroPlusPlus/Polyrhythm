@@ -17,6 +17,7 @@ depends on a live device — plus the startup configuration that drives it all.
 - [The seam: `Platform`](#the-seam-platform)
 - [The production platform: `SdlPlatform`](#the-production-platform-sdlplatform)
 - [The window: `Window`](#the-window-window)
+- [The window on Android: the screen](#the-window-on-android-the-screen)
 - [The hosted-mode driver: `WindowedHost`](#the-hosted-mode-driver-windowedhost)
 - [Leaving the screen and coming back](#leaving-the-screen-and-coming-back)
 - [Frame pacing](#frame-pacing)
@@ -53,14 +54,14 @@ public:
 
     // Window / display seam primitives — Window fronts position/size/fullscreen.
     virtual PixelSize drawableSize()      const = 0; // window's physical pixel size, the size the fill covers
-    virtual PixelSize windowSize()        const = 0; // the window's size (LOGICAL points)
+    virtual PixelSize windowSize()        const = 0; // the window's size (LOGICAL points); on Android the screen, in pixels
     virtual void      windowSize(PixelSize)     = 0;
-    virtual PixelSize usableDisplaySize() const = 0; // display work area (logical), for scale clamping
-    virtual void      fullscreen(bool)       = 0; // enter/leave OS-native fullscreen
+    virtual PixelSize usableDisplaySize() const = 0; // display work area (logical), for scale clamping; on Android the safe area
+    virtual void      fullscreen(bool)       = 0; // enter/leave OS-native fullscreen; on Android the window is the screen, and reads true
     virtual bool      fullscreen() const      = 0;
-    virtual void      suppressNativeWindowChrome(bool) = 0; // remove/restore the OS title bar + border
+    virtual void      suppressNativeWindowChrome(bool) = 0; // remove/restore the OS title bar + border; on Android the system bars
     virtual bool      suppressNativeWindowChrome() const = 0;
-    virtual Vec2i     windowPosition() const = 0;    // the window's top-left (LOGICAL points, signed)
+    virtual Vec2i     windowPosition() const = 0;    // the window's top-left (LOGICAL points, signed); on Android the origin
     virtual void      windowPosition(Vec2i) = 0;     // place it
 
     // Drag hit-test: Window registers its containment predicate here; the platform's OS hit-test
@@ -160,21 +161,13 @@ printed-letter aliases and family-qualified rows against it at sample time. Ever
 player slot 0 until `assignGamepad` / `assignKeyboard` routes it elsewhere. See
 [input.md](input.md) for the whole binding surface.
 
-**Window scale.** The presentation scale is *window size*, expressed as an integer multiple of the viewport in **logical points**: the window opens at `viewport × enhancements.windowScale` (default **4×**), and the renderer auto-fills it crisply. Logical points (not physical pixels) keep the perceived size the same on any display density — "4×" reads the same on a Retina laptop and a 1080p monitor. The size is always **clamped down to fit the usable display** (`fitWindowScale` in [geometry.h](rendering.md), fed by `usableDisplaySize()`), so even a large viewport never opens a window bigger than the screen — it steps down to the nearest ratio that fits (floor 1×). At runtime, `window().size(viewport × N)` resizes to a new scale; a settings menu computes the clamped `N` the same way and calls it. Called in a tick, the window takes the new size once the frame drawn from that tick is submitted, so the frame drawn from the next tick is the first in the resized window — together with a picture size set in the same tick through `Renderer::viewport` ([rendering.md](rendering.md#the-internal-viewport-viewportresolution)). While the window changes size, the last frame drawn into it stays at its own size, pinned to the top-left corner, the corner a resize leaves in place. A window no renderer draws takes the size at the platform's next event pump.
+**Window scale.** The presentation scale is *window size*, expressed as an integer multiple of the viewport in **logical points**: the window opens at `viewport × enhancements.windowScale` (default **4×**), and the renderer auto-fills it crisply. Logical points (not physical pixels) keep the perceived size the same on any display density — "4×" reads the same on a Retina laptop and a 1080p monitor. The size is always **clamped down to fit the usable display** (`fitWindowScale` in [geometry.h](rendering.md), fed by `usableDisplaySize()`), so even a large viewport never opens a window bigger than the screen — it steps down to the nearest ratio that fits (floor 1×). At runtime, `window().size(viewport × N)` resizes to a new scale; a settings menu computes the clamped `N` the same way and calls it. Called in a tick, the window takes the new size once the frame drawn from that tick is submitted, so the frame drawn from the next tick is the first in the resized window — together with a picture size set in the same tick through `Renderer::viewport` ([rendering.md](rendering.md#the-internal-viewport-viewportresolution)). While the window changes size, the last frame drawn into it stays at its own size, pinned to the top-left corner, the corner a resize leaves in place. A window no renderer draws takes the size at the platform's next event pump. On Android the window is the screen and `windowScale` has no effect: the screen's size is given, and the fill picks the scale its safe area fits.
 
 Under `ScaleMode::Fractional` (`enhancements.scale`, or `Renderer::scaleMode` at runtime) the window may be any size: the renderer fills it at the largest scale that fits, whole or not, with the pixel aspect applied (`enhancements.pixelAspect`) — see [rendering.md](rendering.md#filling-the-window-scalemode).
 
-**Native fullscreen.** `fullscreen(true)` puts the window into the host's *real* fullscreen affordance — on macOS a fullscreen Space, elsewhere a borderless desktop fill — via `SDL_SetWindowFullscreen` (the platform-native idiom, not a fake borderless window). It does **not** make the window freely resizable; the renderer's fill absorbs the new target size with no renderer change. `EngineConfig::enhancements.fullscreen` is applied once at construction (default windowed), and the toggle is runtime-dynamic thereafter. `fullscreen()` reports the current state.
+**Native fullscreen.** `fullscreen(true)` puts the window into the host's *real* fullscreen affordance — on macOS a fullscreen Space, elsewhere a borderless desktop fill — via `SDL_SetWindowFullscreen` (the platform-native idiom, not a fake borderless window). It does **not** make the window freely resizable; the renderer's fill absorbs the new target size with no renderer change. `EngineConfig::enhancements.fullscreen` is applied once at construction (default windowed), and the toggle is runtime-dynamic thereafter. `fullscreen()` reports the current state. On Android the window is the screen and is fullscreen from the start: `fullscreen()` reads true, and the set changes nothing.
 
-**Native window chrome.** By default the OS draws its native chrome around the window — the title bar,
-border, and decorations. An app that draws its *own* chrome (a custom draggable title bar) wants the OS
-chrome gone so the two don't stack. Set `EngineConfig::window.suppressNativeWindowChrome = true` and the
-window is created **borderless from the first frame** (`SDL_WINDOW_BORDERLESS` is OR-ed into the creation
-flags — never applied after the fact, so the native decorations never flash at launch). The runtime knob
-`suppressNativeWindowChrome(bool)` flips it live afterward (`SDL_SetWindowBordered`), and the
-argument-free `suppressNativeWindowChrome()` reads the current state — a noun that submits and reads, no
-`set` verb. Making the custom bar actually drag the window is the [window](#the-window-window)'s
-job — declare the drawn bar a drag handle and the OS drags the window by it.
+**Native window chrome.** By default the OS draws its native chrome around the window — the title bar, border, and decorations. An app that draws its *own* chrome (a custom draggable title bar) wants the OS chrome gone so the two don't stack. Set `EngineConfig::window.suppressNativeWindowChrome = true` and the window is created **borderless from the first frame** (`SDL_WINDOW_BORDERLESS` is OR-ed into the creation flags — never applied after the fact, so the native decorations never flash at launch). The runtime knob `suppressNativeWindowChrome(bool)` flips it live afterward (`SDL_SetWindowBordered`), and the argument-free `suppressNativeWindowChrome()` reads the current state — a noun that submits and reads, no `set` verb. Making the custom bar actually drag the window is the [window](#the-window-window)'s job — declare the drawn bar a drag handle and the OS drags the window by it. On Android the chrome is the system bars: `suppressNativeWindowChrome(true)` hides them, and the picture grows into the room they leave at the next frame; `WindowConfig::suppressNativeWindowChrome` hides them from the first frame. The bars are shown until a game hides them.
 
 ## The window: `Window`
 
@@ -268,7 +261,34 @@ See `examples/window_drag` (native drag + automatic movement, and a toggle betwe
 drag and the same drag hand-written over `position`) and `examples/Numberator` (the painted
 classic-Mac title bar declared draggable).
 
-**High-DPI.** The window is created with `SDL_WINDOW_HIGH_PIXEL_DENSITY`, so on a Retina/HiDPI display its drawable is the true physical pixel resolution. `drawableSize()` reports physical pixels and the renderer fills in physical pixels, so the art renders crisp at native resolution automatically (the fill reads the larger drawable). See [rendering.md](rendering.md).
+**High-DPI.** The window is created with `SDL_WINDOW_HIGH_PIXEL_DENSITY`, so on a Retina/HiDPI display its drawable is the true physical pixel resolution. `drawableSize()` reports physical pixels and the renderer fills in physical pixels, so the art renders crisp at native resolution automatically (the fill reads the larger drawable). See [rendering.md](rendering.md). On Android a point is a pixel: the window's size and its drawable are the same number, and the picture is drawn at the scale the screen's safe area fits.
+
+## The window on Android: the screen
+
+```cpp
+// The same lines on every platform; on Android each answers the screen.
+const EngineConfig config{
+    .identity = {.organization = "Studio", .application = "game"},
+    .viewport = ViewportResolution::GameBoyColor,  // wider than tall: the screen turns landscape
+};
+EngineConfig::setActive(config);
+SdlPlatform platform;                                    // the window is the screen; the picture fits its safe area
+platform.suppressNativeWindowChrome(true);               // the system bars hide; the picture grows into their room
+platform.window().fullscreen(true);                      // changes nothing: fullscreen() reads true
+const PixelSize usable = platform.usableDisplaySize();   // the safe area's size
+platform.window().size({640, 576});                      // changes nothing; size() reads the screen
+// in a tick: in.cursor() is a touch, mapped into the picture's pixels through the rect inside the safe area
+```
+
+On Android the window is the screen. Its size is the screen's and is given; a size asked for through `window().size` changes nothing and the read reports the screen; the position is the origin and a move changes nothing; nothing drags it; it is fullscreen from the start, `fullscreen()` reads true and `window().fullscreen` changes nothing.
+
+The picture is drawn inside the screen's safe area — the screen less the system bars and the camera cutout — centered under the scale mode, the band outside it bars, so nothing the OS draws covers the picture, and the pointer and a touch map into the picture through the rect the renderer publishes. The gesture bands at the screen's edges are part of the picture's area: they are drawn in and tapped like the rest of the screen, and only a swipe that starts in one is the system's. `usableDisplaySize()` is the safe area's size. A point is a pixel: the picture is drawn at the scale the safe area fits, in pixels, and `windowScale` has no effect.
+
+The system bars are the window's chrome: `suppressNativeWindowChrome(true)` hides them, and the picture grows into the room they leave at the next frame; `suppressNativeWindowChrome()` reads it; `WindowConfig::suppressNativeWindowChrome` hides them from the first frame; the bars are shown until a game hides them.
+
+The screen turns to the picture's shape when the window is made: a picture wider than tall runs landscape, either way up; a picture taller than wide, or square, runs portrait. A picture whose shape changes during play through `Renderer::viewport` is drawn in the screen as it is, letterboxed.
+
+See `examples/mobile/common/safe_area` (the bordered picture with the window's size, the usable display size and the picture's rect written on it; F, or a tap, hides and shows the chrome).
 
 ## The hosted-mode driver: `WindowedHost`
 

@@ -153,6 +153,8 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     // game's native resolution and never opens larger than the screen, even for a large viewport.
     // The usable bounds are queried before the window exists, off the primary display; a query
     // failure passes a degenerate {0,0} so fitWindowScale falls back to the unclamped target.
+    // On Android the requested size decides the orientation — wider than tall is landscape — and the window is
+    // the screen.
     PixelSize usable{};
     if (const SDL_DisplayID disp = SDL_GetPrimaryDisplay(); disp != 0) {
         if (SDL_Rect bounds{}; SDL_GetDisplayUsableBounds(disp, &bounds)) {
@@ -178,6 +180,13 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
         SDL_Quit();
         fail("SDL_CreateWindow failed");
     }
+#if defined(__ANDROID__)
+    // The window is the screen and is fullscreen from the start; its chrome is the system bars, which a program
+    // that declares no chrome hides before its first frame.
+    fullscreen_       = true;
+    chromeSuppressed_ = false;
+    if (config.window.suppressNativeWindowChrome) suppressNativeWindowChrome(true);
+#endif
 
     // The window and the input are all an input-only platform has: no GPU device, nothing drawn. Its
     // window is paced by the display all the same.
@@ -526,7 +535,18 @@ void SdlPlatform::buildSample() {
 
 IntRect SdlPlatform::blitRect() const {
     const IntRect drawn = outputRect();
+#if defined(__ANDROID__)
+    // Before the first frame is drawn, the integer fit of the screen's safe area, where the renderer draws it.
+    if (drawn.width > 0 && drawn.height > 0) return drawn;
+    SDL_Rect safe{};
+    if (!SDL_GetWindowSafeArea(window_, &safe) || safe.w <= 0 || safe.h <= 0) {
+        return integerScaleToFitRect(drawableSize(), viewport_);
+    }
+    const IntRect fit = integerScaleToFitRect(PixelSize{safe.w, safe.h}, viewport_);
+    return IntRect{.x = safe.x + fit.x, .y = safe.y + fit.y, .width = fit.width, .height = fit.height};
+#else
     return drawn.width > 0 && drawn.height > 0 ? drawn : integerScaleToFitRect(drawableSize(), viewport_);
+#endif
 }
 
 PixelSize SdlPlatform::blitViewport() const {
@@ -783,23 +803,40 @@ void SdlPlatform::windowSize(PixelSize size) {
     // frame, together with a picture size set in the same tick, and applies it once that frame is submitted, so
     // the frame drawn from the next tick is the first in the resized window (Renderer::viewport); on a window no
     // renderer draws, the next pump applies it.
+#if defined(__ANDROID__)
+    // On Android the window is the screen: a size asked for changes nothing.
+    static_cast<void>(size);
+#else
     if (fullscreen_) {
         SDL_SetWindowSize(window_, size.width, size.height);
         return;
     }
     detail::requestWindowSize(window_, size);
+#endif
 }
 
 PixelSize SdlPlatform::usableDisplaySize() const {
+#if defined(__ANDROID__)
+    // On Android the screen's safe area: the screen less the system bars and the camera cutout.
+    if (SDL_Rect safe{}; SDL_GetWindowSafeArea(window_, &safe) && safe.w > 0 && safe.h > 0) {
+        return PixelSize{safe.w, safe.h};
+    }
+    return drawableSize();
+#else
     SDL_Rect bounds{};
     const SDL_DisplayID disp = SDL_GetDisplayForWindow(window_);
     if (disp != 0 && SDL_GetDisplayUsableBounds(disp, &bounds)) {
         return PixelSize{bounds.w, bounds.h};
     }
     return drawableSize();  // safe fallback when the display can't be queried
+#endif
 }
 
 void SdlPlatform::fullscreen(bool enabled) {
+#if defined(__ANDROID__)
+    // On Android the window is the screen and is fullscreen from the start: the set changes nothing.
+    static_cast<void>(enabled);
+#else
     // NULL fullscreen-mode = SDL3 borderless desktop fullscreen (a real macOS fullscreen Space;
     // a borderless desktop fill elsewhere). The window's fullscreen display mode is left unset, so
     // SDL keeps the desktop resolution; the renderer's fill handles the new drawable size. On
@@ -807,15 +844,24 @@ void SdlPlatform::fullscreen(bool enabled) {
     if (SDL_SetWindowFullscreen(window_, enabled)) {
         fullscreen_ = enabled;
     }
+#endif
 }
 
 void SdlPlatform::suppressNativeWindowChrome(bool suppress) {
+#if defined(__ANDROID__)
+    // On Android the chrome is the system bars, hidden and shown through SDL's immersive mode; the picture takes
+    // the safe area that results at the next frame. On failure the tracked state stays as it was.
+    if (SDL_SetWindowFullscreen(window_, suppress)) {
+        chromeSuppressed_ = suppress;
+    }
+#else
     // SDL_SetWindowBordered adds/removes the native decorations live (bordered = !suppress). Runtime
     // toggle only — the no-flash-at-launch guarantee is the BORDERLESS creation flag in the ctor. On
     // failure the tracked state stays as it was (the window is unchanged), mirroring fullscreen.
     if (SDL_SetWindowBordered(window_, /*bordered=*/!suppress)) {
         chromeSuppressed_ = suppress;
     }
+#endif
 }
 
 // ── Window placement + draggable regions ──────────────────────────────────────────

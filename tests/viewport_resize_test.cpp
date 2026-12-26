@@ -194,6 +194,9 @@ TEST(ViewportResize, ARepeatedCallKeepsTheWaitAndAnAlteringCallStartsItAgain) {
 }
 
 TEST(ViewportResize, AWindowNoRendererDrawsTakesItsSizeAtTheNextPump) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "On Android the window is the screen: a size asked for changes nothing.";
+#endif
     // SDL's dummy video driver: a window SDL sizes as it is told, with no display behind it.
     ASSERT_TRUE(SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
     EngineConfig config;
