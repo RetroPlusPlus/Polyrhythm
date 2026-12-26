@@ -1975,6 +1975,7 @@ if(RETROPP_BUILD_TESTS)
         tests/source_capture_test.cpp
         tests/engine_config_test.cpp
         tests/windowed_host_test.cpp
+        tests/app_lifecycle_test.cpp
         tests/pacing_test.cpp
         tests/geometry_test.cpp
         tests/output_test.cpp

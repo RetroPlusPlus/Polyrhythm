@@ -56,11 +56,15 @@ private:
 // touches no device: it reports a scripted InputSample and drawable size, latches
 // quit after a set number of pumps, counts pumps, and runs an optional per-pump hook
 // (which can advance an injected clock so the run loop ticks deterministically). The
-// per-slot setters default to slot 0, so single-player tests read like their subject.
+// per-slot setters default to slot 0, so single-player tests read like their subject. The two
+// lifecycle reports are public here, so a case can have the mock leave the screen and return.
 class MockPlatform final : public Platform {
 public:
     explicit MockPlatform(int quitAfterPumps) noexcept
         : quitAfter_(quitAfterPumps), quit_(quitAfterPumps <= 0) {}
+
+    using Platform::enterBackground;
+    using Platform::enterForeground;
 
     void setHeld(ActionSet held, int player = 0) noexcept {
         sample_.players[static_cast<std::size_t>(player)].held = held;
