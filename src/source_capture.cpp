@@ -53,16 +53,9 @@ int clampSlot(int slot) noexcept { return std::clamp(slot, 0, kMaxPlayers - 1); 
 
 void SourceCapture::request(int slot, std::span<const CapturePad> padsOnSlot,
                             const AnalogResponse& response) {
-    request(slot, padsOnSlot, response, false);
-}
-
-void SourceCapture::request(int slot, std::span<const CapturePad> padsOnSlot,
-                            const AnalogResponse& response, bool fingerDown) {
     slot = clampSlot(slot);
-    armed_[static_cast<std::size_t>(slot)]               = true;
-    answers_[static_cast<std::size_t>(slot)]             = std::nullopt;
-    fingerHeldAtRequest_[static_cast<std::size_t>(slot)] = fingerDown;
-    holdBegun_[static_cast<std::size_t>(slot)]           = false;
+    armed_[static_cast<std::size_t>(slot)]   = true;
+    answers_[static_cast<std::size_t>(slot)] = std::nullopt;
     for (const CapturePad& pad : padsOnSlot) {
         std::erase_if(latches_, [&](const Latch& l) { return l.id == pad.id; });
         latches_.push_back(Latch{.id = pad.id, .slot = slot,
@@ -79,10 +72,8 @@ bool SourceCapture::anyArmed() const noexcept {
 }
 
 void SourceCapture::capture(int slot, const CapturedSource& press) {
-    answers_[static_cast<std::size_t>(slot)]             = press;
-    armed_[static_cast<std::size_t>(slot)]               = false;
-    fingerHeldAtRequest_[static_cast<std::size_t>(slot)] = false;
-    holdBegun_[static_cast<std::size_t>(slot)]           = false;
+    answers_[static_cast<std::size_t>(slot)] = press;
+    armed_[static_cast<std::size_t>(slot)]   = false;
     std::erase_if(latches_, [&](const Latch& l) { return l.slot == slot; });
 }
 
@@ -162,30 +153,6 @@ void SourceCapture::event(const SDL_Event& e, int keyboardSlot, const CapturePad
         default:
             return;
     }
-}
-
-void SourceCapture::event(int keyboardSlot, GestureSet edges, GestureSet levelsBegun, bool fingerDown) {
-    const int slot = clampSlot(keyboardSlot);
-    if (!armed_[static_cast<std::size_t>(slot)]) return;
-    if (fingerHeldAtRequest_[static_cast<std::size_t>(slot)]) {
-        if (!fingerDown) fingerHeldAtRequest_[static_cast<std::size_t>(slot)] = false;
-        return;
-    }
-    std::optional<Gesture> press;
-    for (unsigned bit = 0; bit < 32 && !press; ++bit) {
-        if ((edges & (GestureSet{1} << bit)) != 0) press = static_cast<Gesture>(bit);
-    }
-    for (const Gesture level : {Gesture::LongPress, Gesture::PinchIn, Gesture::PinchOut}) {
-        if (!press && (levelsBegun & gestureBit(level)) != 0) press = level;
-    }
-    // A touch that made no other gesture answers Hold at its lift.
-    bool& holdBegun = holdBegun_[static_cast<std::size_t>(slot)];
-    holdBegun       = holdBegun || (levelsBegun & gestureBit(Gesture::Hold)) != 0;
-    if (!press && holdBegun && !fingerDown) press = Gesture::Hold;
-    if (!press) return;
-    capture(slot, CapturedSource{.source = Source{*press},
-                                 .device = ActiveDevice{.kind = DeviceKind::Touch,
-                                                        .family = ControllerType::Unknown}});
 }
 
 }  // namespace retropp::detail

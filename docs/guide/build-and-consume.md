@@ -180,8 +180,6 @@ What goes into the APK:
 
 **The screen.** The window is the screen: the picture is drawn inside its safe area, the window verbs answer the screen, the system bars are the window's chrome and `suppressNativeWindowChrome` hides them, and the screen turns to the picture's shape — [platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen).
 
-**Touch.** Every finger on the screen is on the seam in the picture's pixels, the first finger is the pointer, and a touch gesture binds as an action like a key — [input.md § Touch](input.md#touch).
-
 The platform's test program builds for Android as the APK `retroppengine-tests.apk`, carrying its fixtures, and the Android build tree's `ctest` installs it on the connected device or emulator and runs it there: `ctest --test-dir build-android -E 'HoldsHardwareCadenceLive|NetTlsTrustRoots'` runs the cases in one process on the device and the example programs one by one, `-R HoldsHardwareCadenceLive` the two cadence programs, `-R NetTlsTrustRoots` the trust-root cases — each program's output is read from the log and written under `build-android/android/logs/`. Running a program's test row this way takes CMake 3.29 or later. On Android a TLS stream does not come up: `tlsClient` and `tlsServer` answer `Status::Other`, as does `open` with a `TlsClientConfig` once its connection is made, and the configure prints `TLS stack: none`; the cases that secure a stream skip there, saying so.
 
 In this repository `hello_world` and every example in its own directory are programs, each packaged as `org.retropp.examples.<name>`.

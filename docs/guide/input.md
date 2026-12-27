@@ -8,9 +8,8 @@ holds no action vocabulary of its own and never filters what a game maps.
 ```cpp
 #include "retropp/input.h"          // ActionSet, InputState, InputSample, ActiveDevice, ControllerType, textEntered
 #include "retropp/input_actions.h"  // ActionMap, Source, PadButton, PadStick, onPad, presets
-#include "retropp/analog_input.h"   // AnalogInput, MouseButton, Stick, Trigger, Touch (the raw pointer/analog/touch surface)
+#include "retropp/analog_input.h"   // AnalogInput, MouseButton, Stick, Trigger (the raw pointer/analog surface)
 #include "retropp/analog_response.h"  // AnalogResponse, DeadZone, StickResponse (configurable stick/trigger processing)
-#include "retropp/touch_response.h"   // TouchResponse (the gesture thresholds)
 #include "retropp/vibration.h"        // MotorLevels, VibrationFrame/Pattern/Player, sampleVibration (gamepad output)
 ```
 
@@ -31,7 +30,6 @@ binding side.
 - [Capturing a pressed source](#capturing-a-pressed-source)
 - [Typed text](#typed-text)
 - [Pointer & analog input](#pointer--analog-input)
-- [Touch](#touch)
 - [Analog processing: dead-zone + stick gate](#analog-processing-dead-zone--stick-gate)
 - [Controller vibration](#controller-vibration)
 - [Where to change things](#where-to-change-things)
@@ -110,7 +108,6 @@ makes the brace-list row form read as a plain list:
 | `PadButton` | a pad button (device-class) | `PadButton::FaceSouth` |
 | `MouseButton` | a mouse button | `MouseButton::Left` |
 | `PadStick` | a whole stick, as a 2-D vector | `PadStick::Right` |
-| `Gesture` | a touch gesture (device-class) | `Gesture::Tap` |
 
 Three builders refine a source per row:
 
@@ -125,8 +122,6 @@ asComponent(SDL_SCANCODE_W, Dir::Up)                   // a digital source's vec
 ```cpp
 enum class Dir : std::uint8_t { None, Up, Down, Left, Right };   // Up is -y (screen space)
 ```
-
-A gesture is a source like a pad button: `Gesture::Hold` and `Gesture::LongPress` are levels, `Gesture::Tap`, `DoubleTap`, `TwoFingerTap` and the four swipes are edges read with `justPressed`, and the two values, `Gesture::Drag` (a vector) and `Gesture::Pinch` (an axis), each have their directions as digital sources — `DragUp` / `Down` / `Left` / `Right`, `PinchIn` / `PinchOut` — see [Touch](#touch).
 
 **Any source binds to any action; the read decides the interpretation.** A trigger bound to a
 digital action crosses a threshold (`kTriggerThreshold`, 0.30); a stick on a digital read counts as
@@ -272,7 +267,7 @@ a reconnected pad re-enters at slot 0.
 
 ```cpp
 struct ActiveDevice { DeviceKind kind; ControllerType family; };   // per slot
-enum class DeviceKind : std::uint8_t { None, KeyboardMouse, Gamepad, Touch };
+enum class DeviceKind : std::uint8_t { None, KeyboardMouse, Gamepad };
 enum class ControllerType : std::uint8_t { Unknown, Xbox, PlayStation, Nintendo, Standard };
 ```
 
@@ -281,16 +276,22 @@ the signal a glyph layer reads to flip "Press Ⓐ" / "Press ✕" / "Press [E]" p
 
 ```cpp
 const ActiveDevice dev = in.activeDevice();
-if (dev.kind == DeviceKind::Gamepad)    drawPadGlyph(dev.family, ...);
-else if (dev.kind == DeviceKind::Touch) drawTouchPrompt(...);
-else                                    drawKeyGlyph(...);
+if (dev.kind == DeviceKind::Gamepad) drawPadGlyph(dev.family, ...);
+else                                 drawKeyGlyph(...);
 ```
 
-It moves on real activity (a bound row landing; key/mouse events; pad buttons or past-dead-zone axis motion; a finger on a touchscreen, which reads `Touch`) and persists otherwise. When a finger and the keyboard or mouse both produce input in one event pump, the finger wins. `ControllerType` is the detected physical pad family (`controllerTypeFrom` collapses SDL's fine-grained type); SDL normalizes button *positions* across families, so the family is never needed for input correctness — it drives glyphs and the label-alias/family-qualified resolution.
+It moves on real activity (a bound row landing; key/mouse events; pad buttons or past-dead-zone axis
+motion) and persists otherwise. `ControllerType` is the detected physical pad family
+(`controllerTypeFrom` collapses SDL's fine-grained type); SDL normalizes button *positions* across
+families, so the family is never needed for input correctness — it drives glyphs and the
+label-alias/family-qualified resolution.
 
 ## Capturing a pressed source
 
-A controls screen asks the player to press the input they want on an action, then binds it. The platform captures that press — a key, a mouse button, a pad button, a trigger, a stick direction or a touch gesture, bound or not — and answers it as the `Source` an `ActionMap` row takes, so capturing and binding are one step.
+A controls screen asks the player to press the input they want on an action, then binds it. The
+platform captures that press — a key, a mouse button, a pad button, a trigger or a stick direction,
+bound or not — and answers it as the `Source` an `ActionMap` row takes, so capturing and binding
+are one step.
 
 ```cpp
 // SdlPlatform (sdl_platform.h)
@@ -300,7 +301,7 @@ std::optional<CapturedSource> capturedSource(int player = 0) const noexcept;  //
 // input_actions.h
 struct CapturedSource {
     Source       source;    // carries no family: binds on every pad family as it stands
-    ActiveDevice device{};  // KeyboardMouse, Gamepad with the pad's family, or Touch
+    ActiveDevice device{};  // KeyboardMouse, or Gamepad with the pad's family
 };
 std::optional<PadButton> padButtonFrom(SDL_GamepadButton button) noexcept;  // SDL button → its position
 ```
@@ -332,7 +333,7 @@ if (press->source.kind == Source::Kind::Pad) {
 }
 ```
 
-**What counts as a press** — a down event, or a touch gesture, that arrives after the request:
+**What counts as a press** — a down event that arrives after the request:
 
 | Input | Captured as |
 |---|---|
@@ -341,7 +342,6 @@ if (press->source.kind == Source::Kind::Pad) {
 | a pad button | its positional `PadButton` (`padButtonFrom`) |
 | a trigger | `TriggerL` / `TriggerR`, when its pull rises to `kTriggerThreshold` |
 | a stick direction | `LeftStickUp` … `RightStickRight`, when that direction's deflection rises to `kStickDirThreshold` |
-| a touch | the gesture the finger made — `Gesture::Tap`, a swipe, `Gesture::LongPress` when its time elapses, `Gesture::PinchIn` / `PinchOut` as it passes its threshold; `Gesture::Hold` at the lift of a touch that made none of them |
 
 The rules:
 
@@ -355,7 +355,6 @@ The rules:
 - **Anything already down at the request is not a press.** The Confirm press that opened the
   listening screen is never its own answer; a trigger already pulled or a stick already pushed counts
   once it is released and pressed again.
-- **A touch answers as its gesture, never as the left button.** The finger's down would otherwise always win before the gesture completes; a game that binds `MouseButton::Left` and wants a finger on it binds `Gesture::Tap` beside it. A finger already down at the request makes no press until every finger down at the request has lifted.
 - **The first press wins, and the answer stays.** `capturedSource` reads the same press on every
   call until the next `captureRequest`; it is empty before a request and while the request waits. A
   screen that stops listening without a press needs nothing further — the next `captureRequest`
@@ -364,7 +363,9 @@ The rules:
   waits for whichever tick reads it.
 - **A captured press still drives its actions.** A source already bound fires its action on the tick
   it is pressed, as always; a listening screen ignores its own actions while it listens.
-- **Slots.** `captureRequest(n)` / `capturedSource(n)` capture for player slot `n`: a key, mouse or touch press belongs to the slot the keyboard+mouse unit feeds (`assignKeyboard`), a pad press to its pad's slot (`assignGamepad`). Slots capture independently.
+- **Slots.** `captureRequest(n)` / `capturedSource(n)` capture for player slot `n`: a key or mouse
+  press belongs to the slot the keyboard+mouse unit feeds (`assignKeyboard`), a pad press to its pad's
+  slot (`assignGamepad`). Slots capture independently.
 
 `examples/input_probe/` shows it live: F1 / F3 move an amber outline across the digital blocks, F2
 turns the selected block magenta while it listens, and the next press becomes that block's only
@@ -427,7 +428,7 @@ that don't want to be actions — an absolute cursor, raw spinner motion, direct
 
 ```cpp
 class InputState {   // also on player(n)
-    // Pointer (the mouse, or the first finger on a touchscreen — on the slot the keyboard+mouse unit feeds)
+    // Pointer (mouse — on the slot the keyboard+mouse unit feeds)
     Vec2i cursor() const noexcept;          // ABSOLUTE position in VIEWPORT pixels
     bool  cursorOnScreen() const noexcept;  // pointer is over the drawn viewport (not a letterbox bar)
     Vec2i cursorDelta() const noexcept;     // viewport-pixel change since the last tick
@@ -454,7 +455,7 @@ enum class Stick       : std::uint8_t { Left, Right };   // which gamepad stick
 enum class Trigger     : std::uint8_t { Left, Right };   // which gamepad trigger
 ```
 
-**The cursor is in VIEWPORT pixels.** The OS reports the mouse in window pixels; the renderer draws the internal viewport into a rect of the window — at whole multiples or at a fractional fit, under its scale mode — and publishes that rect and the viewport it drew after each frame it presents — ahead of a change of size, the ones the next tick draws with, in the window at the size it is about to have (`outputRect()` and `outputViewport()` in `output_rect.h`), so the platform maps the pointer against what the renderer drew (`windowToViewport` in `geometry.h`) to hand you a coordinate in the same space your sprites and tiles live in. Before a first frame is presented, it maps against the whole-multiple fit of its own window — on Android, against the fit of the screen's safe area under the active config's scale mode. Gate a reticle on `cursorOnScreen()`. On a touchscreen the first finger is the pointer ([Touch](#touch)).
+**The cursor is in VIEWPORT pixels.** The OS reports the mouse in window pixels; the renderer draws the internal viewport into a rect of the window — at whole multiples or at a fractional fit, under its scale mode — and publishes that rect and the viewport it drew after each frame it presents — ahead of a change of size, the ones the next tick draws with, in the window at the size it is about to have (`outputRect()` and `outputViewport()` in `output_rect.h`), so the platform maps the pointer against what the renderer drew (`windowToViewport` in `geometry.h`) to hand you a coordinate in the same space your sprites and tiles live in. Before a first frame is presented, it maps against the whole-multiple fit of its own window — on Android, against the fit of the screen's safe area under the active config's scale mode. Gate a reticle on `cursorOnScreen()`.
 
 **Absolute vs relative.** `cursor()` / `cursorDelta()` is the absolute pointer — menus, RTS
 selection, a light-gun. `rawDeltaX()/rawDeltaY()` is raw device motion, the thing a rotary spinner
@@ -472,116 +473,11 @@ the host pushes it with `RunLoop::setRawInput`, and the loop accumulates per slo
 That sample is a plain value — tests (and anything else that wants to synthesize input) build one
 and feed it directly; `tests/mock_platform.h` is the worked example.
 
-**The live showcase is `examples/input_probe/`** — one block per digital action across every source kind, the Move/Aim twin-stick vectors, the throttle axis, the active-device swatch, a gate box that plots the left stick's raw vs. processed value, a numbered ring per finger, a rebind mode (F1 / F3 select a block, F2 captures the next press and binds it), and console edge prints. Run it with any controller, or on a touchscreen, to see the whole surface at once.
-
-## Touch
-
-Every finger on a touchscreen is on the seam, in the picture's pixels, and the first finger is the pointer, so whatever the mouse drives a finger drives. A touch gesture is a source an `ActionMap` row binds, recognized by Polyrhythm from the fingers.
-
-```cpp
-// the bindings — a gesture is one more payload a Source takes, so the row form stays a plain list
-ActionMap map{
-    {Action::Jump,  {SDL_SCANCODE_SPACE, PadButton::FaceSouth, Gesture::Tap}},
-    {Action::Dash,  {PadButton::ShoulderR, Gesture::SwipeRight}},
-    {Action::Pause, {SDL_SCANCODE_ESCAPE, PadButton::Start, Gesture::TwoFingerTap}},
-    {Action::Move,  {PadStick::Left, Gesture::Drag}},        // a vector: the drag from the finger's down point, as a stick
-    {Action::Fire,  {Gesture::Hold}},                         // a level: a finger is down
-    {Action::Zoom,  {Gesture::Pinch}},                        // a value: the gap's change from where the pinch began, as an axis
-    {Action::ZoomOut, {PadButton::ShoulderR, Gesture::PinchOut}},  // a level: held while the fingers stay spread past the threshold
-};
-map.add(presets::directional(Action::Up, Action::Down, Action::Left, Action::Right));
-map.bind(Action::Up, Gesture::DragUp);                        // the drag's directions as digital sources, like LeftStickUp
-platform.actions(map);
-platform.touchResponse({.longPress = 400ms, .dragRadius = 48.0f});   // the thresholds, handed over like analogResponse
-
-// the tick — every finger, and the mouse-sensitive reads under the first finger
-loop.simTick([&](const InputState& in) {
-    for (const Touch& t : in.touches()) {          // every finger on the picture this tick, and each one lifted since the previous tick
-        if (t.began)      startStroke(t.id, t.pos);     // came down since the previous tick
-        else if (t.ended) endStroke(t.id, t.canceled);  // lifted since the previous tick; canceled when the system took it
-        else              moveStroke(t.id, t.pos);      // held: the latest position at the tick
-        // t.onScreen — inside the drawn picture; t.pressure — [0, 1] as the hardware reports it
-    }
-    camera.zoomBy(in.axis(Action::Zoom) * kZoomRate);   // every tick the pinch holds: negative closing, positive spreading
-    if (in.mouseJustPressed(MouseButton::Left)) select(in.cursor());   // the first finger is the pointer
-    if (in.activeDevice().kind == DeviceKind::Touch) drawTapPrompts();
-});
-```
-
-### Every finger
-
-```cpp
-// analog_input.h
-using TouchId = std::uint64_t;
-inline constexpr int kMaxTouches = 10;
-
-struct Touch {
-    TouchId id;        // unique among the fingers on the screen; a lifted finger's id may return on a later finger
-    Vec2i   pos;       // VIEWPORT pixels, through the mapping the cursor takes
-    bool    onScreen;  // inside the drawn picture (false in a bar)
-    float   pressure;  // [0, 1], as the hardware reports it
-    bool    began;     // came down since the previous tick
-    bool    ended;     // lifted since the previous tick
-    bool    canceled;  // the lift was the system taking the touch; implies ended
-};
-
-// InputState and InputState::Player (input.h)
-std::span<const Touch> touches() const noexcept;   // in the order the fingers came down
-```
-
-A finger that is down is in the list every tick, with `began` on the first tick after it came down and both edges false after that. A finger lifted since the previous tick is in the list once more, with `ended`, at the position it lifted from, and gone from the tick after. A tap shorter than a tick is in the list once with `began` and `ended` both set — the rule the actions keep: a press is never dropped. `canceled` is the system taking the touch (an incoming call, a system gesture) rather than the player lifting. `kMaxTouches` is a capacity, not a filter: a finger that comes down while ten are tracked is not tracked. The fingers belong to the slot the keyboard and mouse feed (`assignKeyboard`); every other slot's list is empty.
-
-### The first finger is the pointer
-
-The first finger down while no finger is the pointer becomes it, and stays it until it lifts; a finger already down does not take over at that lift, and the next finger down does. While it is down the mouse-sensitive reads follow it: `cursor()` and `cursorOnScreen()` are its position and `cursorDelta()` its change since the previous tick, `mouseHeld(MouseButton::Left)` and its edges are its contact, `rawDeltaX()` / `rawDeltaY()` are its motion in window points, and a `MouseButton::Left` row drives its action — a button a mouse clicks, a finger taps. The right and middle buttons, the wheel and hover have no touch equivalent.
-
-When the pointer finger lifts, the cursor stays where it lifted. Under `relativePointer()` its motion arrives as `rawDeltaX()` / `rawDeltaY()`, so a spinner or mouse-look plays by a drag, and `touches()` is unaffected. A mouse is never a finger: moving or clicking it adds nothing to `touches()`, and either one hands the pointer to the mouse.
-
-### Gestures
-
-| `Gesture` | Kind | Reported when | Read with |
-|---|---|---|---|
-| `Hold` | level | at least one finger is down | `isHeld` |
-| `LongPress` | level | the pointer has been down for `longPress` within `tapSlop` of its down point; held from then until it lifts, wherever it goes | `isHeld`; `justPressed` on the first tick after the time elapses |
-| `Tap` | edge | the pointer lifts within `tapSlop` of its down point before `longPress` | `justPressed` |
-| `DoubleTap` | edge | a `Tap` that came down within `doubleTap` of the previous `Tap`'s lift and within `tapSlop` of it; the first tap reports `Tap` on its own, and the next tap starts a new pair | `justPressed` |
-| `TwoFingerTap` | edge | two fingers down within `doubleTap` of each other both lift within `longPress` of the first down, each within `tapSlop` of its down point | `justPressed` |
-| `SwipeUp` / `SwipeDown` / `SwipeLeft` / `SwipeRight` | edge | the pointer travels `swipeDistance` from its down point within `swipeTime` of its down, in the direction of the displacement's larger axis at that moment; once per finger | `justPressed` |
-| `Drag` | vector | the pointer's displacement from its down point over `dragRadius`, each component clamped to [-1, 1]; zero with no pointer; up is -y | `vector()`; `isHeld` past the row's threshold, as a stick |
-| `DragUp` / `DragDown` / `DragLeft` / `DragRight` | digital | `Drag`'s component on that axis at or past the row's threshold (`kStickDirThreshold`, or `withThreshold`) | `isHeld` |
-| `Pinch` | value | with two fingers down, the distance between the first two less the distance when the second came down, over `pinchDistance`, clamped to [-1, 1]: negative while they have closed, positive while they have spread; 0 with fewer than two fingers | `axis()`; `isHeld` past the row's threshold |
-| `PinchIn` / `PinchOut` | digital | `Pinch`'s value at or past the row's threshold closing (`In`) or spreading (`Out`) (`kStickDirThreshold`, or `withThreshold`) | `isHeld` |
-
-- **The pointer's gestures are its alone.** `Tap`, `DoubleTap`, the swipes and `LongPress` follow the pointer, and once a second finger comes down while the pointer is down, the pointer reports none of them and a `LongPress` it holds ends — a two-finger tap reports `TwoFingerTap` alone, and a pinch reports the pinch alone.
-- **A tap, a long press and leaving the slop are exclusive.** A lift within `tapSlop` before `longPress` is a `Tap`; reaching `longPress` within the slop is a `LongPress`, and that finger cannot tap; leaving the slop before `longPress` is neither.
-- **`Hold` runs under every other gesture** from the down; a finger that comes down and lifts inside one event pump holds it for that pump.
-- **An edge is held for one event pump,** so `justPressed` reads it on the next tick and `isHeld` reads it for one tick at most.
-- **A value is read every tick it holds.** `Drag` follows the pointer and `Pinch` the first two fingers for as long as they are down — a zoom reads `axis()` each tick and a camera follows the drag — and both return to 0 when their fingers lift. A picture that tracks the fingers one for one reads their positions from `touches()`.
-- **A canceled finger** ends every gesture it was part of and reports none.
-- **The keyboard's slot.** Gestures belong to the slot the keyboard and mouse feed, like the fingers.
-
-### `TouchResponse`
-
-```cpp
-// touch_response.h
-struct TouchResponse {
-    std::chrono::milliseconds longPress{400};  // LongPress begins when the pointer has been down this long; a Tap lifts before it
-    std::chrono::milliseconds doubleTap{300};  // the most between a Tap's lift and the next Tap's down, and between a TwoFingerTap's two downs
-    std::chrono::milliseconds swipeTime{300};  // a swipe reaches swipeDistance within this long
-    float tapSlop       = 8.0f;   // how far a finger may move from its down point and still tap or long-press
-    float swipeDistance = 50.0f;  // how far the pointer travels for a swipe
-    float pinchDistance = 40.0f;  // the change in the gap between two fingers at which Pinch reaches 1 on its axis
-    float dragRadius    = 48.0f;  // the displacement at which Drag reaches 1 on an axis
-};
-
-// SdlPlatform (sdl_platform.h)
-void touchResponse(const TouchResponse& response);           // submit; takes effect at the next pump
-const TouchResponse& touchResponse() const noexcept;         // read back what is live
-```
-
-The distances are in density-independent points: a window point divided by the display's content scale, so a gesture is the same physical size on every screen — on a 160 dpi screen a point is a pixel, on a 480 dpi phone it is three. The times count from the finger's down. With no call the defaults above apply; a game changes the feel of a tap or a swipe by resubmitting, like the analog response.
-
-`examples/mobile/common/touch/` draws every finger and lights a tile per gesture as it fires; `examples/input_probe/` binds the gestures beside the keys and pads of its actions.
+**The live showcase is `examples/input_probe/`** — one block per digital action across every source
+kind, the Move/Aim twin-stick vectors, the throttle axis, the active-device swatch, a gate box that
+plots the left stick's raw vs. processed value, a rebind mode (F1 / F3 select a block, F2 captures
+the next press and binds it), and console edge prints. Run it with any controller to see the whole
+surface at once.
 
 ## Analog processing: dead-zone + stick gate
 
@@ -759,9 +655,6 @@ the whole input→output loop in one object.
   (`src/input_actions.cpp`) — additive.
 - **Read what the player types:** `platform.textInput(player)` in each tick that reads text, and `in.textEntered()` in that tick — see [Typed text](#typed-text).
 - **Read the mouse as a spinner:** `platform.relativePointer()` in each tick that reads it, then `in.rawDeltaX()/Y()`.
-- **Read every finger:** `in.touches()` in the tick — see [Touch](#touch).
-- **Bind a gesture:** a `Gesture::…` source in the row, like a key; `Gesture::Drag` for a stick-shaped read.
-- **Tune a gesture's feel:** build a `TouchResponse` and `platform.touchResponse(...)` — live-swappable like the map.
 - **Hide the OS cursor while the game draws its own:** `platform.cursorHidden()` in each tick that hides it.
 - **Multiplayer:** assign devices to slots (`assignGamepad` / `assignKeyboard`) and read
   `player(n)`; the map is shared.

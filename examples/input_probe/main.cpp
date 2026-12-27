@@ -1,8 +1,8 @@
 // Input probe — a live diagnostic for the action-based input system. It binds one of everything the
 // binding surface offers — every face button (positional AND printed-letter), d-pad, shoulders,
-// triggers, stick clicks, Start/Select, both sticks, keyboard keys, mouse buttons, and the touch
-// gestures — and shows it working against real hardware, so a keyboard + any controller (Xbox /
-// PlayStation / Nintendo / generic) or a touchscreen can be verified by hand:
+// triggers, stick clicks, Start/Select, both sticks, keyboard keys, and mouse buttons — and shows it
+// working against real hardware, so a keyboard + any controller (Xbox / PlayStation / Nintendo /
+// generic) can be verified by hand:
 //
 //   • two rows of blocks, one per digital action — lit while the action is held, from ANY of its
 //     sources at once;
@@ -14,10 +14,6 @@
 //     color while a pad did (green Xbox, blue PlayStation, red Nintendo, orange generic) — the
 //     signal a game's glyph layer reads;
 //   • a mouse marker at the viewport cursor while the pointer is over the drawn area;
-//   • touch: every finger draws a numbered ring at its viewport position; a tap fires Fire, a double
-//     tap Confirm, a long press Cancel, a two-finger tap Pause, a swipe its direction or shoulder, a
-//     held finger ClickL, and a drag moves the dot through Move — the swatch reads cyan while a finger
-//     last produced input;
 //   • a gate box plotting the left stick in throw space — a dim dot for the raw throw and a bright dot
 //     for the processed value, with M cycling the left-stick gate (Round / Square / Scaled) so the
 //     circle→square remap is visible (the bright dot reaches the corners under Square);
@@ -27,8 +23,7 @@
 //     just drawn (the whole input→output loop in one object);
 //   • a rebind mode: an amber outline sits on one digital block (F1 / F3 move it); F2 asks the
 //     platform to capture the next press and turns the block magenta while it listens; the key, mouse
-//     button, pad button, trigger, stick direction or touch gesture pressed next replaces that action's
-//     bindings, so
+//     button, pad button, trigger or stick direction pressed next replaces that action's bindings, so
 //     the block lights from the new source alone — and a direction block's new source moves the dot
 //     that way in place of its old keys.
 //
@@ -39,8 +34,8 @@
 // Close the window to quit.
 //
 // `input_probe --verify` drives the capture through a live SdlPlatform's event pump instead, with
-// SDL events pushed onto its queue, a virtual gamepad, and a tap and a swipe, prints one line per
-// check and exits nonzero on any miss. It brings the platform up with its window and input alone, so it needs no GPU device; where
+// synthetic SDL events and a virtual gamepad, prints one line per check and exits nonzero on any
+// miss. It brings the platform up with its window and input alone, so it needs no GPU device; where
 // SDL cannot open a window it prints the reason and exits 77, which CTest reports as skipped.
 
 #include <algorithm>
@@ -61,7 +56,6 @@
 #include "retropp/draw_state.h"
 #include "retropp/engine_config.h"
 #include "retropp/geometry.h"
-#include "retropp/image.h"  // TransparentIndices
 #include "retropp/input.h"
 #include "retropp/input_actions.h"
 #include "retropp/palette.h"
@@ -115,7 +109,6 @@ constexpr std::array<const char*, kDigitalCount> kActionNames{
 
 [[nodiscard]] Rgba8 deviceColour(ActiveDevice device) {
     if (device.kind == DeviceKind::KeyboardMouse) return Rgba8{235, 235, 235};  // white
-    if (device.kind == DeviceKind::Touch) return Rgba8{60, 220, 220};           // cyan
     if (device.kind == DeviceKind::Gamepad) {
         switch (device.family) {
             case ControllerType::Xbox:        return Rgba8{60, 200, 80};    // green
@@ -163,29 +156,6 @@ constexpr std::array<const char*, kDigitalCount> kActionNames{
     return "?";
 }
 
-[[nodiscard]] const char* gestureName(Gesture g) {
-    switch (g) {
-        case Gesture::Hold:         return "Hold";
-        case Gesture::LongPress:    return "LongPress";
-        case Gesture::Tap:          return "Tap";
-        case Gesture::DoubleTap:    return "DoubleTap";
-        case Gesture::TwoFingerTap: return "TwoFingerTap";
-        case Gesture::SwipeUp:      return "SwipeUp";
-        case Gesture::SwipeDown:    return "SwipeDown";
-        case Gesture::SwipeLeft:    return "SwipeLeft";
-        case Gesture::SwipeRight:   return "SwipeRight";
-        case Gesture::Drag:         return "Drag";
-        case Gesture::DragUp:       return "DragUp";
-        case Gesture::DragDown:     return "DragDown";
-        case Gesture::DragLeft:     return "DragLeft";
-        case Gesture::DragRight:    return "DragRight";
-        case Gesture::Pinch:        return "Pinch";
-        case Gesture::PinchIn:      return "PinchIn";
-        case Gesture::PinchOut:     return "PinchOut";
-    }
-    return "?";
-}
-
 // A source in words, for the console line a rebind prints.
 [[nodiscard]] std::string sourceName(const Source& s) {
     switch (s.kind) {
@@ -196,45 +166,13 @@ constexpr std::array<const char*, kDigitalCount> kActionNames{
                    : s.mouse == MouseButton::Right ? "mouse Right"
                                                    : "mouse Middle";
         case Source::Kind::Stick: return s.stick == PadStick::Left ? "stick Left" : "stick Right";
-        case Source::Kind::Gesture: return std::string{"gesture "} + gestureName(s.gesture);
     }
     return "?";
 }
 
 [[nodiscard]] std::string deviceName(ActiveDevice device) {
     if (device.kind == DeviceKind::Gamepad) return std::string{"gamepad ("} + familyName(device.family) + ")";
-    if (device.kind == DeviceKind::Touch) return "touch";
     return "keyboard/mouse";
-}
-
-// The digits 0–9 as a 5×7 font, one byte per row, the low five bits the columns (bit 4 = left), and the sheet
-// they make: one 8×8 tile per digit in order, index 1 lit, index 0 see-through. A finger's ring is numbered
-// with them.
-constexpr std::array<std::array<std::uint8_t, 7>, 10> kDigits{{
-    {0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110},
-    {0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110},
-    {0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111},
-    {0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110},
-    {0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010},
-    {0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110},
-    {0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110},
-    {0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000},
-    {0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110},
-    {0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100},
-}};
-
-[[nodiscard]] std::vector<std::uint8_t> digitSheet() {
-    constexpr int             kWidth = 8 * static_cast<int>(kDigits.size());
-    std::vector<std::uint8_t> sheet(static_cast<std::size_t>(kWidth) * 8, 0);
-    for (std::size_t digit = 0; digit < kDigits.size(); ++digit) {
-        for (int row = 0; row < 7; ++row) {
-            for (int col = 0; col < 5; ++col) {
-                if (((kDigits[digit][static_cast<std::size_t>(row)] >> (4 - col)) & 1) == 0) continue;
-                sheet[static_cast<std::size_t>(row) * kWidth + digit * 8 + static_cast<std::size_t>(col)] = 1;
-            }
-        }
-    }
-    return sheet;
 }
 
 [[nodiscard]] EngineConfig probeConfig() {
@@ -249,21 +187,20 @@ constexpr std::array<std::array<std::uint8_t, 7>, 10> kDigits{{
 // as a digital source (Fire past the threshold), shoulders/stick-clicks/Select/Start by their neutral
 // names, mouse buttons beside keys and pad on the same actions, and the valued reads (Move + Aim
 // vectors — the twin-stick pairing — and the Throttle axis). The digital directional preset and the
-// vector preset coexist on purpose: one W press lights the Up block AND moves the dot. The touch
-// gestures sit beside them on the same actions, the drag feeding Move as the stick does.
+// vector preset coexist on purpose: one W press lights the Up block AND moves the dot.
 [[nodiscard]] ActionMap probeMap() {
     ActionMap map{
-        {Action::Confirm,   {SDL_SCANCODE_RETURN, PadButton::FaceLabelA, Gesture::DoubleTap}},
-        {Action::Cancel,    {SDL_SCANCODE_BACKSPACE, PadButton::FaceLabelB, MouseButton::Right, Gesture::LongPress}},
+        {Action::Confirm,   {SDL_SCANCODE_RETURN, PadButton::FaceLabelA}},
+        {Action::Cancel,    {SDL_SCANCODE_BACKSPACE, PadButton::FaceLabelB, MouseButton::Right}},
         {Action::LabelX,    {SDL_SCANCODE_X, PadButton::FaceLabelX}},
         {Action::LabelY,    {SDL_SCANCODE_Y, PadButton::FaceLabelY}},
-        {Action::Fire,      {SDL_SCANCODE_SPACE, MouseButton::Left, PadButton::TriggerR, Gesture::Tap}},
-        {Action::ShoulderL, {SDL_SCANCODE_Q, PadButton::ShoulderL, Gesture::SwipeLeft}},
-        {Action::ShoulderR, {SDL_SCANCODE_E, PadButton::ShoulderR, Gesture::SwipeRight}},
-        {Action::ClickL,    {SDL_SCANCODE_Z, PadButton::StickClickL, Gesture::Hold}},
+        {Action::Fire,      {SDL_SCANCODE_SPACE, MouseButton::Left, PadButton::TriggerR}},
+        {Action::ShoulderL, {SDL_SCANCODE_Q, PadButton::ShoulderL}},
+        {Action::ShoulderR, {SDL_SCANCODE_E, PadButton::ShoulderR}},
+        {Action::ClickL,    {SDL_SCANCODE_Z, PadButton::StickClickL}},
         {Action::ClickR,    {SDL_SCANCODE_C, PadButton::StickClickR}},
         {Action::Select,    {SDL_SCANCODE_TAB, PadButton::Select}},
-        {Action::Pause,     {SDL_SCANCODE_P, PadButton::Start, Gesture::TwoFingerTap}},
+        {Action::Pause,     {SDL_SCANCODE_P, PadButton::Start}},
         {Action::GuideBtn,  {SDL_SCANCODE_G, PadButton::Guide}},
         {Action::ShareBtn,  {SDL_SCANCODE_V, PadButton::Share}},
         {Action::Aim,       {PadStick::Right}},
@@ -276,9 +213,6 @@ constexpr std::array<std::array<std::uint8_t, 7>, 10> kDigits{{
     };
     map.add(presets::directional(Action::Up, Action::Down, Action::Left, Action::Right));
     map.add(presets::directionalVector(Action::Move));
-    map.bind(Action::Up, Gesture::SwipeUp);
-    map.bind(Action::Down, Gesture::SwipeDown);
-    map.bind(Action::Move, Gesture::Drag);
     return map;
 }
 
@@ -408,37 +342,6 @@ int runVerify() {
     pushKey(SDL_SCANCODE_F10, /*repeat=*/true);
     pumpSome();
     check(!platform->capturedSource().has_value(), "a key repeat is not a press");
-
-    // ── Touch: a finger's press is the gesture it made ──
-    const auto pushFinger = [&](SDL_EventType type, float x, float y, float dx) {
-        SDL_Event e        = blank(type);
-        e.tfinger.touchID  = 1;
-        e.tfinger.fingerID = 1;
-        e.tfinger.x        = x;
-        e.tfinger.y        = y;
-        e.tfinger.dx       = dx;
-        e.tfinger.pressure = 1.0f;
-        e.tfinger.windowID = SDL_GetWindowID(platform->sdlWindow());
-        push(e);
-    };
-    platform->captureRequest();
-    pushFinger(SDL_EVENT_FINGER_DOWN, 0.5f, 0.5f, 0.0f);
-    pumpSome();
-    pushFinger(SDL_EVENT_FINGER_UP, 0.5f, 0.5f, 0.0f);
-    pumpUntil([&] { return platform->capturedSource().has_value(); });
-    check(answerIs(0, Source{Gesture::Tap}) &&
-              platform->capturedSource()->device == ActiveDevice{.kind = DeviceKind::Touch,
-                                                                 .family = ControllerType::Unknown},
-          "a tap is Gesture::Tap, from a touchscreen");
-
-    platform->captureRequest();
-    pushFinger(SDL_EVENT_FINGER_DOWN, 0.3f, 0.5f, 0.0f);
-    platform->pumpEvents();
-    pushFinger(SDL_EVENT_FINGER_MOTION, 0.7f, 0.5f, 0.4f);
-    pumpUntil([&] { return platform->capturedSource().has_value(); });
-    check(answerIs(0, Source{Gesture::SwipeRight}), "a finger swept right is Gesture::SwipeRight");
-    pushFinger(SDL_EVENT_FINGER_UP, 0.7f, 0.5f, 0.0f);
-    pumpSome();
 
     // The rebind checks run on the captured key; with no capture they report failed.
     ActionMap map = probeMap();
@@ -598,15 +501,6 @@ int main(int argc, char** argv) {
     const std::vector<TileCell> gridCells(static_cast<std::size_t>(kMapW) * kMapH,
                                           TileCell{.atlas = gridAtlas, .tile = 0, .palette = gridPalId});
 
-    // The digits a finger's ring is numbered with.
-    const std::vector<std::uint8_t> digitPx = digitSheet();
-    const AtlasId digitAtlas =
-        renderer.uploadAtlas(digitPx.data(), 8 * static_cast<int>(kDigits.size()), 8, TransparentIndices::GameBoy)
-            .atlasId;
-    const std::array<Rgba8, 2> digitInk{{{0, 0, 0}, {255, 255, 255}}};
-    const PaletteId            digitPal = renderer.uploadPalette(std::span<const Rgba8>(digitInk));
-    std::vector<Sprite>        numbers;
-
     // The left-stick gate cycles Round → Square → Scaled on the M key, so the gate box shows the same
     // raw throw mapped three ways. Scaled sits partway to Square (gateScale below).
     constexpr std::array<GateShape, 3> kGates{GateShape::Round, GateShape::Square, GateShape::Scaled};
@@ -630,7 +524,6 @@ int main(int argc, char** argv) {
     ActiveDevice device{};
     Vec2i cursor{};
     bool  cursorOn    = false;
-    std::vector<Touch> fingers;  // every finger on the screen this tick
     ActiveDevice lastPrinted{};
     std::size_t  lastPadCount = 0;
     bool         rumbleOn     = false;  // vibration mode: while ON, the live analog inputs drive the motors
@@ -667,7 +560,6 @@ int main(int argc, char** argv) {
         device   = in.activeDevice();
         cursor   = in.cursor();
         cursorOn = in.cursorOnScreen();
-        fingers.assign(in.touches().begin(), in.touches().end());
 
         // Vibration mode: toggle on R, and while ON declare the pad's motor state from the live analog
         // inputs every tick — the whole input→output loop in one object (feel the same values drawn).
@@ -710,8 +602,7 @@ int main(int argc, char** argv) {
             if (in.justPressed(Action::Rebind)) {
                 platform.captureRequest();
                 listening = true;
-                std::printf("rebind %s: press a key, mouse button, pad button, trigger or stick direction, or "
-                            "make a touch gesture\n",
+                std::printf("rebind %s: press a key, mouse button, pad button, trigger or stick direction\n",
                             kActionNames[static_cast<std::size_t>(selected)]);
             }
         }
@@ -722,8 +613,6 @@ int main(int argc, char** argv) {
                 std::printf("active device -> keyboard/mouse\n");
             } else if (device.kind == DeviceKind::Gamepad) {
                 std::printf("active device -> gamepad (%s)\n", familyName(device.family));
-            } else if (device.kind == DeviceKind::Touch) {
-                std::printf("active device -> touch\n");
             }
             lastPrinted = device;
         }
@@ -843,32 +732,6 @@ int main(int argc, char** argv) {
                        Point{kGateCx + stickProc.x * kGateHalf - 3.0f, kGateCy + stickProc.y * kGateHalf - 3.0f}, 6, 6),
                    .effects = {solidFill(Rgba8{40, 220, 255})}});
 
-        // A ring per finger at its viewport position, numbered by its place in the list (1 for the first);
-        // white on the tick it came down.
-        numbers.clear();
-        for (std::size_t i = 0; i < fingers.size(); ++i) {
-            const Touch& f   = fingers[i];
-            ShapePoints  ring = ShapePoints::circle(Point{static_cast<float>(f.pos.x), static_cast<float>(f.pos.y)}, 7.0f);
-            ring.strokeWidth = 1.5f;
-            frame.regions.push_back(Region{.key = std::string{"finger"} + std::to_string(i), .shape = ring,
-                                           .effects = {solidFill(f.began ? Rgba8{255, 255, 255}
-                                                                         : Rgba8{255, 150, 60})}});
-            const std::string label = std::to_string(i + 1);
-            for (std::size_t c = 0; c < label.size(); ++c) {
-                numbers.push_back(Sprite{.key     = ObjectKey{"fingerDigit" + std::to_string(i) + "-" + std::to_string(c)},
-                                         .x       = f.pos.x + 10 + static_cast<int>(c) * 6,
-                                         .y       = f.pos.y - 12,
-                                         .atlas   = digitAtlas,
-                                         .tile    = static_cast<std::uint16_t>(label[c] - '0'),
-                                         .palette = digitPal});
-            }
-        }
-        DrawLayer fingerNumbers{.key = "fingerNumbers"};
-        fingerNumbers.z       = 10;
-        fingerNumbers.size    = PixelSize{kViewW, kViewH};
-        fingerNumbers.content = SpriteContent{.sprites = std::span<const Sprite>(numbers)};
-        frame.layers.push_back(fingerNumbers);
-
         // The mouse marker, while the pointer is over the drawn viewport.
         if (cursorOn) {
             frame.regions.push_back(Region{.key = "mouse",
@@ -885,24 +748,20 @@ int main(int argc, char** argv) {
         "input probe — a block per digital action (lit while held; row 1 above row 2), a dot on the\n"
         "Move vector, an amber Aim pointer on the right stick, a throttle bar on the left trigger,\n"
         "an active-device swatch (white = keyboard/mouse; green = Xbox pad, blue = PlayStation,\n"
-        "red = Nintendo, orange = generic; cyan = touch), a marker on the mouse cursor, and a numbered\n"
-        "ring per finger on a touchscreen. Bindings:\n"
+        "red = Nintendo, orange = generic), and a marker on the mouse cursor. Bindings:\n"
         "  row 1: Up Down Left Right   arrows + WASD + d-pad\n"
-        "         Confirm              Return + the pad button PRINTED A + a double tap\n"
+        "         Confirm              Return + the pad button PRINTED A\n"
         "         Cancel               Backspace + right mouse button + the pad button PRINTED B\n"
-        "                              + a long press\n"
         "         LabelX / LabelY      X / Y keys + the pad buttons PRINTED X / Y\n"
         "  row 2: Fire                 Space + left mouse button + right trigger (past threshold)\n"
-        "                              + a tap\n"
-        "         ShoulderL/R          Q / E + the pad shoulders (LB·L1·L / RB·R1·R) + a swipe left / right\n"
-        "         ClickL/R             Z / C + the stick clicks (L3 / R3); ClickL + a finger held down\n"
+        "         ShoulderL/R          Q / E + the pad shoulders (LB·L1·L / RB·R1·R)\n"
+        "         ClickL/R             Z / C + the stick clicks (L3 / R3)\n"
         "         Select               Tab + the pad's Select/Back/Minus\n"
-        "         Pause                P + Start/Menu/Plus + a two-finger tap\n"
+        "         Pause                P + Start/Menu/Plus\n"
         "         Guide                G + the Xbox guide / PS button / Switch Home (the OS or\n"
         "                              Steam may intercept it before the engine ever sees it)\n"
         "         Share                V + Share (Xbox) / Create (PS5) / Capture (Switch)\n"
-        "         Up / Down            + a swipe up / down\n"
-        "  Move (dot)                  left stick + arrows/WASD/d-pad as a vector + a drag\n"
+        "  Move (dot)                  left stick + arrows/WASD/d-pad as a vector\n"
         "  Aim (amber pointer)         right stick — the twin-stick pairing with Move\n"
         "  Throttle (bar)              left trigger, analog\n"
         "  Gate box (right)            left stick in throw space — dim dot raw, bright dot processed\n"
@@ -913,10 +772,9 @@ int main(int argc, char** argv) {
         "  F1 / F3                     move the rebind selection (amber outline) to the next /\n"
         "                              previous block\n"
         "  F2                          rebind the selected block: it turns magenta, and the next key,\n"
-        "                              mouse button, pad button, trigger or stick direction you press,\n"
-        "                              or the touch gesture you make, becomes its only binding (a\n"
-        "                              direction block's new source moves the dot that way, in place of\n"
-        "                              its old keys)\n"
+        "                              mouse button, pad button, trigger or stick direction you press\n"
+        "                              becomes its only binding (a direction block's new source moves\n"
+        "                              the dot that way, in place of its old keys)\n"
         "Every edge and device change prints here. Swap controllers mid-run — everything keeps\n"
         "working. Close the window to quit.\n\n");
     WindowedHost host{loop, platform};

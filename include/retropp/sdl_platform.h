@@ -15,13 +15,11 @@
 #include "retropp/input.h"
 #include "retropp/input_actions.h"
 #include "retropp/platform.h"
-#include "retropp/touch_response.h"
 
 namespace retropp {
 
 namespace detail {
 class SourceCapture;
-class TouchRecognizer;
 class TypingKeys;
 struct SdlPlatformTestAccess;  // src/sdl_platform_testing.h — a platform with its window and input, no GPU device
 
@@ -119,10 +117,6 @@ struct GamepadInfo {
 // Backspace, which the text carries as '\b' — is text: it drives no action until it is released, and
 // every other key, the mouse and every pad still drive their actions.
 //
-// On a touchscreen every finger is on the seam, the first finger is the pointer — the cursor, the left
-// button and the raw delta follow it — and a mouse is never a finger; the gestures a map binds are
-// recognized here under the TouchResponse the game hands over.
-//
 // On Android the platform watches SDL's application events: when the program leaves the screen it parks
 // every machine running on a thread of its own, lands each one's battery save and parks audio production
 // before SDL blocks the loop, then runs the registered suspend action; when the program returns it opens
@@ -215,8 +209,8 @@ public:
 
     // The live action bindings: the platform samples whatever value was last handed here, so a game
     // replaces its whole input scheme by editing its own copy and resubmitting it (a rebind screen,
-    // a gameplay/menu context switch, a map loaded from a save), a gesture row included. Takes effect at
-    // the next pump. With no call the map is empty and no actions are ever reported.
+    // a gameplay/menu context switch, a map loaded from a save). Takes effect at the next pump.
+    // With no call the map is empty and no actions are ever reported.
     void actions(const ActionMap& map) { actions_ = map; }
     [[nodiscard]] const ActionMap& actions() const noexcept { return actions_; }
 
@@ -227,13 +221,6 @@ public:
     // AnalogResponse overload submits, the argument-free overload reads back what is live.
     void analogResponse(const AnalogResponse& response) { analogResponse_ = response; }
     [[nodiscard]] const AnalogResponse& analogResponse() const noexcept { return analogResponse_; }
-
-    // The live touch-gesture thresholds (see touch_response.h), handed here like the analog response: the
-    // platform recognizes every gesture under whatever was last submitted, so a game changes the feel of a
-    // tap or a swipe by resubmitting. With no call the defaults apply. Takes effect at the next pump. The
-    // TouchResponse overload submits; the argument-free overload reads back what is live.
-    void touchResponse(const TouchResponse& response) { touchResponse_ = response; }
-    [[nodiscard]] const TouchResponse& touchResponse() const noexcept { return touchResponse_; }
 
     // Device → player-slot routing. Default: everything feeds slot 0 (single-player games never
     // touch this). assignGamepad routes one connected pad (by its SDL instance id, from
@@ -253,9 +240,7 @@ public:
     // past its default digital threshold after the live AnalogResponse. Anything already down at the
     // request is not a press. A captured press still drives every action it is bound to. Slots clamp
     // into [0, kMaxPlayers) and capture independently; a key or mouse press belongs to the keyboard's
-    // slot, a pad press to the pad's slot. On a touchscreen a press is the gesture the finger made — a tap,
-    // a swipe, a long press when its time elapses, a pinch as it passes its threshold; Hold at the lift of a
-    // touch that made none — never the left button; it belongs to the keyboard's slot.
+    // slot, a pad press to the pad's slot.
     void captureRequest(int player = 0);
     [[nodiscard]] std::optional<CapturedSource> capturedSource(int player = 0) const noexcept;
 
@@ -279,22 +264,6 @@ private:
         int            slot;
     };
 
-    // One finger the pump tracks, in window LOGICAL points.
-    struct FingerState {
-        TouchId                  id = 0;
-        float                    winX = 0.0f;
-        float                    winY = 0.0f;
-        float                    pressure = 0.0f;
-        bool                     began    = false;  // came down in this pump
-        bool                     ended    = false;  // lifted in this pump
-        bool                     canceled = false;  // the system took the touch
-        bool                     pointer  = false;  // took the pointer when it came down
-        std::chrono::nanoseconds downAt{};          // its down event's timestamp (SDL_GetTicksNS's clock)
-    };
-
-    // The pointer's most recent source: the mouse polls its position each pump, a finger does not.
-    enum class PointerSource : std::uint8_t { Mouse, Finger };
-
     // What the platform brings up: everything, or the window and the input alone (no GPU device, no
     // audio) for the internal seam in src/sdl_platform_testing.h.
     enum class Devices : std::uint8_t { All, InputOnly };
@@ -309,17 +278,8 @@ private:
     void startDisplayLink();
 
     // Hand one event to the capture: a key or mouse button down, or a pad's button down or axis motion
-    // with that pad's current readings. Runs only while a slot waits for a press. A finger event is not
-    // forwarded; the capture reads the gestures after the recognizer's update.
+    // with that pad's current readings. Runs only while a slot waits for a press.
     void forwardToCapture(const SDL_Event& event);
-
-    // The four finger events: the finger list, the pointer finger, and the pointer it drives.
-    // windowW and windowH are the window's size in logical points, read once per pump.
-    void fingerEvent(const SDL_TouchFingerEvent& finger, float windowW, float windowH);
-
-    // Feed the recognizer this pump's fingers and, while a slot waits for a press, hand the capture the
-    // gestures it reported.
-    void recognizeGestures();
 
     // The OS draggable-region hit-test, installed once at construction with `this` as the userdata. SDL
     // calls it during event processing with a window-space point; it maps that point → viewport (the same
@@ -356,7 +316,6 @@ private:
 
     ActionMap            actions_;      // the last-submitted map (a replaceable copy; game owns its value)
     AnalogResponse       analogResponse_;  // the last-submitted analog processing (dead-zone + gate)
-    TouchResponse        touchResponse_;   // the last-submitted gesture thresholds
     std::vector<OpenPad> pads_;         // every connected pad, each routed to a slot
     bool                 rumbleSent_ = false;  // a rumble call has reached a pad; the destructor then waits for its stop
     int                  keyboardSlot_ = 0;  // the slot the keyboard+mouse unit feeds
@@ -365,7 +324,6 @@ private:
 
     // ── Per-pump device-activity flags (drive the active-device signal) ──
     bool kbActivityThisPump_ = false;
-    bool touchActivityThisPump_ = false;
     std::array<bool, kMaxPlayers>           padActivityThisPump_{};
     std::array<ControllerType, kMaxPlayers> padActivityFamily_{};
 
@@ -377,12 +335,6 @@ private:
     float mouseWinY_  = 0.0f;
     std::uint8_t mouseHeld_ = 0;        // level mask, bit per MouseButton
     bool pointerCaptured_   = false;    // relative (spinner / mouse-look) mode
-    PointerSource pointerSource_ = PointerSource::Mouse;
-
-    // ── Touch (every finger the pump saw; folded into the keyboard slot's analog) ──
-    std::vector<FingerState>                  fingers_;      // in the order they came down; a lifted one stays for its pump
-    std::optional<TouchId>                    pointerFinger_;  // the finger that is the pointer, while one is
-    std::unique_ptr<detail::TouchRecognizer>  recognizer_;   // the gestures, from the fingers
     bool cursorVisible_     = true;     // host-OS cursor shown (independent of capture)
     bool fullscreen_ = false;  // current fullscreen state (seeded from config at construction)
     bool chromeSuppressed_ = false;  // native OS chrome suppressed (seeded from config at construction)

@@ -20,8 +20,7 @@ namespace retropp {
 // (SdlPlatform::actions). The map is a plain value the game owns: updating the live bindings is
 // editing your copy and resubmitting it wholesale; the platform keeps only a replaceable copy of the
 // last submission. There is no platform-side registry, no stored configuration, and no filtering —
-// every row a game writes is live. A touch gesture is a source like any other: a row binds
-// `Gesture::Tap` as it binds a key.
+// every row a game writes is live.
 
 // The digital pad vocabulary, device-class not device-instance: a binding targets "a pad's south
 // button", so swapping controllers mid-game just works. Three naming layers over the same buttons:
@@ -82,48 +81,6 @@ enum class PadButton : std::uint8_t {
 // vector to the action's vector() read; on a digital read it counts as past-threshold magnitude.
 enum class PadStick : std::uint8_t { Left, Right };
 
-// The touch gestures, recognized by the platform from the fingers on a touchscreen under the live
-// TouchResponse (touch_response.h, whose distances are in density-independent points). The pointer — the
-// first finger on the screen — is the finger of every single-finger gesture, and Tap, DoubleTap, the swipes
-// and LongPress are its alone: once a second finger comes down while the pointer is down, the pointer
-// reports none of them, and a LongPress it holds ends. Three kinds:
-//
-//   * Levels, read with isHeld: held while their condition holds.
-//   * Edges, read with justPressed: each reported once, when it completes; isHeld on an edge is one tick
-//     at most.
-//   * Values, read every tick they hold: Drag, read with vector() like a stick, and Pinch, read with
-//     axis(), each with its directions as digital sources.
-//
-// A canceled finger ends every gesture it was part of and reports none.
-enum class Gesture : std::uint8_t {
-    Hold,          // level: at least one finger is down
-    LongPress,     // level: the pointer has been down for longPress within tapSlop of its down point;
-                   //   from then until it lifts, wherever it goes
-    Tap,           // edge: the pointer lifts within tapSlop of its down point before longPress — a
-                   //   finger that left the slop or reached the long press does not tap
-    DoubleTap,     // edge: a Tap that came down within doubleTap of the previous Tap's lift and within
-                   //   tapSlop of it; the first tap reports Tap on its own
-    TwoFingerTap,  // edge: two fingers down within doubleTap of each other both lift within longPress
-                   //   of the first down, each within tapSlop of its down point
-    SwipeUp,       // edge: the pointer travels swipeDistance from its down point within swipeTime of
-    SwipeDown,     //   its down, in the direction of the displacement's larger axis at that moment;
-    SwipeLeft,     //   once per finger
-    SwipeRight,
-    Drag,          // vector: the pointer's displacement from its down point over dragRadius, each
-                   //   component clamped to [-1, 1]; zero with no pointer. Up is -y.
-    DragUp,        // Drag's directions as digital sources: down while the vector's component on the
-    DragDown,      //   axis reaches the row's threshold (kStickDirThreshold unless withThreshold
-    DragLeft,      //   overrides it)
-    DragRight,
-    Pinch,         // value, on x: with two fingers down, the distance between the first two less the
-                   //   distance when the second came down, over pinchDistance, clamped to [-1, 1] —
-                   //   negative while they have closed, positive while they have spread, 0 when the gap
-                   //   is back where it began and whenever fewer than two fingers are down
-    PinchIn,       // Pinch's directions as digital sources: down while the value reaches the row's
-    PinchOut,      //   threshold closing (In) or spreading (Out) (kStickDirThreshold unless
-                   //   withThreshold overrides it)
-};
-
 // How a digital source contributes to a vector-valued action: ±1 on the tagged axis while down.
 // Set by the directional presets (and available directly via asComponent). Up is -y, matching the
 // stick convention (SDL: down is positive).
@@ -134,20 +91,18 @@ inline constexpr float kTriggerThreshold  = 0.30f;
 inline constexpr float kStickDirThreshold = 0.50f;
 
 // One physical source. Implicitly constructible from each payload type, so the braced row form
-// reads as a plain list:
-// {Action::Fire, {SDL_SCANCODE_X, PadButton::FaceLabelA, MouseButton::Left, Gesture::Tap}}.
+// reads as a plain list: {Action::Fire, {SDL_SCANCODE_X, PadButton::FaceLabelA, MouseButton::Left}}.
 // `family` qualifies a Pad/Stick source to one pad family (see onPad and the suppression rule on
 // ActionMap); `threshold` overrides the per-kind digital threshold (0 = default); `component` tags a
 // digital source's vector contribution.
 struct Source {
-    enum class Kind : std::uint8_t { Key, Pad, Mouse, Stick, Gesture };
+    enum class Kind : std::uint8_t { Key, Pad, Mouse, Stick };
 
     Kind         kind;
     SDL_Scancode key   = SDL_SCANCODE_UNKNOWN;
     PadButton    pad   = PadButton::FaceSouth;
     MouseButton  mouse = MouseButton::Left;
     PadStick     stick = PadStick::Left;
-    Gesture      gesture = Gesture::Tap;
 
     std::optional<ControllerType> family{};   // empty = applies on every pad family
     float threshold = 0.0f;                   // 0 = the per-kind default
@@ -157,7 +112,6 @@ struct Source {
     constexpr Source(PadButton b) noexcept : kind(Kind::Pad), pad(b) {}
     constexpr Source(MouseButton m) noexcept : kind(Kind::Mouse), mouse(m) {}
     constexpr Source(PadStick s) noexcept : kind(Kind::Stick), stick(s) {}
-    constexpr Source(Gesture g) noexcept : kind(Kind::Gesture), gesture(g) {}
 
     friend constexpr bool operator==(const Source&, const Source&) noexcept = default;
 };

@@ -1725,7 +1725,6 @@ add_library(retroppengine STATIC
     src/run_loop.cpp
     src/input_actions.cpp
     src/source_capture.cpp
-    src/touch_recognizer.cpp
     src/typing_keys.cpp
     src/analog_response.cpp
     src/windowed_host.cpp
@@ -1969,7 +1968,6 @@ if(RETROPP_BUILD_TESTS)
         tests/declared_cadence_test.cpp
         tests/input_test.cpp
         tests/analog_input_test.cpp
-        tests/touch_test.cpp
         tests/analog_response_test.cpp
         tests/cursor_visibility_test.cpp
         tests/window_chrome_test.cpp
@@ -3207,12 +3205,6 @@ if(RETROPP_BUILD_EXAMPLES)
     # drawn inside its safe area, the chrome is the system bars, and the picture grows into the room they leave
     # when they hide. Dev-run only; the cases in screen_test.cpp prove it.
     retropp_add_example(safe_area DIRECTORY mobile/common/safe_area)
-
-    # ── Touch demo — the Game Boy Color picture with a disc under every finger, numbered, a fading ring where
-    # one lifts, a tile per touch gesture lit when it fires or while it holds, a square the drag moves, a ring the
-    # pinch shrinks and grows, and the crosshair the first finger drives as the pointer. Every finger edge and gesture prints a line. Dev-run only; the cases in
-    # touch_test.cpp and input_probe --verify prove it.
-    retropp_add_example(touch DIRECTORY mobile/common/touch)
 
     # ── Cracked-wall demo — a brick wall over a drifting background, colored through three 16-bit RGBA
     # palette images (loadPaletteImage). The holes are the palette entries' own alpha: an alpha-0 entry

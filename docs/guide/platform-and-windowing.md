@@ -35,7 +35,7 @@ public:
     virtual void        clearQuitRequest() noexcept = 0;  // clear the latch (WindowedHost, on an exit Veto)
     void suspendAction(LifecycleAction);   // runs when the program leaves the screen (Android); every machine parked first
     void resumeAction(LifecycleAction);    // runs when it returns, before the next tick
-    virtual const InputSample& input() const   = 0;  // per-slot action + analog sample, as of the last pump; every finger, and the gestures a map binds
+    virtual const InputSample& input() const   = 0;  // per-slot action + analog sample, as of the last pump
 
     // Pointer modes.
     virtual void pointerCaptured(bool) = 0;       // relative (spinner / mouse-look) capture
@@ -93,7 +93,7 @@ per player slot, the active action set, per-action values, the analog/pointer su
 active-device signal; a frame is presented whole. There are no per-line, per-register, or mid-frame
 hooks.
 
-**Input.** `input()` is the whole sample: the platform translates the game's `ActionMap` (handed over via `SdlPlatform::actions`) against every connected device each pump, per player slot — digital action levels, per-action vector/axis values, the raw pointer/analog surface (cursor mapped into **viewport pixels**, relative motion, wheel, mouse buttons, sticks / triggers, every finger on a touchscreen — the first finger is the pointer), which device last produced input, and the text typed during the pump. `platform.relativePointer()`, declared per tick, switches the pointer to relative (spinner / mouse-look) mode for that tick — the OS cursor is hidden and confined and motion arrives as unbounded deltas; there is no meaningful absolute cursor while captured; `pointerCaptured(true)` sets the same mode outside a tick. `platform.cursorHidden()`, declared per tick, hides the OS cursor **without** capturing (for a game that draws its own reticle while keeping absolute tracking live); `cursorVisible(false)` sets it outside a tick — an independent mode. `textInput(player)` declares, one tick at a time, that the tick reads typed text; the game reads it as `InputState::textEntered()`, and while it is declared a key that types drives no action. Full analog surface in [input.md](input.md).
+**Input.** `input()` is the whole sample: the platform translates the game's `ActionMap` (handed over via `SdlPlatform::actions`) against every connected device each pump, per player slot — digital action levels, per-action vector/axis values, the raw pointer/analog surface (cursor mapped into **viewport pixels**, relative motion, wheel, mouse buttons, sticks / triggers), which device last produced input, and the text typed during the pump. `platform.relativePointer()`, declared per tick, switches the pointer to relative (spinner / mouse-look) mode for that tick — the OS cursor is hidden and confined and motion arrives as unbounded deltas; there is no meaningful absolute cursor while captured; `pointerCaptured(true)` sets the same mode outside a tick. `platform.cursorHidden()`, declared per tick, hides the OS cursor **without** capturing (for a game that draws its own reticle while keeping absolute tracking live); `cursorVisible(false)` sets it outside a tick — an independent mode. `textInput(player)` declares, one tick at a time, that the tick reads typed text; the game reads it as `InputState::textEntered()`, and while it is declared a key that types drives no action. Full analog surface in [input.md](input.md).
 
 **Threads.** A `WorkerPool` asks the platform two things when it is made: how many logical cores the
 machine has (`coreCount()`, 0 when the host cannot tell), and a thread for each of its workers
@@ -277,12 +277,12 @@ platform.suppressNativeWindowChrome(true);               // the system bars hide
 platform.window().fullscreen(true);                      // changes nothing: fullscreen() reads true
 const PixelSize usable = platform.usableDisplaySize();   // the safe area's size
 platform.window().size({640, 576});                      // changes nothing; size() reads the screen
-// in a tick: in.cursor(); in.touches();  // the first finger is the pointer; every finger, in the picture's pixels, through the rect inside the safe area
+// in a tick: in.cursor() is a touch, mapped into the picture's pixels through the rect inside the safe area
 ```
 
 On Android the window is the screen. Its size is the screen's and is given; a size asked for through `window().size` changes nothing and the read reports the screen; the position is the origin and a move changes nothing; nothing drags it; it is fullscreen from the start, `fullscreen()` reads true and `window().fullscreen` changes nothing.
 
-The picture is drawn inside the screen's safe area — the screen less the system bars and the camera cutout — centered under the scale mode, the band outside it bars, so nothing the OS draws covers the picture, and the pointer and every finger map into the picture through the rect the renderer publishes — the first finger is the pointer, every finger is in `touches()`, and a gesture a map binds drives its action ([input.md § Touch](input.md#touch)). The gesture bands at the screen's edges are part of the picture's area: they are drawn in and tapped like the rest of the screen, and only a swipe that starts in one is the system's. `usableDisplaySize()` is the safe area's size. A point is a pixel, and `windowScale` has no effect.
+The picture is drawn inside the screen's safe area — the screen less the system bars and the camera cutout — centered under the scale mode, the band outside it bars, so nothing the OS draws covers the picture, and the pointer and a touch map into the picture through the rect the renderer publishes. The gesture bands at the screen's edges are part of the picture's area: they are drawn in and tapped like the rest of the screen, and only a swipe that starts in one is the system's. `usableDisplaySize()` is the safe area's size. A point is a pixel, and `windowScale` has no effect.
 
 The fill is `ScaleMode::Fractional` unless a game sets another: the picture is drawn at the largest scale that fits the safe area, whole or not, and reaches its edges on the axis that binds. `enhancements.scale = ScaleMode::Integer`, or `renderer.scaleMode(ScaleMode::Integer)` during play, draws it at the largest whole multiple that fits ([rendering.md § Filling the window](rendering.md#filling-the-window-scalemode)).
 

@@ -1,9 +1,7 @@
 #pragma once
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
-#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -89,9 +87,8 @@ private:
 // unrecognized.
 enum class ControllerType : std::uint8_t { Unknown, Xbox, PlayStation, Nintendo, Standard };
 
-// Which kind of device most recently produced input for a player slot: the keyboard or the mouse, a
-// gamepad, or a finger on a touchscreen.
-enum class DeviceKind : std::uint8_t { None, KeyboardMouse, Gamepad, Touch };
+// Which kind of device most recently produced input for a player slot.
+enum class DeviceKind : std::uint8_t { None, KeyboardMouse, Gamepad };
 
 // The per-slot active-device signal: the glyph layer reads this to flip "Press Ⓐ" / "Press [E]".
 // `family` is meaningful when kind == Gamepad (the family of the pad that produced the input).
@@ -180,7 +177,7 @@ public:
         // ── Active device (glyph selection) ──
         [[nodiscard]] ActiveDevice activeDevice() const noexcept { return slot_->device; }
 
-        // ── Pointer (the mouse, or the first finger — the slot the keyboard and mouse feed) ──
+        // ── Pointer (mouse — meaningful on the slot the keyboard/mouse feeds) ──
         [[nodiscard]] Vec2i cursor() const noexcept { return slot_->analog.cursor; }
         [[nodiscard]] bool  cursorOnScreen() const noexcept { return slot_->analog.cursorOnScreen; }
         [[nodiscard]] Vec2i cursorDelta() const noexcept {
@@ -201,14 +198,6 @@ public:
         }
         [[nodiscard]] bool mouseJustReleased(MouseButton b) const noexcept {
             return !slot_->analog.mouseDown(b) && slot_->analogPrev.mouseDown(b);
-        }
-
-        // ── Touch ──
-        // Every finger on the screen this tick, and each finger lifted since the previous tick, in
-        // viewport pixels; see Touch (analog_input.h) for the edges. The slot the keyboard and mouse
-        // feed; empty on every other slot.
-        [[nodiscard]] std::span<const Touch> touches() const noexcept {
-            return {slot_->analog.touches.data(), static_cast<std::size_t>(slot_->analog.touchCount)};
         }
 
         // ── Raw gamepad analog (aggregated across the slot's pads) ──
@@ -280,7 +269,6 @@ public:
     [[nodiscard]] bool mouseJustReleased(MouseButton b) const noexcept {
         return player(0).mouseJustReleased(b);
     }
-    [[nodiscard]] std::span<const Touch> touches() const noexcept { return player(0).touches(); }
     [[nodiscard]] Vec2 stick(Stick s) const noexcept { return player(0).stick(s); }
     [[nodiscard]] float trigger(Trigger t) const noexcept { return player(0).trigger(t); }
     [[nodiscard]] Vec2 dpad() const noexcept { return player(0).dpad(); }

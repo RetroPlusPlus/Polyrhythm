@@ -99,8 +99,7 @@ public:
     // per-action values, the analog/pointer surface, and the active-device signal. Cursor is in
     // VIEWPORT pixels (the platform maps against the rect the renderer drew so the coordinate
     // matches what is drawn); the relative quantities (rawDelta, wheel) are this FRAME's accumulated
-    // motion, which the run loop sums between ticks. Every finger on a touchscreen is in each slot's
-    // analog surface as a Touch, and a gesture a row binds drives its action like any source.
+    // motion, which the run loop sums between ticks.
     [[nodiscard]] virtual const InputSample& input() const = 0;
 
     // Enter / leave relative-pointer (capture) mode: the OS cursor is hidden and confined, and motion
@@ -108,8 +107,7 @@ public:
     // feel. While captured there is no meaningful absolute cursor. A game toggles this per context (on
     // for a spinner level, off for a menu). relativePointer() declares the same mode one tick at a time; a
     // mode set here stands until a declaration or another call changes it, and a declaration ending turns
-    // it off. Host-OS-agnostic; a backend without it no-ops. A finger's motion arrives as the same deltas
-    // while captured.
+    // it off. Host-OS-agnostic; a backend without it no-ops.
     virtual void pointerCaptured(bool captured) = 0;
 
     // Whether the pointer is currently captured (relative mode).
