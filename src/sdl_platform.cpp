@@ -6,6 +6,7 @@
 #include "retropp/output_rect.h"
 #include "sdl_platform_testing.h"
 #include "source_capture.h"
+#include "touch_recognizer.h"
 #include "typing_keys.h"
 #include "window_size_request.h"
 
@@ -137,10 +138,13 @@ std::span<const SDL_Scancode> detail::SdlPlatformTestAccess::typedKeys(const Sdl
 SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     : viewport_{config.viewport.width, config.viewport.height},
       capture_{std::make_unique<detail::SourceCapture>()},
+      recognizer_{std::make_unique<detail::TouchRecognizer>()},
       typingKeys_{std::make_unique<detail::TypingKeys>()} {
     // The engine owns SDL's entry-point handshake: with SDL_MAIN_HANDLED defined (engine build), a game
     // writes a plain main() and the engine acknowledges main-thread readiness here, once, before SDL_Init.
     [[maybe_unused]] static const bool mainReady = [] { SDL_SetMainReady(); return true; }();
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");  // a finger is the pointer by the platform's own rule (fingerEvent)
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");  // a mouse is never a finger
     const SDL_InitFlags subsystems = devices == Devices::InputOnly
                                          ? SDL_INIT_VIDEO | SDL_INIT_GAMEPAD
                                          : SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO;
@@ -319,7 +323,11 @@ void SdlPlatform::captureRequest(int player) {
     for (const OpenPad& pad : pads_) {
         if (pad.slot == slot) onSlot.push_back(capturePad(pad.handle, pad.id, pad.slot, pad.family));
     }
-    capture_->request(slot, onSlot, analogResponse_);
+    // A finger already down at the request is not a press.
+    const bool fingerDown = slot == keyboardSlot_ &&
+                            std::any_of(fingers_.begin(), fingers_.end(),
+                                        [](const FingerState& f) { return !f.ended; });
+    capture_->request(slot, onSlot, analogResponse_, fingerDown);
 }
 
 std::optional<CapturedSource> SdlPlatform::capturedSource(int player) const noexcept {
@@ -387,7 +395,12 @@ void SdlPlatform::pumpEvents() {
     // Relative quantities are per-PUMP: reset, accumulate from this pump's events, and the run loop
     // sums them across pumps between ticks (so motion is never lost on a zero-tick frame). The
     // device-activity flags are per-pump too — the active-device signal persists on the sample and
-    // only moves when a device actually produces input.
+    // only moves when a device actually produces input. A finger's edges are per pump as the relative
+    // quantities are: a finger lifted in this pump is in this pump's sample with `ended` and gone from the
+    // next.
+    std::erase_if(fingers_, [](const FingerState& f) { return f.ended; });
+    for (FingerState& f : fingers_) f.began = false;
+    touchActivityThisPump_ = false;
     frameRawDX_ = 0.0f;
     frameRawDY_ = 0.0f;
     frameWheel_ = 0.0f;
@@ -400,6 +413,10 @@ void SdlPlatform::pumpEvents() {
     // A window size recorded since the last pump and not taken by a renderer's frame: a window no renderer draws
     // takes it here.
     detail::applyRequestedWindowSize(window_);
+
+    int windowW = 0;
+    int windowH = 0;
+    SDL_GetWindowSize(window_, &windowW, &windowH);  // the fingers' normalized positions scale by it
 
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -459,6 +476,7 @@ void SdlPlatform::pumpEvents() {
                 frameRawDX_ += event.motion.xrel;
                 frameRawDY_ += event.motion.yrel;
                 kbActivityThisPump_ = true;
+                if (event.motion.which != SDL_TOUCH_MOUSEID) pointerSource_ = PointerSource::Mouse;
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
             case SDL_EVENT_MOUSE_BUTTON_UP: {
@@ -467,6 +485,7 @@ void SdlPlatform::pumpEvents() {
                 // wherever the cursor last moved inside app territory — not where it happened.
                 mouseWinX_ = event.button.x;
                 mouseWinY_ = event.button.y;
+                if (event.button.which != SDL_TOUCH_MOUSEID) pointerSource_ = PointerSource::Mouse;
                 const bool down = (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
                 std::uint8_t bit = 0;
                 switch (event.button.button) {
@@ -487,6 +506,12 @@ void SdlPlatform::pumpEvents() {
                 frameWheel_ += event.wheel.y;
                 kbActivityThisPump_ = true;
                 break;
+            case SDL_EVENT_FINGER_DOWN:
+            case SDL_EVENT_FINGER_MOTION:
+            case SDL_EVENT_FINGER_UP:
+            case SDL_EVENT_FINGER_CANCELED:
+                fingerEvent(event.tfinger, static_cast<float>(windowW), static_cast<float>(windowH));
+                break;
             default:
                 break;
         }
@@ -497,8 +522,10 @@ void SdlPlatform::pumpEvents() {
     // chrome-claimed areas (hit-test drag regions), so the event stream alone leaves the cursor
     // frozen at its last delivered position there. The global query minus the window origin is
     // ground truth every pump, in the same logical points the events carry. Skipped while captured —
-    // the OS position is pinned in relative mode and the deltas are the signal.
-    if (!pointerCaptured_) {
+    // the OS position is pinned in relative mode and the deltas are the signal. The poll runs only while
+    // the pointer's most recent source is the mouse: a finger's position is never overwritten by SDL's
+    // mouse, and a real mouse moving takes the pointer back.
+    if (!pointerCaptured_ && pointerSource_ == PointerSource::Mouse) {
         float gx = 0.0f;
         float gy = 0.0f;
         SDL_GetGlobalMouseState(&gx, &gy);
@@ -508,7 +535,88 @@ void SdlPlatform::pumpEvents() {
         mouseWinX_ = gx - static_cast<float>(wx);
         mouseWinY_ = gy - static_cast<float>(wy);
     }
+    recognizeGestures();
     buildSample();
+}
+
+void SdlPlatform::fingerEvent(const SDL_TouchFingerEvent& finger, float windowW, float windowH) {
+    const float x  = finger.x * windowW;
+    const float y  = finger.y * windowH;
+    auto        it = std::find_if(fingers_.begin(), fingers_.end(),
+                                  [&](const FingerState& f) { return f.id == finger.fingerID && !f.ended; });
+    if (finger.type == SDL_EVENT_FINGER_DOWN && it == fingers_.end()) {
+        if (fingers_.size() >= static_cast<std::size_t>(kMaxTouches)) return;  // capacity: not tracked
+        // The first finger down while no finger is the pointer becomes it, and stays it until it lifts: a
+        // finger already down does not take over at that lift, and the next finger down does.
+        const bool pointer = !pointerFinger_.has_value();
+        if (pointer) pointerFinger_ = finger.fingerID;
+        fingers_.push_back(FingerState{.id = finger.fingerID, .winX = x, .winY = y,
+                                       .pressure = finger.pressure, .began = true, .pointer = pointer,
+                                       .downAt = std::chrono::nanoseconds{finger.timestamp}});
+        it = std::prev(fingers_.end());
+    }
+    if (it == fingers_.end()) return;  // a finger the platform does not track
+    it->winX     = x;
+    it->winY     = y;
+    it->pressure = finger.pressure;
+    const bool lifted = finger.type == SDL_EVENT_FINGER_UP || finger.type == SDL_EVENT_FINGER_CANCELED;
+    if (lifted) {
+        it->ended    = true;
+        it->canceled = finger.type == SDL_EVENT_FINGER_CANCELED;
+    }
+    touchActivityThisPump_ = true;
+
+    // The pointer finger drives the pointer: its position, the left button, and the raw delta.
+    if (!it->pointer || pointerFinger_ != finger.fingerID) return;
+    constexpr auto kLeft = static_cast<std::uint8_t>(1u << static_cast<int>(MouseButton::Left));
+    mouseWinX_     = x;
+    mouseWinY_     = y;
+    pointerSource_ = PointerSource::Finger;
+    if (finger.type == SDL_EVENT_FINGER_DOWN) mouseHeld_ |= kLeft;
+    if (finger.type == SDL_EVENT_FINGER_MOTION) {
+        frameRawDX_ += finger.dx * windowW;
+        frameRawDY_ += finger.dy * windowH;
+    }
+    if (lifted) {
+        mouseHeld_ = static_cast<std::uint8_t>(mouseHeld_ & ~kLeft);
+        pointerFinger_.reset();
+    }
+}
+
+void SdlPlatform::recognizeGestures() {
+    // The recognizer reads distances in density-independent points: a window logical point over the
+    // display's content scale.
+    const float scale = SDL_GetWindowDisplayScale(window_);
+    std::array<detail::FingerSample, kMaxTouches> samples{};
+    std::size_t                                   count      = 0;
+    bool                                          fingerDown = false;
+    for (const FingerState& f : fingers_) {
+        samples[count++] = detail::FingerSample{
+            .id       = f.id,
+            .pos      = detail::densityIndependent(Vec2{f.winX, f.winY}, scale),
+            .began    = f.began,
+            .ended    = f.ended,
+            .canceled = f.canceled,
+            .pointer  = f.pointer,
+            .downAt   = f.downAt,
+        };
+        fingerDown = fingerDown || !f.ended;
+    }
+    // The levels a capture reads: the recognizer's, and the pinch's two directions at their default
+    // threshold, as a row with no override samples them.
+    const auto captureLevels = [&] {
+        detail::GestureSet levels = recognizer_->levels();
+        const float        pinch  = recognizer_->pinch();
+        if (-pinch >= sourceThreshold(Source{Gesture::PinchIn})) levels |= detail::gestureBit(Gesture::PinchIn);
+        if (pinch >= sourceThreshold(Source{Gesture::PinchOut})) levels |= detail::gestureBit(Gesture::PinchOut);
+        return levels;
+    };
+    const detail::GestureSet levelsBefore = captureLevels();
+    recognizer_->update(std::span<const detail::FingerSample>{samples.data(), count},
+                        std::chrono::nanoseconds{SDL_GetTicksNS()}, touchResponse_);
+    if (capture_->anyArmed()) {
+        capture_->event(keyboardSlot_, recognizer_->edges(), captureLevels() & ~levelsBefore, fingerDown);
+    }
 }
 
 void SdlPlatform::buildSample() {
@@ -584,15 +692,31 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
         // (blitViewport()), so the mapped coordinate matches what is actually drawn at whatever size the
         // picture is. The rect is PHYSICAL pixels (HIGH_PIXEL_DENSITY window); the mouse event position is
         // LOGICAL points, so it is scaled by the window's pixel density before inversion.
-        const IntRect blit = blitRect();
+        const IntRect   blit     = blitRect();
+        const PixelSize viewport = blitViewport();
         const float density = SDL_GetWindowPixelDensity(window_);
         const Vec2i winPx{static_cast<int>(mouseWinX_ * density),
                           static_cast<int>(mouseWinY_ * density)};
-        const ViewportHit hit = windowToViewport(winPx, blit, blitViewport());
+        const ViewportHit hit = windowToViewport(winPx, blit, viewport);
         a.cursor = hit.pos;
         // There is no meaningful absolute cursor while captured (the OS position is pinned); report
         // off-screen so a consumer doesn't draw a stale reticle during a spinner level.
         a.cursorOnScreen = hit.inside && !pointerCaptured_;
+
+        // Every finger through the same inversion. A finger has a position while the pointer is captured.
+        for (const FingerState& f : fingers_) {
+            const Vec2i       px{static_cast<int>(f.winX * density), static_cast<int>(f.winY * density)};
+            const ViewportHit at = windowToViewport(px, blit, viewport);
+            a.touches[static_cast<std::size_t>(a.touchCount++)] = Touch{
+                .id       = f.id,
+                .pos      = at.pos,
+                .onScreen = at.inside,
+                .pressure = f.pressure,
+                .began    = f.began,
+                .ended    = f.ended,
+                .canceled = f.canceled,
+            };
+        }
     }
     // Raw sticks/triggers aggregate across the slot's pads by max magnitude per axis; the configured
     // dead-zone + gate then resolve each whole stick (a two-axis operation) once on the aggregate.
@@ -695,6 +819,59 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
                     }
                 }
                 break;
+            case Source::Kind::Gesture: {
+                // A level is held while it holds, an edge for the one pump the recognizer reports it,
+                // Drag contributes its vector as a stick does and Pinch its value on x as a trigger does,
+                // and their directions cross the row's threshold as a stick direction does.
+                if (slot != keyboardSlot_) break;
+                const Vec2  drag      = recognizer_->drag();
+                const float pinch     = recognizer_->pinch();
+                const float threshold = sourceThreshold(src);
+                switch (src.gesture) {
+                    case Gesture::Pinch:
+                        out.values[row.action].x += pinch;
+                        if (std::abs(pinch) >= threshold) out.held.set(row.action, true);
+                        break;
+                    case Gesture::PinchIn:
+                    case Gesture::PinchOut:
+                        if ((src.gesture == Gesture::PinchIn ? -pinch : pinch) >= threshold) {
+                            out.held.set(row.action, true);
+                            contribute(out.values[row.action], src.component, 1.0f);
+                        }
+                        break;
+                    case Gesture::Drag:
+                        out.values[row.action].x += drag.x;
+                        out.values[row.action].y += drag.y;
+                        if (drag.x * drag.x + drag.y * drag.y >= threshold * threshold) {
+                            out.held.set(row.action, true);
+                        }
+                        break;
+                    case Gesture::DragUp:
+                    case Gesture::DragDown:
+                    case Gesture::DragLeft:
+                    case Gesture::DragRight: {
+                        const float v = src.gesture == Gesture::DragUp     ? -drag.y
+                                        : src.gesture == Gesture::DragDown ? drag.y
+                                        : src.gesture == Gesture::DragLeft ? -drag.x
+                                                                           : drag.x;
+                        if (v >= threshold) {
+                            out.held.set(row.action, true);
+                            contribute(out.values[row.action], src.component, 1.0f);
+                        }
+                        break;
+                    }
+                    default: {
+                        const bool level = src.gesture == Gesture::Hold || src.gesture == Gesture::LongPress;
+                        const detail::GestureSet set = level ? recognizer_->levels() : recognizer_->edges();
+                        if ((set & detail::gestureBit(src.gesture)) != 0) {
+                            out.held.set(row.action, true);
+                            contribute(out.values[row.action], src.component, 1.0f);
+                        }
+                        break;
+                    }
+                }
+                break;
+            }
         }
     }
 
@@ -705,13 +882,17 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
     }
 
     // ── Active device: moves only when a device produced input this pump; persists otherwise.
-    //    Pads are evaluated first so simultaneous activity resolves to the keyboard deterministically. ──
+    //    Pads are evaluated first, then the keyboard and mouse, then a finger, so simultaneous activity
+    //    resolves to the last of them deterministically. ──
     if (padActivityThisPump_[static_cast<std::size_t>(slot)]) {
         out.device = ActiveDevice{DeviceKind::Gamepad,
                                   padActivityFamily_[static_cast<std::size_t>(slot)]};
     }
     if (kbActivityThisPump_ && slot == keyboardSlot_) {
         out.device = ActiveDevice{DeviceKind::KeyboardMouse, ControllerType::Unknown};
+    }
+    if (touchActivityThisPump_ && slot == keyboardSlot_) {  // a finger wins over the keyboard in one pump
+        out.device = ActiveDevice{DeviceKind::Touch, ControllerType::Unknown};
     }
 }
 

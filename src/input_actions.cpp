@@ -155,6 +155,7 @@ bool padButtonIsAnalog(PadButton b) noexcept {
 float sourceThreshold(const Source& s) noexcept {
     if (s.threshold > 0.0f) return s.threshold;
     if (s.kind == Source::Kind::Stick) return kStickDirThreshold;
+    if (s.kind == Source::Kind::Gesture) return kStickDirThreshold;  // Drag and its four directions
     if (s.kind == Source::Kind::Pad &&
         (s.pad == PadButton::TriggerL || s.pad == PadButton::TriggerR)) {
         return kTriggerThreshold;

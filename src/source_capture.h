@@ -12,6 +12,7 @@
 #include "retropp/analog_response.h"
 #include "retropp/input.h"
 #include "retropp/input_actions.h"
+#include "touch_recognizer.h"
 
 namespace retropp::detail {
 
@@ -57,11 +58,20 @@ struct CapturePad {
 // mouse button, a pad button padButtonFrom names, or a trigger or stick direction rising past its
 // default digital threshold after the AnalogResponse. A key or mouse press belongs to the keyboard's
 // slot; a pad press to the pad's slot. Out-of-range slots clamp into [0, kMaxPlayers).
+//
+// On a touchscreen a press is the gesture the finger made, never the left button: the first edge gesture
+// the recognizer reports after the request, or a LongPress, PinchIn or PinchOut as it begins, or — at the
+// lift of a touch that made none of them — Hold. It belongs to the keyboard's slot. A finger already down at the request is not a
+// press, and nothing a finger does is until every finger down at the request has lifted.
 class SourceCapture {
 public:
     // Arm `slot`, clear its answer, and take each of its pads' current analog state as the starting
     // point, so a trigger already pulled or a stick already pushed is not a press.
     void request(int slot, std::span<const CapturePad> padsOnSlot, const AnalogResponse& response);
+
+    // The same, with `fingerDown`: whether a finger is down on the slot's touchscreen at the request.
+    void request(int slot, std::span<const CapturePad> padsOnSlot, const AnalogResponse& response,
+                 bool fingerDown);
 
     // The slot's captured press: empty before a request and while the request waits for a press.
     [[nodiscard]] std::optional<CapturedSource> answer(int slot) const noexcept;
@@ -73,6 +83,12 @@ public:
     // mouse event; `keyboardSlot` is the slot the keyboard+mouse unit feeds.
     void event(const SDL_Event& e, int keyboardSlot, const CapturePad* pad,
                const AnalogResponse& response);
+
+    // One recognizer update on the keyboard's slot: the edge gestures it reported, the level gestures that
+    // began in it, and whether a finger is down after it. Among several in one update an edge answers
+    // first, then LongPress, then PinchIn and PinchOut, the lower enumerator first; a Hold begun since the
+    // request answers when no finger is down and nothing else has.
+    void event(int keyboardSlot, GestureSet edges, GestureSet levelsBegun, bool fingerDown);
 
 private:
     // One pad's analog pseudo-buttons, one bit each, set while the pad reads them down.
@@ -86,6 +102,8 @@ private:
 
     std::array<bool, kMaxPlayers>                          armed_{};
     std::array<std::optional<CapturedSource>, kMaxPlayers> answers_{};
+    std::array<bool, kMaxPlayers>                          fingerHeldAtRequest_{};
+    std::array<bool, kMaxPlayers>                          holdBegun_{};  // a touch began since the request
     std::vector<Latch>                                     latches_;
 };
 
