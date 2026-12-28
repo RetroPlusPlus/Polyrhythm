@@ -4,6 +4,7 @@
 
 #include "retropp/frame_acquire.h"
 #include "retropp/output_rect.h"
+#include "control_sampling.h"
 #include "sdl_platform_testing.h"
 #include "source_capture.h"
 #include "touch_recognizer.h"
@@ -606,6 +607,14 @@ void SdlPlatform::fingerEvent(const SDL_TouchFingerEvent& finger, float windowW,
                                        .pressure = finger.pressure, .began = true, .pointer = pointer,
                                        .downAt = std::chrono::nanoseconds{finger.timestamp}});
         it = std::prev(fingers_.end());
+        // The control it came down on, decided once, against the controls in force and the canvas the renderer drew.
+        if (controlsLive()) {
+            const IntRect   blit     = blitRect();
+            const PixelSize viewport = blitViewport();
+            const float     density  = SDL_GetWindowPixelDensity(window_);
+            const Vec2i     px{static_cast<int>(x * density), static_cast<int>(y * density)};
+            it->control = controlSampler_->controlAt(controlCanvas(), viewport, windowToCanvas(px, blit, viewport).pos);
+        }
     }
     if (it == fingers_.end()) return;  // a finger the platform does not track
     it->winX     = x;
@@ -638,12 +647,14 @@ void SdlPlatform::fingerEvent(const SDL_TouchFingerEvent& finger, float windowW,
 
 void SdlPlatform::recognizeGestures() {
     // The recognizer reads distances in density-independent points: a window logical point over the
-    // display's content scale.
+    // display's content scale. A finger that came down on a virtual control is left out: it drives the control and
+    // no gesture.
     const float scale = SDL_GetWindowDisplayScale(window_);
     std::array<detail::FingerSample, kMaxTouches> samples{};
     std::size_t                                   count      = 0;
     bool                                          fingerDown = false;
     for (const FingerState& f : fingers_) {
+        if (f.control.has_value()) continue;
         samples[count++] = detail::FingerSample{
             .id       = f.id,
             .pos      = detail::densityIndependent(Vec2{f.winX, f.winY}, scale),
@@ -727,10 +738,24 @@ PixelSize SdlPlatform::blitViewport() const {
     return drawn.width > 0 && drawn.height > 0 ? drawn : viewport_;
 }
 
+IntRect SdlPlatform::controlCanvas() const {
+    const IntRect bounds = outputCanvasBounds();
+    if (bounds.width > 0 && bounds.height > 0) return bounds;
+    const PixelSize viewport = blitViewport();
+    return IntRect{0, 0, viewport.width, viewport.height};
+}
+
+bool SdlPlatform::controlsLive() const noexcept {
+    if (!controlSampler_) return false;
+    const VirtualControls& controls = controlSampler_->controls();
+    return controls.visibility != ControlVisibility::Never && !controls.controls.empty();
+}
+
 void SdlPlatform::sampleSlot(int slot, const bool* keys,
                              const std::array<std::uint8_t, kMaxActions>& qualifiedMasks) {
     PlayerSample& out = sample_.players[static_cast<std::size_t>(slot)];
     out.held = ActionSet{};
+    bool controlsSampled = false;  // the virtual controls read this slot's fingers in this pump
     out.values.fill(Vec2{0.0f, 0.0f});
     if (slot == keyboardSlot_) {
         out.text = pumpText_;
@@ -778,6 +803,30 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
                 .ended    = f.ended,
                 .canceled = f.canceled,
             };
+        }
+
+        // The virtual controls' fingers, in canvas pixels under either canvas, so a control straddling the picture's
+        // edge is hit where it is drawn — and, under ControlVisibility::Always, the mouse's pointer with the left
+        // button held.
+        if (controlsLive()) {
+            std::array<detail::FingerAt, kMaxTouches + 1> at{};
+            std::size_t                                   count = 0;
+            for (const FingerState& f : fingers_) {
+                const Vec2i px{static_cast<int>(f.winX * density), static_cast<int>(f.winY * density)};
+                at[count++] = detail::FingerAt{.pos     = windowToCanvas(px, blit, viewport).pos,
+                                               .id      = f.id,
+                                               .down    = !f.ended,
+                                               .control = f.control};
+            }
+            constexpr auto kLeft = static_cast<std::uint8_t>(1u << static_cast<int>(MouseButton::Left));
+            if (controlSampler_->controls().visibility == ControlVisibility::Always && (mouseHeld_ & kLeft) != 0 &&
+                pointerSource_ == PointerSource::Mouse) {
+                at[count++] =
+                    detail::FingerAt{.pos = windowToCanvas(winPx, blit, viewport).pos, .id = ~TouchId{0}, .down = true};
+            }
+            controlSampler_->sample(controlCanvas(), viewport, std::span<const detail::FingerAt>{at.data(), count},
+                                    analogResponse_.leftStick);
+            controlsSampled = true;
         }
     }
     // Raw sticks/triggers aggregate across the slot's pads by max magnitude per axis; the configured
@@ -936,6 +985,9 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
             }
         }
     }
+
+    // ── The virtual controls, on the keyboard's slot: each pressed control drives its action as a row does. ──
+    if (controlsSampled) controlSampler_->contribute(out.held, out.values);
 
     // Contributions sum, then clamp to the unit box (a stick plus a held key never overdrives).
     for (Vec2& v : out.values) {

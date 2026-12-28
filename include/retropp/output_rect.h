@@ -16,19 +16,25 @@ namespace retropp {
 // that draws it samples the pointer in that picture's pixels. On Android the rect is the viewport's place inside
 // the screen's safe area. With them goes what the frame covers (Canvas, output.h): under Canvas::Output the platform
 // maps a position beyond the picture to its canvas pixel (windowToCanvas) rather than clamping it to the picture's
-// edge.
+// edge, and, under Canvas::Output, the canvas's bounds in viewport pixels (outputCanvasBounds), where the platform
+// places the virtual controls.
 //
 // Scoped to the calling thread, like the frame-timing channel: the thread that renders is the thread that pumps
 // events. The channel holds exactly what the last publish said: a rect published alone states no viewport
-// (outputViewport() is {}), and a publish that names no canvas states Canvas::Picture. Before a first frame is
-// presented on a thread the rect and viewport are empty and the canvas is Canvas::Picture, and the platform maps
+// (outputViewport() is {}), a publish that names no canvas states Canvas::Picture, and a publish that names no
+// bounds states the viewport's own rect. Before a first frame is presented on a thread the rect and viewport are
+// empty, the canvas is Canvas::Picture and the bounds are empty, and the platform maps
 // against the whole-multiple fit of its own window and its startup viewport until then, placed by the active
 // config's placement — on Android, against the fit of the screen's safe area under the active config's scale mode
 // and placement.
 void                    publishOutputRect(IntRect rect, PixelSize viewport = {}) noexcept;
 void                    publishOutputRect(IntRect rect, PixelSize viewport, Canvas canvas) noexcept;
+// The rect, the viewport, the canvas and the canvas's bounds in viewport pixels (Renderer::canvasBounds).
+void                    publishOutputRect(IntRect rect, PixelSize viewport, Canvas canvas, IntRect canvasBounds) noexcept;
 [[nodiscard]] IntRect   outputRect() noexcept;
 [[nodiscard]] PixelSize outputViewport() noexcept;
 [[nodiscard]] Canvas    outputCanvas() noexcept;
+// The canvas's bounds the last publish stated, in viewport pixels, the picture at {0, 0, viewport} inside them.
+[[nodiscard]] IntRect   outputCanvasBounds() noexcept;
 
 }  // namespace retropp

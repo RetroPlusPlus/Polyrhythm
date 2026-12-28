@@ -8324,8 +8324,8 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         // window at the size the change gives it: the input the next tick samples is mapped into the picture that
         // tick builds for. SDL keeps a resized window's top-left corner in place, so a pointer that stays where it
         // is keeps its window position across the resize. On Android the rect is inside the safe area, so a touch
-        // maps into the picture. Under Canvas::Output the canvas reaches the output with them, and the canvas's
-        // bounds in that output are what canvasBounds() answers from the next tick on.
+        // maps into the picture. Under Canvas::Output the canvas reaches the output with them, and, with the canvas
+        // reaching the output, the bounds it covers, which are what canvasBounds() answers from the next tick on.
         if (change_.waiting()) {
             const ViewportResolution picture = change_.viewport().value_or(viewport_);
 #if defined(__ANDROID__)
@@ -8339,14 +8339,14 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
             const IntRect inArea = rect;
 #endif
             if (canvas_ == Canvas::Output) {
-                publishOutputRect(rect, picture.size(), Canvas::Output);
                 publishedCanvas_ = canvasIn(output, inArea, picture);
+                publishOutputRect(rect, picture.size(), Canvas::Output, *publishedCanvas_);
             } else {
                 publishOutputRect(rect, picture.size());
                 publishedCanvas_.reset();
             }
         } else if (covered) {
-            publishOutputRect(dest, viewport_.size(), Canvas::Output);
+            publishOutputRect(dest, viewport_.size(), Canvas::Output, composedBounds_);
             publishedCanvas_ = composedBounds_;
         } else {
             publishOutputRect(dest, viewport_.size());
