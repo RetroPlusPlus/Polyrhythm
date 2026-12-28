@@ -5,8 +5,9 @@
 ```cpp
 #include "retropp/renderer.h"       // Renderer
 #include "retropp/viewport.h"       // ViewportResolution
-#include "retropp/geometry.h"       // PixelSize, IntRect, integerScaleToFitRect, fractionalScaleToFitRect, fitWindowScale
-#include "retropp/output.h"         // SamplingMode, ScaleMode, PixelAspect
+#include "retropp/geometry.h"       // PixelSize, IntRect, integerScaleToFitRect, fractionalScaleToFitRect, fitWindowScale,
+                                    // PicturePlacement, placePicture, canvasBoundsOf
+#include "retropp/output.h"         // SamplingMode, ScaleMode, PixelAspect, Canvas
 #include "retropp/output_rect.h"    // outputRect — the rect the renderer drew the viewport into
 ```
 
@@ -15,6 +16,7 @@
 - [The model](#the-model)
 - [The internal viewport: `ViewportResolution`](#the-internal-viewport-viewportresolution)
 - [Filling the window: `ScaleMode`](#filling-the-window-scalemode)
+- [The canvas](#the-canvas)
 - [Pixel aspect: `PixelAspect`](#pixel-aspect-pixelaspect)
 - [Sampling: `SamplingMode`](#sampling-samplingmode)
 - [Evaluation grid: `EvaluationGrid`](#evaluation-grid-evaluationgrid)
@@ -33,7 +35,7 @@
 
 ## The model
 
-The renderer draws every frame into an **offscreen internal viewport** at its internal resolution (160×144 by default), then **blits that viewport onto the window**, centered, with bars filling any leftover — at the largest whole multiple that fits by default on the desktop (`ScaleMode::Integer`), or at the largest scale that fits, whole or not, with the console's pixel aspect (`ScaleMode::Fractional`, the default on Android). Game content is authored once at the small native resolution; the renderer fills whatever window it's given. This two-stage path (render small → fill window) is what keeps every viewport pixel a solid block at any window size. The presentation *size* — how big that window is — is the window-scale concern owned by the platform (`EngineConfig::enhancements.windowScale` + `window().size()`, see [platform-and-windowing.md](platform-and-windowing.md)); the renderer's output knobs are the **fill**, the **pixel aspect** and the **sampling** (nearest/bilinear), below. Post-process display filters (CRT and friends) are a later stage (planned — see the Coverage table in the [guide index](README.md)).
+The renderer draws every frame into an **offscreen internal viewport** at its internal resolution (160×144 by default), then **draws it into the window where the placement puts it**, the leftover bars — or, with the canvas reaching the output ([The canvas](#the-canvas)), the whole window drawn in the picture's pixels — at the largest whole multiple that fits by default on the desktop (`ScaleMode::Integer`), or at the largest scale that fits, whole or not, with the console's pixel aspect (`ScaleMode::Fractional`, the default on Android). Game content is authored once at the small native resolution; the renderer fills whatever window it's given. This two-stage path (render small → fill window) is what keeps every viewport pixel a solid block at any window size. The presentation *size* — how big that window is — is the window-scale concern owned by the platform (`EngineConfig::enhancements.windowScale` + `window().size()`, see [platform-and-windowing.md](platform-and-windowing.md)); the renderer's output knobs are the **fill**, the **pixel aspect**, the **placement**, the **canvas** and the **sampling** (nearest/bilinear), below. Post-process display filters (CRT and friends) are a later stage (planned — see the Coverage table in the [guide index](README.md)).
 
 The renderer is constructed from a live device + window (handed out by `SdlPlatform`) — drawing is
 the renderer's job, the platform owns the window/device/input.
@@ -47,6 +49,8 @@ public:
     static inline SamplingMode       defaultSamplingMode  = SamplingMode::Nearest;             // crisp
     static inline ScaleMode          defaultScaleMode     = ScaleMode::Integer;                // whole multiples; on Android Fractional
     static inline PixelAspect        defaultPixelAspect   = PixelAspect::Square;               // square pixels
+    static inline Canvas             defaultCanvas        = Canvas::Picture;                   // the frame is the picture
+    static inline PicturePlacement   defaultPicturePlacement = PicturePlacement::Auto;         // centered wide, at the top tall
     static inline bool               defaultInterpolation = true;                              // smooth motion
     static inline EvaluationGrid     defaultEvaluationGrid = EvaluationGrid::Viewport;          // crisp analytic paths
 
@@ -97,6 +101,12 @@ public:
     ScaleMode   scaleMode() const noexcept;
     void        pixelAspect(PixelAspect) noexcept;      // a viewport pixel's shape, under Fractional
     PixelAspect pixelAspect() const noexcept;
+
+    void             canvas(Canvas) noexcept;                      // what the frame covers: Picture / Output
+    Canvas           canvas() const noexcept;
+    void             picturePlacement(PicturePlacement) noexcept;  // where the picture lands in the output
+    PicturePlacement picturePlacement() const noexcept;
+    IntRect          canvasBounds() const noexcept;                // the output in viewport pixels
 
     void               viewport(ViewportResolution) noexcept;  // the picture's size, in force from the next tick
     ViewportResolution viewport() const noexcept;
@@ -155,9 +165,10 @@ void      Renderer::scaleMode(ScaleMode) noexcept;   // runtime-dynamic
 ScaleMode Renderer::scaleMode() const noexcept;
 IntRect   outputRect() noexcept;                     // output_rect.h — the rect the last presented frame drew into
 PixelSize outputViewport() noexcept;                 // output_rect.h — the viewport that rect holds
+Canvas    outputCanvas() noexcept;                   // output_rect.h — what that frame covers
 ```
 
-Each frame the renderer reads the window's `drawableSize()` and fills it with the viewport, centered, the leftover split into bars. On Android the area the fill covers is the screen's safe area, and the band outside it is bars ([platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen)). It tracks resizes, so the content follows the window live. There are two fills:
+Each frame the renderer reads the window's `drawableSize()` and fills it with the viewport, the leftover split into bars. The picture lands where `picturePlacement` puts it — centered on an output wider than tall, at the top of one taller than wide, or at an exact origin ([The canvas](#the-canvas)). On Android the area the fill covers is the screen's safe area, and the band outside it is bars ([platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen)). It tracks resizes, so the content follows the window live. There are two fills:
 
 - **`ScaleMode::Integer`** (the default on the desktop) — the **largest whole multiple of the viewport that fits** (`integerScaleToFitRect`). Every viewport pixel is a square block of whole output pixels.
 - **`ScaleMode::Fractional`** (the default on Android) — the **largest scale that fits, whole or not**, with the [pixel aspect](#pixel-aspect-pixelaspect) applied (`fractionalScaleToFitRect`). The axis the window binds is filled exactly; the other is the picture's shape rounded to whole output pixels, so the picture's edge never blends with the bars. Each viewport pixel is a solid block, and the one output pixel on each block edge carries the two pixels it covers in proportion to its coverage — so a scrolling edge or a walking sprite moves without the shimmer of blocks alternating between two widths. A window smaller than the viewport shows the picture shrunk to fit it.
@@ -169,9 +180,65 @@ renderer.scaleMode(ScaleMode::Fractional);           // or switch it live, from 
 
 For a 160×144 viewport in a 1920×1080 drawable, `Integer` draws 1120×1008 (7×) with bars of 400 pixels left and right and 36 above and below; `Fractional` draws 1200×1080 (7.5×) with bars of 360 pixels left and right and none above or below.
 
-Both helpers are pure and GPU-independent, so a program can compute where the picture lands without a window. After each frame it presents, the renderer publishes the rect it drew into and the viewport it drew — or, with a change of size waiting (a size set through `viewport`, a window size asked for, or both), the rect and viewport the first frame at the new sizes draws with, in the window at the size it is about to have — on the rendering thread, and `outputRect()` and `outputViewport()` return them — what the platform maps the pointer against ([input.md](input.md)); before a first frame is presented both are empty.
+Both helpers are pure and GPU-independent, so a program can compute where the picture lands without a window. After each frame it presents, the renderer publishes the rect it drew into and the viewport it drew — or, with a change of size waiting (a size set through `viewport`, a window size asked for, or both), the rect and viewport the first frame at the new sizes draws with, in the window at the size it is about to have — on the rendering thread, and `outputRect()` and `outputViewport()` return them — what the platform maps the pointer against ([input.md](input.md)); `outputCanvas()` returns what that frame covers. Before a first frame is presented the rect and viewport are empty and the canvas is `Canvas::Picture`.
 
 This is *fill*, not *size* — the renderer fills whatever window it's handed. Choosing how big that window is (the presentation scale) is `windowScale` on the platform side; see [platform-and-windowing.md](platform-and-windowing.md). The two compose: the window opens at an integer multiple of the viewport, which `Integer` — and `Fractional` at a square pixel aspect — fills exactly with no bars, and under `Fractional` a window resized to any size is still filled at the largest scale that fits.
+
+## The canvas
+
+```cpp
+enum class Canvas { Picture, Output };                                                     // output.h
+struct PicturePlacement {                                                                  // geometry.h
+    enum class Kind : std::uint8_t { Auto, Center, Top, Exact };
+    Kind  kind = Kind::Auto;
+    Vec2i origin{};                                          // read by the exact form
+    static const PicturePlacement Auto, Center, Top;
+    static constexpr PicturePlacement at(Vec2i origin) noexcept;
+};
+IntRect placePicture(PixelSize output, PixelSize picture, PicturePlacement) noexcept;      // geometry.h
+IntRect canvasBoundsOf(PixelSize output, IntRect picture, PixelSize viewport) noexcept;    // geometry.h
+void    Renderer::canvas(Canvas) noexcept;                       // runtime-dynamic
+void    Renderer::picturePlacement(PicturePlacement) noexcept;   // runtime-dynamic
+IntRect Renderer::canvasBounds() const noexcept;                 // the output in viewport pixels
+```
+
+With `Canvas::Output` the frame reaches the output's edges. The canvas is the whole output in the picture's pixels with the picture at the origin: `{0, 0, 160, 144}` is a Game Boy Color picture, a negative position lies left of or above it, and a position past the viewport's size lies right of or below it. One compositing path draws every layer, sprite, region and effect wherever it is placed in the canvas, in the same pixels as the picture — an 8×8 sprite beside the picture is the size of an 8×8 tile inside it. The undrawn canvas is black. `Canvas::Picture`, the default, is the picture alone, the rest of the output bars, exactly as a renderer draws with no canvas set.
+
+```cpp
+EngineConfig config{
+    .identity     = {.organization = "Studio", .application = "game"},
+    .window       = {.orientations = Orientations::Any},            // the default: a phone turns as the device does
+    .viewport     = ViewportResolution::GameBoyColor,
+    .enhancements = {.canvas           = Canvas::Output,            // the default is Canvas::Picture
+                     .picturePlacement = PicturePlacement::Auto},   // the default: centered wide, at the top tall
+};
+EngineConfig::setActive(config);
+
+renderer.canvas(Canvas::Output);                               // or switch it live
+renderer.picturePlacement(PicturePlacement::at({0, 96}));     // the picture's corner at these output pixels
+
+loop.simTick([&](const InputState& in) {
+    const IntRect c = renderer.canvasBounds();   // the output in viewport pixels; the picture is {0, 0, 160, 144}
+    hud.place(c.x, c.y);                         // the glass's top-left corner, wherever it is this frame
+    pad.place(c.x + 8, c.y + c.height - 56);     // bottom-left: below the picture in portrait, left of it in landscape
+    for (const Touch& t : in.touches()) if (pad.hit(t.pos)) pad.press();   // t.pos in the same pixels
+    if (in.cursorOnScreen()) aim(in.cursor());   // over the picture
+});
+```
+
+`canvasBounds()` is the canvas's rect in viewport pixels for the tick or frame it is called from: the output the last presented frame covered, or, with a size or a window size waiting, the output the first frame at those sizes draws ([the viewport changes during play](#the-internal-viewport-viewportresolution)). Under `Canvas::Picture`, and on a renderer with no window, it is the viewport's own rect. Each axis maps by the picture's scale on that axis, the near side floored and the far side ceiled (`canvasBoundsOf`), so the canvas covers every output pixel and its first or last column or row may lie partly off the glass — under `Integer` by the output pixels the whole scale leaves over, under `Fractional` by a fraction of a viewport pixel. A 640×272 output holding a 160×144 picture at 1× at (240, 64) is `{-240, -64, 640, 272}`; a 640×320 output under `Fractional`, the picture drawn 356×320 at (142, 0), is `{-64, 0, 288, 144}`.
+
+**The placement.** The fill decides how big the picture is; `picturePlacement` decides where it lands in the output (`placePicture`), under either canvas, and never changes its size. `PicturePlacement::Auto`, the default, centers the picture on an output wider than tall, and puts it at the top, centered across, on an output taller than wide or square — so a portrait phone shows a Game Boy picture at the top with the room below it. `Center` and `Top` hold one of the two whatever the output's shape. `PicturePlacement::at({x, y})` puts the picture's top-left corner at exactly those output pixels, counted from the output area's corner — the drawable's on the desktop, the safe area's on Android — and a picture placed partly off the output draws where it says. `config.enhancements.picturePlacement` seeds `Renderer::defaultPicturePlacement` through `setActive()`.
+
+**Effects.** A whole-frame `postEffect`, a frame `Region` with an empty shape, a layer's whole-reach `effects` and a `// @retropp:history` stage cover the canvas, and a measure normalized to the frame — a `Gleam`'s sweep, a `RowDisplacement`'s cycles across its axis, a custom shader's `sampleSource` coordinates and its `paramTable` rows — runs across the canvas. A region's shape and a `Ripple`'s or `Swirl`'s `center` are viewport pixels, so a shape placed beyond the picture confines there. To keep a whole-frame effect to the picture, put it in a `Region` shaped over the picture — `ShapePoints::rectangle({0, 0}, 160, 144)` for a Game Boy Color picture.
+
+**Input.** Under `Canvas::Output` the platform maps the cursor and every finger to its canvas position: `in.cursor()` and `Touch::pos` read negative left of or above the picture, and `cursorOnScreen()` and `Touch::onScreen` are true over the picture alone ([input.md](input.md)). Under `Canvas::Picture` a position beside the picture is clamped to the picture's nearest edge.
+
+**Capture.** Under `Canvas::Output`, `captureOutput` returns the canvas: the room drawn, the picture where the placement puts it, the undrawn canvas black. `captureViewport` composes the viewport alone under either canvas.
+
+**Orientation.** On Android the screen turns as the device does; each rotation lands as a resize, and the next frame's canvas and placement follow the screen's new shape. `WindowConfig::orientations` holds a game to one kind ([platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen)).
+
+**Switching.** `config.enhancements.canvas` seeds `Renderer::defaultCanvas` through `setActive()`; `renderer.canvas(…)` switches it from the next frame, which composes into targets of the new size and releases every `// @retropp:history` stage's retained image, as a change of viewport does. `examples/canvas` shows it: a D-pad and two buttons in the room beside a Game Boy Color picture, placed from `canvasBounds()` each tick and driven by a finger or the mouse; `C` switches the canvas and `P` steps the placement.
 
 ## Pixel aspect: `PixelAspect`
 
@@ -255,7 +322,7 @@ fans into `Renderer::defaultEvaluationGrid`), then flip it live from a settings 
 void renderFrame(const FrameDrawState& frame);
 ```
 
-Call this once per render callback. The game hands a whole `FrameDrawState` (the Z-sorted layer stack — see [draw-state.md](draw-state.md)); the renderer composites the layers back-to-front into the offscreen viewport — applying any **per-layer screen-space effects** (`DrawLayer::effects`, `Layer` / `Below` scope) as it goes — then runs the **frame-level post-process chain** (`postEffects`, below) and the frame's shape-confined `regions`, and blits the viewport onto the swapchain under the [scale mode](#filling-the-window-scalemode), the leftover as bars, and presents. There is **no mid-frame state-change API** — a frame is computed whole and submitted whole, every frame. A frame with no per-layer effects composites in a single pass — the per-layer path is paid for only where used.
+Call this once per render callback. The game hands a whole `FrameDrawState` (the Z-sorted layer stack — see [draw-state.md](draw-state.md)); the renderer composites the layers back-to-front into the offscreen viewport — applying any **per-layer screen-space effects** (`DrawLayer::effects`, `Layer` / `Below` scope) as it goes — then runs the **frame-level post-process chain** (`postEffects`, below) and the frame's shape-confined `regions`, and draws the frame into the swapchain under the [scale mode](#filling-the-window-scalemode) — the picture where the placement puts it, the leftover bars, or the whole canvas ([The canvas](#the-canvas)) — and presents. There is **no mid-frame state-change API** — a frame is computed whole and submitted whole, every frame. A frame with no per-layer effects composites in a single pass — the per-layer path is paid for only where used.
 
 **Ordering.** Layers stack by `DrawLayer::z` (unique within the frame, ascending, back-to-front).
 *Within* one sprite layer, sprites stack by `Sprite::z` — non-unique, ascending, equal values keeping
@@ -299,7 +366,7 @@ A compose-only renderer needs a GPU **device** but no display, so it runs on a h
 call **blocks** until the download lands (a fence wait); it is a capture, not part of the per-frame
 loop, so keep it off the hot path.
 
-`captureOutput` returns what a window of `output` pixels would show: the frame composed as `captureViewport` composes it — the submission as given, not eased — at the compose scale a window of that size would use, then drawn into an offscreen target of that size under the current scale mode, pixel aspect and sampling, the bars opaque black. The result is `output.width × output.height` pixels, row-major, top row first; a non-positive size returns none. Reach for it for a screenshot at the window's size, or to see what a fill makes of a size no window is open at. It works on a windowless renderer and blocks the same way.
+`captureOutput` returns what a window of `output` pixels would show: the frame composed as `captureViewport` composes it — the submission as given, not eased — at the compose scale a window of that size would use, then drawn into an offscreen target of that size under the current scale mode, pixel aspect, placement and sampling, the bars opaque black; under `Canvas::Output` the result is the canvas, the room drawn and the undrawn rest black. The result is `output.width × output.height` pixels, row-major, top row first; a non-positive size returns none. Reach for it for a screenshot at the window's size, or to see what a fill makes of a size no window is open at. It works on a windowless renderer and blocks the same way.
 
 ```cpp
 renderer.scaleMode(ScaleMode::Fractional);
@@ -309,7 +376,7 @@ std::vector<Rgba8> shot = renderer.captureOutput(frame, PixelSize{1920, 1080}); 
 ## Post-process effects: `postEffects`
 
 After compositing, the renderer runs `FrameDrawState::postEffects` — a list of screen-space effects
-applied to the **whole composited viewport** before the blit. Each effect is one full-viewport pass;
+applied to the **whole composited viewport** — the whole canvas under `Canvas::Output` ([The canvas](#the-canvas)) — before the blit. Each effect is one full-viewport pass;
 the renderer ping-pongs two internal scratch targets so any number of effects chain in submission
 order. An **empty list is the faithful path** — the blit samples the composited viewport
 directly. To **confine** an effect to a shape, put it in a `Region` (which owns the shape and the
@@ -832,6 +899,7 @@ A custom shader stage neither includes nor is included by anything in `shaders/c
 - **Sampling (crisp vs smoothed):** `Renderer::samplingMode` (`Nearest` / `Bilinear`), or seed it
   from `EngineConfig::enhancements.sampling`.
 - **The fill (whole multiples vs the largest scale that fits):** `Renderer::scaleMode` (`Integer` / `Fractional`), or seed it from `EngineConfig::enhancements.scale` — see "Filling the window" above.
+- **The frame reaching the window's edges, and where the picture lands:** `Renderer::canvas` (`Picture` / `Output`) and `Renderer::picturePlacement` (`Auto` / `Center` / `Top` / `at(origin)`), or seed them from `EngineConfig::enhancements.canvas` / `.picturePlacement` — see "The canvas" above.
 - **The pixel aspect (a console's pixel shape on a television):** `Renderer::pixelAspect` (a `PixelAspect` preset or a raw `{width, height}`), or seed it from `EngineConfig::enhancements.pixelAspect`; honored under `ScaleMode::Fractional` — see "Pixel aspect" above.
 - **Analytic-path evaluation (crisp vs smooth edges/displacement):** `Renderer::evaluationGrid`
   (`Viewport` / `Output`), or seed it from `EngineConfig::evaluationGrid` — see "Evaluation grid" above.
@@ -848,7 +916,7 @@ A custom shader stage neither includes nor is included by anything in `shaders/c
 - **Capture a frame offscreen (thumbnail, screenshot, headless render):** `Renderer::captureViewport`
   on a windowless (`nullptr`-window) renderer — composes on the GPU and downloads pixels, no display
   needed; see "Offscreen capture" above.
-- **A screenshot of what the window shows, at any size:** `Renderer::captureOutput` — the frame drawn under the current fill, pixel aspect and sampling into a target of the size you name; see "Offscreen capture" above.
+- **A screenshot of what the window shows, at any size:** `Renderer::captureOutput` — the frame drawn under the current fill, pixel aspect, placement, canvas and sampling into a target of the size you name; see "Offscreen capture" above.
 - **Your own shader effect (the built-ins don't cover it):** `registerPostProcessStage` + a
   `Custom`-kind effect — see "Custom shader stages" above.
 - **Post-process display filters (CRT, scanlines):** author them as a `Custom` stage today (a

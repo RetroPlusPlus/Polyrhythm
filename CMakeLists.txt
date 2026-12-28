@@ -1980,6 +1980,7 @@ if(RETROPP_BUILD_TESTS)
         tests/windowed_host_test.cpp
         tests/app_lifecycle_test.cpp
         tests/screen_test.cpp
+        tests/canvas_test.cpp
         tests/pacing_test.cpp
         tests/geometry_test.cpp
         tests/output_test.cpp
@@ -3185,6 +3186,13 @@ if(RETROPP_BUILD_EXAMPLES)
     # Dev-run only; the device cases in viewport_resize_device_test.cpp and the cursor case in
     # viewport_resize_test.cpp prove the change.
     retropp_add_example(viewport_resize)
+
+    # ── Canvas demo — the frame reaching the window's edges: the Game Boy Color picture placed by the rule, a dim
+    # field to the glass's edges, and in the room beside the picture a D-pad and two buttons, placed from
+    # renderer.canvasBounds() and hit-tested by every finger and by the mouse in the picture's pixels; three lines
+    # read the canvas's bounds, the picture's rect and the placement. C switches the canvas, P the placement, W the
+    # desktop window's shape. Dev-run only; the cases in canvas_test.cpp prove it.
+    retropp_add_example(canvas)
 
     # ── Late-frame demo — a square crossing the Game Boy screen one pixel a tick through WindowedHost, for
     # twenty seconds. The host renders one frame per refresh of the display and places the square at the time

@@ -178,7 +178,7 @@ What goes into the APK:
 
 **Leaving the screen.** When the program leaves the screen the platform parks every machine, lands every battery save and tells the game; when it returns nothing is owed — [platform-and-windowing.md § Leaving the screen and coming back](platform-and-windowing.md#leaving-the-screen-and-coming-back).
 
-**The screen.** The window is the screen: the picture is drawn inside its safe area, the window verbs answer the screen, the system bars are the window's chrome and `suppressNativeWindowChrome` hides them, and the screen turns to the picture's shape — [platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen).
+**The screen.** The window is the screen: the picture is drawn inside its safe area, the window verbs answer the screen, the system bars are the window's chrome and `suppressNativeWindowChrome` hides them, and the screen turns as the device does unless the game holds one orientation — [platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen).
 
 **Touch.** Every finger on the screen is on the seam in the picture's pixels, the first finger is the pointer, and a touch gesture binds as an action like a key — [input.md § Touch](input.md#touch).
 

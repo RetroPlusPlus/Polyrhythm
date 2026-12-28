@@ -47,8 +47,9 @@ inline constexpr int kMaxTouches = 10;
 // One finger on a touchscreen at a tick (see the header comment for the edges).
 struct Touch {
     TouchId id       = 0;
-    Vec2i   pos{};              // position in VIEWPORT pixels, through the same inversion the cursor uses
-    bool    onScreen = false;   // inside the drawn picture (false in a bar)
+    Vec2i   pos{};              // position in VIEWPORT pixels, through the same inversion the cursor uses; beyond
+                                // the picture under Canvas::Output, clamped to its edge under Canvas::Picture
+    bool    onScreen = false;   // inside the picture; a finger beside it reads its canvas position with this false
     float   pressure = 0.0f;    // [0, 1], as the hardware reports it
     bool    began    = false;   // came down since the previous tick
     bool    ended    = false;   // lifted since the previous tick
@@ -59,8 +60,10 @@ struct Touch {
 
 struct AnalogInput {
     // ── Pointer (the mouse, or the first finger on a touchscreen) ──
-    Vec2i cursor{};                // ABSOLUTE position in VIEWPORT pixels (the internal render space)
-    bool  cursorOnScreen = false;  // the pointer is inside the drawn viewport (false off it / in a bar)
+    Vec2i cursor{};                // ABSOLUTE position in VIEWPORT pixels (the internal render space); beyond the
+                                   // picture under Canvas::Output, clamped to its edge under Canvas::Picture
+    bool  cursorOnScreen = false;  // the pointer is inside the picture; beside it the cursor reads its canvas
+                                   // position with this false
     float rawDeltaX = 0.0f;        // RELATIVE raw device motion since the last tick (what a spinner
     float rawDeltaY = 0.0f;        //   integrates — independent of output scale)
     float wheel     = 0.0f;        // RELATIVE wheel delta since the last tick (accumulated)

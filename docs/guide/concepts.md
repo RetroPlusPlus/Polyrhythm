@@ -66,9 +66,7 @@ and runs:
 - **`Platform`** (production impl `SdlPlatform`) — the host-OS boundary. Owns the window, the GPU
   device, and input. Everything OS-specific lives behind this one seam, so the rest of the platform
   never touches a live device directly. [platform-and-windowing.md](platform-and-windowing.md)
-- **`Renderer`** — draws. It's handed the platform's live device + window and submits frames against
-  them. It owns an internal viewport (a small fixed resolution, 160×144 by default) and scales that
-  onto the window. Drawing is *its* job; the platform owns the window/device. [rendering.md](rendering.md)
+- **`Renderer`** — draws. It's handed the platform's live device + window and submits frames against them. It owns an internal viewport (a small resolution, 160×144 by default), draws the frame in its pixels — the picture, or the whole window with the picture placed in it — and scales that onto the window. Drawing is *its* job; the platform owns the window/device. [rendering.md](rendering.md)
 - **`RunLoop`** — the fixed-step scheduler. Runs game logic at a constant rate regardless of how fast
   the display refreshes, then renders. [run-loop-and-timing.md](run-loop-and-timing.md)
 - **`Clock`** (production impl `SteadyClock`) — the time source the loop reads. An injectable seam so

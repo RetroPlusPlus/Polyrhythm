@@ -1,13 +1,15 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
 
 #include "retropp/app_identity.h"  // AppIdentity — the program's identity to the host platform
 #include "retropp/portable_install.h"  // PortableInstall — where the player's files go
-#include "retropp/output.h"     // SamplingMode, ScaleMode, PixelAspect
+#include "retropp/geometry.h"   // PicturePlacement
+#include "retropp/output.h"     // SamplingMode, ScaleMode, PixelAspect, Canvas
 #include "retropp/timing.h"     // TimingProfile
 #include "retropp/viewport.h"   // ViewportResolution
 
@@ -17,6 +19,15 @@ namespace retropp {
 // here: it is derived from the viewport and the presentation scale (EnhancementToggles::windowScale)
 // so the window opens at an integer multiple of the game's native resolution, clamped to the
 // display — see EnhancementToggles below.
+//
+// `orientations` is which way the screen may turn on a phone: Any follows the device under its own rotation lock;
+// Landscape or Portrait holds that kind, either way up. On a desktop it has no effect.
+enum class Orientations : std::uint8_t {
+    Any,        // the screen turns as the device does — the default
+    Landscape,  // wider than tall, either way up
+    Portrait,   // taller than wide, either way up
+};
+
 struct WindowConfig {
     std::string title = "Polyrhythm";
 
@@ -28,12 +39,15 @@ struct WindowConfig {
     // Platform::suppressNativeWindowChrome (the runtime path uses SDL_SetWindowBordered). On Android the
     // chrome is the system bars, hidden from the first frame.
     bool suppressNativeWindowChrome = false;
+
+    Orientations orientations = Orientations::Any;  // which way a phone's screen may turn; no effect on a desktop
 };
 
 // Presentation-enhancement settings — every user-opt-in enhancement, defaulted so a default config
 // plays exactly like the original (faithful color/sampling, windowed) at a sensible default size.
 // `fullscreen`, `sampling`, `scale` and `pixelAspect` default off / identity — on Android `scale` defaults to
-// ScaleMode::Fractional; `windowScale` is the one sizing field. A world zoom factor, an audio-pack selection, and post-process filter selection are
+// ScaleMode::Fractional; `windowScale` is the one sizing field; `canvas` and `picturePlacement` default to the picture
+// alone, placed by the rule. A world zoom factor, an audio-pack selection, and post-process filter selection are
 // appended later (additive — never a reshape).
 struct EnhancementToggles {
     int          windowScale = 4;                       // window = viewport × this (LOGICAL points),
@@ -49,6 +63,8 @@ struct EnhancementToggles {
     ScaleMode    scale       = ScaleMode::Integer;      // the fill: whole multiples / the largest scale that fits
 #endif
     PixelAspect  pixelAspect = PixelAspect::Square;     // a viewport pixel's shape on the display, under Fractional
+    Canvas       canvas      = Canvas::Picture;         // what the frame covers: the picture, or the whole output
+    PicturePlacement picturePlacement = PicturePlacement::Auto;  // where the picture lands in the output
     // world zoom factor, audio-pack id, post-process filter selection: appended when they land
 };
 
@@ -70,9 +86,10 @@ struct EnhancementToggles {
 //     seeds the initial window size and is then re-applied live via window().size(),
 //     fullscreen via window().fullscreen(), sampling seeded from config by setActive() (so the call
 //     site need not apply it) and overridable at runtime via Renderer::samplingMode, scale and
-//     pixelAspect seeded the same way and overridable via Renderer::scaleMode / Renderer::pixelAspect, and
+//     pixelAspect seeded the same way and overridable via Renderer::scaleMode / Renderer::pixelAspect, canvas and
+//     picturePlacement seeded by setActive() and overridable via Renderer::canvas / Renderer::picturePlacement, and
 //     viewport seeded from config by setActive() (Renderer::defaultViewport) and changed during play via
-//     Renderer::viewport.
+//     Renderer::viewport. window.orientations is startup-only, consumed at construction.
 struct EngineConfig {
     // The application's identity (app_identity.h) — REQUIRED, and the FIRST member: identity is a
     // typed, first-class field and leads the aggregate, the same law as ObjectKey on every drawable.
@@ -145,8 +162,8 @@ struct EngineConfig {
     // assigns `active = config` AND fans the config out into the per-type SDL-free static defaults so
     // bare ctors inherit them: config.timing → RunLoop / AnimationPlayer / every interpolable
     // TweenPlayer<T> / PathWalker / SpritePath / VibrationPlayer ::defaultTiming; the renderer fields →
-    // Renderer::defaultViewport / defaultSamplingMode / defaultScaleMode / defaultPixelAspect /
-    // defaultInterpolation / defaultEvaluationGrid;
+    // Renderer::defaultViewport / defaultSamplingMode / defaultScaleMode / defaultPixelAspect / defaultCanvas /
+    // defaultPicturePlacement / defaultInterpolation / defaultEvaluationGrid;
     // config.identity → SaveStore::defaultIdentity; config.portable → PortableInstall::active;
     // config.assetRoot → the asset root (resolved absolute once); config.workers →
     // WorkerPool::defaultWorkers. One call at startup. Defined in src/engine_config.cpp — keeping the

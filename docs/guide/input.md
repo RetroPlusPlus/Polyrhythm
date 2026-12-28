@@ -429,7 +429,7 @@ that don't want to be actions — an absolute cursor, raw spinner motion, direct
 class InputState {   // also on player(n)
     // Pointer (the mouse, or the first finger on a touchscreen — on the slot the keyboard+mouse unit feeds)
     Vec2i cursor() const noexcept;          // ABSOLUTE position in VIEWPORT pixels
-    bool  cursorOnScreen() const noexcept;  // pointer is over the drawn viewport (not a letterbox bar)
+    bool  cursorOnScreen() const noexcept;  // pointer is over the picture
     Vec2i cursorDelta() const noexcept;     // viewport-pixel change since the last tick
     float rawDeltaX() const noexcept;       // raw device motion since the last tick (a spinner integrates this)
     float rawDeltaY() const noexcept;
@@ -454,7 +454,7 @@ enum class Stick       : std::uint8_t { Left, Right };   // which gamepad stick
 enum class Trigger     : std::uint8_t { Left, Right };   // which gamepad trigger
 ```
 
-**The cursor is in VIEWPORT pixels.** The OS reports the mouse in window pixels; the renderer draws the internal viewport into a rect of the window — at whole multiples or at a fractional fit, under its scale mode — and publishes that rect and the viewport it drew after each frame it presents — ahead of a change of size, the ones the next tick draws with, in the window at the size it is about to have (`outputRect()` and `outputViewport()` in `output_rect.h`), so the platform maps the pointer against what the renderer drew (`windowToViewport` in `geometry.h`) to hand you a coordinate in the same space your sprites and tiles live in. Before a first frame is presented, it maps against the whole-multiple fit of its own window — on Android, against the fit of the screen's safe area under the active config's scale mode. Gate a reticle on `cursorOnScreen()`. On a touchscreen the first finger is the pointer ([Touch](#touch)).
+**The cursor is in VIEWPORT pixels.** The OS reports the mouse in window pixels; the renderer draws the internal viewport into a rect of the window — at whole multiples or at a fractional fit, under its scale mode — and publishes that rect and the viewport it drew after each frame it presents — ahead of a change of size, the ones the next tick draws with, in the window at the size it is about to have (`outputRect()` and `outputViewport()` in `output_rect.h`), so the platform maps the pointer against what the renderer drew (`windowToViewport` in `geometry.h`) to hand you a coordinate in the same space your sprites and tiles live in. Before a first frame is presented, it maps against the whole-multiple fit of its own window — on Android, against the fit of the screen's safe area under the active config's scale mode — placed by the active config's placement. With the canvas reaching the output ([rendering.md § The canvas](rendering.md#the-canvas)) a position beside the picture is its canvas pixel — negative left of or above it — and `cursorOnScreen()` is false there; otherwise it is clamped to the picture's edge. Gate a reticle on `cursorOnScreen()`. On a touchscreen the first finger is the pointer ([Touch](#touch)).
 
 **Absolute vs relative.** `cursor()` / `cursorDelta()` is the absolute pointer — menus, RTS
 selection, a light-gun. `rawDeltaX()/rawDeltaY()` is raw device motion, the thing a rotary spinner
@@ -500,7 +500,7 @@ loop.simTick([&](const InputState& in) {
         if (t.began)      startStroke(t.id, t.pos);     // came down since the previous tick
         else if (t.ended) endStroke(t.id, t.canceled);  // lifted since the previous tick; canceled when the system took it
         else              moveStroke(t.id, t.pos);      // held: the latest position at the tick
-        // t.onScreen — inside the drawn picture; t.pressure — [0, 1] as the hardware reports it
+        // t.onScreen — inside the picture; t.pressure — [0, 1] as the hardware reports it
     }
     camera.zoomBy(in.axis(Action::Zoom) * kZoomRate);   // every tick the pinch holds: negative closing, positive spreading
     if (in.mouseJustPressed(MouseButton::Left)) select(in.cursor());   // the first finger is the pointer
@@ -517,8 +517,9 @@ inline constexpr int kMaxTouches = 10;
 
 struct Touch {
     TouchId id;        // unique among the fingers on the screen; a lifted finger's id may return on a later finger
-    Vec2i   pos;       // VIEWPORT pixels, through the mapping the cursor takes
-    bool    onScreen;  // inside the drawn picture (false in a bar)
+    Vec2i   pos;       // VIEWPORT pixels, through the mapping the cursor takes; beyond the picture under
+                       // Canvas::Output, clamped to its edge under Canvas::Picture
+    bool    onScreen;  // inside the picture; a finger beside it reads its canvas position with this false
     float   pressure;  // [0, 1], as the hardware reports it
     bool    began;     // came down since the previous tick
     bool    ended;     // lifted since the previous tick
@@ -529,7 +530,7 @@ struct Touch {
 std::span<const Touch> touches() const noexcept;   // in the order the fingers came down
 ```
 
-A finger that is down is in the list every tick, with `began` on the first tick after it came down and both edges false after that. A finger lifted since the previous tick is in the list once more, with `ended`, at the position it lifted from, and gone from the tick after. A tap shorter than a tick is in the list once with `began` and `ended` both set — the rule the actions keep: a press is never dropped. `canceled` is the system taking the touch (an incoming call, a system gesture) rather than the player lifting. `kMaxTouches` is a capacity, not a filter: a finger that comes down while ten are tracked is not tracked. The fingers belong to the slot the keyboard and mouse feed (`assignKeyboard`); every other slot's list is empty.
+A finger that is down is in the list every tick, with `began` on the first tick after it came down and both edges false after that. A finger lifted since the previous tick is in the list once more, with `ended`, at the position it lifted from, and gone from the tick after. A tap shorter than a tick is in the list once with `began` and `ended` both set — the rule the actions keep: a press is never dropped. `canceled` is the system taking the touch (an incoming call, a system gesture) rather than the player lifting. `kMaxTouches` is a capacity, not a filter: a finger that comes down while ten are tracked is not tracked. The fingers belong to the slot the keyboard and mouse feed (`assignKeyboard`); every other slot's list is empty. A finger beside the picture, with the canvas reaching the output, is in the list at its canvas position with `onScreen` false, so a control drawn in the room beside the picture is hit-tested in the same pixels it is drawn in ([rendering.md § The canvas](rendering.md#the-canvas)).
 
 ### The first finger is the pointer
 

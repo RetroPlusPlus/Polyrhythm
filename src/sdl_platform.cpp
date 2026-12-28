@@ -157,8 +157,8 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     // game's native resolution and never opens larger than the screen, even for a large viewport.
     // The usable bounds are queried before the window exists, off the primary display; a query
     // failure passes a degenerate {0,0} so fitWindowScale falls back to the unclamped target.
-    // On Android the requested size decides the orientation — wider than tall is landscape — and the window is
-    // the screen.
+    // On Android the window is the screen; it is made resizable so the screen turns as the device does, and
+    // WindowConfig::orientations holds one kind through SDL's orientation hint.
     PixelSize usable{};
     if (const SDL_DisplayID disp = SDL_GetPrimaryDisplay(); disp != 0) {
         if (SDL_Rect bounds{}; SDL_GetDisplayUsableBounds(disp, &bounds)) {
@@ -179,6 +179,16 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
         flags |= SDL_WINDOW_BORDERLESS;
         chromeSuppressed_ = true;
     }
+#if defined(__ANDROID__)
+    // On Android a resizable window asks for every orientation under the device's own rotation lock, and the
+    // hint, set only for a declared kind, holds that kind either way up.
+    flags |= SDL_WINDOW_RESIZABLE;
+    if (config.window.orientations == Orientations::Landscape) {
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    } else if (config.window.orientations == Orientations::Portrait) {
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait PortraitUpsideDown");
+    }
+#endif
     window_ = SDL_CreateWindow(config.window.title.c_str(), vp.width * scale, vp.height * scale, flags);
     if (!window_) {
         SDL_Quit();
@@ -643,22 +653,28 @@ void SdlPlatform::buildSample() {
 
 IntRect SdlPlatform::blitRect() const {
     const IntRect drawn = outputRect();
+    const EnhancementToggles& fill = EngineConfig::active.enhancements;
 #if defined(__ANDROID__)
-    // Before the first frame is drawn, the fit of the screen's safe area under the active config's scale mode.
+    // Before the first frame is drawn, the fit of the screen's safe area under the active config's scale mode,
+    // placed by the active config's placement.
     if (drawn.width > 0 && drawn.height > 0) return drawn;
     SDL_Rect safe{};
     if (!SDL_GetWindowSafeArea(window_, &safe) || safe.w <= 0 || safe.h <= 0) {
         const PixelSize screen = drawableSize();
         safe                   = SDL_Rect{0, 0, screen.width, screen.height};
     }
-    const EnhancementToggles& fill = EngineConfig::active.enhancements;
-    const PixelSize           area{safe.w, safe.h};
-    const IntRect             fit = fill.scale == ScaleMode::Fractional
-                                        ? fractionalScaleToFitRect(area, viewport_, fill.pixelAspect)
-                                        : integerScaleToFitRect(area, viewport_);
-    return IntRect{.x = safe.x + fit.x, .y = safe.y + fit.y, .width = fit.width, .height = fit.height};
+    const PixelSize area{safe.w, safe.h};
+    const IntRect   fit = fill.scale == ScaleMode::Fractional
+                              ? fractionalScaleToFitRect(area, viewport_, fill.pixelAspect)
+                              : integerScaleToFitRect(area, viewport_);
+    const IntRect   placed = placePicture(area, PixelSize{fit.width, fit.height}, fill.picturePlacement);
+    return IntRect{.x = safe.x + placed.x, .y = safe.y + placed.y, .width = placed.width, .height = placed.height};
 #else
-    return drawn.width > 0 && drawn.height > 0 ? drawn : integerScaleToFitRect(drawableSize(), viewport_);
+    // Before the first frame is drawn, the whole-multiple fit of the window, placed by the active config's placement.
+    if (drawn.width > 0 && drawn.height > 0) return drawn;
+    const PixelSize window = drawableSize();
+    const IntRect   fit    = integerScaleToFitRect(window, viewport_);
+    return placePicture(window, PixelSize{fit.width, fit.height}, fill.picturePlacement);
 #endif
 }
 
@@ -691,13 +707,15 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
         // whole multiples or a fractional fit, and the viewport is the one it published with that rect
         // (blitViewport()), so the mapped coordinate matches what is actually drawn at whatever size the
         // picture is. The rect is PHYSICAL pixels (HIGH_PIXEL_DENSITY window); the mouse event position is
-        // LOGICAL points, so it is scaled by the window's pixel density before inversion.
+        // LOGICAL points, so it is scaled by the window's pixel density before inversion. Under Canvas::Output
+        // the map is unclamped: a position beyond the picture is its canvas pixel.
         const IntRect   blit     = blitRect();
         const PixelSize viewport = blitViewport();
+        const auto      map      = outputCanvas() == Canvas::Output ? &windowToCanvas : &windowToViewport;
         const float density = SDL_GetWindowPixelDensity(window_);
         const Vec2i winPx{static_cast<int>(mouseWinX_ * density),
                           static_cast<int>(mouseWinY_ * density)};
-        const ViewportHit hit = windowToViewport(winPx, blit, viewport);
+        const ViewportHit hit = map(winPx, blit, viewport);
         a.cursor = hit.pos;
         // There is no meaningful absolute cursor while captured (the OS position is pinned); report
         // off-screen so a consumer doesn't draw a stale reticle during a spinner level.
@@ -706,7 +724,7 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
         // Every finger through the same inversion. A finger has a position while the pointer is captured.
         for (const FingerState& f : fingers_) {
             const Vec2i       px{static_cast<int>(f.winX * density), static_cast<int>(f.winY * density)};
-            const ViewportHit at = windowToViewport(px, blit, viewport);
+            const ViewportHit at = map(px, blit, viewport);
             a.touches[static_cast<std::size_t>(a.touchCount++)] = Touch{
                 .id       = f.id,
                 .pos      = at.pos,
@@ -1093,14 +1111,15 @@ SDL_HitTestResult SDLCALL SdlPlatform::hitTest(SDL_Window* /*window*/, const SDL
     // The hit-test point arrives in window LOGICAL points, exactly like a mouse-motion event. Map it into
     // viewport space through the same blit inversion the cursor uses: scale by the window's pixel density
     // to physical pixels, then invert the rect the renderer drew (blitRect(), read from output_rect.h) into
-    // the viewport it published with it (blitViewport()). A press in the bars maps off-content
-    // (hit.inside == false) and never drags; a press in the content asks the registered drag predicate
-    // (WindowLoop's shape containment) through the seam's dragHit.
+    // the viewport it published with it (blitViewport()), unclamped under Canvas::Output as the cursor is. A press
+    // beyond the picture maps off-content (hit.inside == false) and never drags; a press in the content asks the
+    // registered drag predicate (WindowLoop's shape containment) through the seam's dragHit.
     const IntRect   blit    = self->blitRect();
     const float     density = SDL_GetWindowPixelDensity(self->window_);
     const Vec2i     winPx{static_cast<int>(static_cast<float>(area->x) * density),
                           static_cast<int>(static_cast<float>(area->y) * density)};
-    const ViewportHit hit = windowToViewport(winPx, blit, self->blitViewport());
+    const ViewportHit hit = outputCanvas() == Canvas::Output ? windowToCanvas(winPx, blit, self->blitViewport())
+                                                             : windowToViewport(winPx, blit, self->blitViewport());
     return (hit.inside && self->dragHit(hit.pos)) ? SDL_HITTEST_DRAGGABLE : SDL_HITTEST_NORMAL;
 }
 

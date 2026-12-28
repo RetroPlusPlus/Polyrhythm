@@ -266,13 +266,15 @@ enum class BlendMode : std::uint8_t {
 
 // Effect-region geometry is authored in Points (declared above) in VIEWPORT PIXELS — the screen
 // space an effect composites in. (A region carried by a Sprite instead reads its shape in the
-// sprite's QUAD space — see Sprite::regions.)
+// sprite's QUAD space — see Sprite::regions.) The viewport's pixels extend past the picture over the
+// canvas (output.h: Canvas::Output): a shape placed beyond the picture confines there.
 
 // The shape an effect is confined to. A polygon of ordered VIEWPORT-PIXEL vertices, inflated by
 // `radius` (a signed-distance rounding), warped by `transform`. The points ARE the position — there
 // is no separate origin. Containment is an SDF, not a rasterized polygon, so one type covers every
 // shape (see regionContains / sdPolygon in postprocess.h):
-//   empty                → NO region: the effect covers the whole viewport (the default).
+//   empty                → NO region: the effect covers the whole viewport (the default; the whole canvas
+//                          under Canvas::Output).
 //   1 point + radius     → a CIRCLE (distance-to-point ≤ radius).
 //   2 points + radius    → a CAPSULE / stadium (distance-to-segment ≤ radius).
 //   ≥ 3 points, radius 0 → a sharp polygon (triangle / quad / N-gon; arbitrary CONCAVE outlines OK).
@@ -707,7 +709,8 @@ struct FrozenSpriteMask;
 
 // One placed sprite. `x`/`y` place the sprite's ORIGIN in the LAYER's coordinate space (before scroll —
 // the vertex shader subtracts the layer scroll, so a sprite on a world-scroll layer tracks the
-// background, and a HUD layer at scroll {0,0} stays fixed). `origin` and `pivot` both default to {0,0} —
+// background, and a HUD layer at scroll {0,0} stays fixed); a position beyond the picture draws in the
+// canvas beside it (output.h: Canvas::Output). `origin` and `pivot` both default to {0,0} —
 // the quad's top-left — so a sprite that sets neither places by its top-left corner. `tile` is the top-left atlas cell
 // (8px grid); the sprite reads a size.width × size.height pixel rectangle from the atlas at that
 // cell's pixel origin (so a 16×16 sprite spans a 2×2 cell block laid out contiguously). `atlas` names

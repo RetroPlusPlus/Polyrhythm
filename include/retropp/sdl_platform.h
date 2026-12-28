@@ -131,8 +131,8 @@ struct GamepadInfo {
 // On Android the window is the screen: the renderer draws the picture inside the screen's safe area — the
 // screen less the system bars and the cutout — and publishes that rect; a size or a position asked for changes
 // nothing; the usable display size is the safe area's; the window is fullscreen from the start, and its chrome
-// is the system bars, which suppressNativeWindowChrome hides; the screen turns to the picture's shape when the
-// window is made.
+// is the system bars, which suppressNativeWindowChrome hides; the screen turns as the device does, or holds the
+// kind WindowConfig::orientations names.
 class SdlPlatform : public Platform {
 public:
     // The canonical startup constructor: window from config.window. The default argument reads
@@ -338,7 +338,7 @@ private:
                     const std::array<std::uint8_t, kMaxActions>& qualifiedMasks);
     // The rect the renderer drew the viewport into this frame (output_rect.h), or — before a first frame is
     // presented, and on a platform with no renderer — the whole-multiple fit of the window's drawable at the
-    // startup viewport, which is what an Integer-mode renderer draws.
+    // startup viewport, placed by the active config's placement, which is what an Integer-mode renderer draws.
     [[nodiscard]] IntRect blitRect() const;
     // The viewport that rect holds: the one the renderer published with it (output_rect.h), or — when it
     // published none — viewport_, the startup viewport. The cursor map and the OS hit-test both invert

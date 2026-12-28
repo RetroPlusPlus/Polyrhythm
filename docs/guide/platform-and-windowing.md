@@ -269,7 +269,8 @@ classic-Mac title bar declared draggable).
 // The same lines on every platform; on Android each answers the screen.
 const EngineConfig config{
     .identity = {.organization = "Studio", .application = "game"},
-    .viewport = ViewportResolution::GameBoyColor,  // wider than tall: the screen turns landscape
+    .window   = {.orientations = Orientations::Any},  // the screen turns as the device does; Landscape or Portrait holds one kind
+    .viewport = ViewportResolution::GameBoyColor,
 };
 EngineConfig::setActive(config);
 SdlPlatform platform;                                    // the window is the screen; the picture fits its safe area
@@ -282,13 +283,13 @@ platform.window().size({640, 576});                      // changes nothing; siz
 
 On Android the window is the screen. Its size is the screen's and is given; a size asked for through `window().size` changes nothing and the read reports the screen; the position is the origin and a move changes nothing; nothing drags it; it is fullscreen from the start, `fullscreen()` reads true and `window().fullscreen` changes nothing.
 
-The picture is drawn inside the screen's safe area — the screen less the system bars and the camera cutout — centered under the scale mode, the band outside it bars, so nothing the OS draws covers the picture, and the pointer and every finger map into the picture through the rect the renderer publishes — the first finger is the pointer, every finger is in `touches()`, and a gesture a map binds drives its action ([input.md § Touch](input.md#touch)). The gesture bands at the screen's edges are part of the picture's area: they are drawn in and tapped like the rest of the screen, and only a swipe that starts in one is the system's. `usableDisplaySize()` is the safe area's size. A point is a pixel, and `windowScale` has no effect.
+The picture is drawn inside the screen's safe area — the screen less the system bars and the camera cutout — placed under the scale mode — centered, at the top of a portrait screen, or exactly ([rendering.md § The canvas](rendering.md#the-canvas)) — the band outside it bars, or the canvas when the frame reaches the output, so nothing the OS draws covers the picture, and the pointer and every finger map into the picture through the rect the renderer publishes — the first finger is the pointer, every finger is in `touches()`, and a gesture a map binds drives its action ([input.md § Touch](input.md#touch)). The gesture bands at the screen's edges are part of the picture's area: they are drawn in and tapped like the rest of the screen, and only a swipe that starts in one is the system's. `usableDisplaySize()` is the safe area's size. A point is a pixel, and `windowScale` has no effect.
 
 The fill is `ScaleMode::Fractional` unless a game sets another: the picture is drawn at the largest scale that fits the safe area, whole or not, and reaches its edges on the axis that binds. `enhancements.scale = ScaleMode::Integer`, or `renderer.scaleMode(ScaleMode::Integer)` during play, draws it at the largest whole multiple that fits ([rendering.md § Filling the window](rendering.md#filling-the-window-scalemode)).
 
 The system bars are the window's chrome: `suppressNativeWindowChrome(true)` hides them, and the picture grows into the room they leave at the next frame; `suppressNativeWindowChrome()` reads it; `WindowConfig::suppressNativeWindowChrome` hides them from the first frame; the bars are shown until a game hides them.
 
-The screen turns to the picture's shape when the window is made: a picture wider than tall runs landscape, either way up; a picture taller than wide, or square, runs portrait. A picture whose shape changes during play through `Renderer::viewport` is drawn in the screen as it is, letterboxed.
+The screen turns as the device does, under the device's own rotation lock; `WindowConfig::orientations` holds one kind — `Orientations::Landscape` or `Orientations::Portrait`, either way up — and the default, `Orientations::Any`, follows the device. A rotation lands as a resize: the picture is drawn in the screen's new shape at the next frame, placed by the rule, and the canvas follows it. A picture whose shape changes during play through `Renderer::viewport` is drawn in the screen as it is, placed by the rule.
 
 See `examples/mobile/common/safe_area` (the bordered picture with the window's size, the usable display size and the picture's rect and the fill written on it; a tap on the lines switches the fill, a tap elsewhere hides and shows the chrome).
 
@@ -376,6 +377,8 @@ The timer body is built from three `Platform` methods: `nowMonotonic()` (current
 struct WindowConfig {
     std::string title = "Polyrhythm";   // the window SIZE comes from windowScale × viewport
     bool suppressNativeWindowChrome = false;  // open borderless — no OS title bar/border (from frame one)
+    Orientations orientations = Orientations::Any;  // which way a phone's screen may turn: Any follows the device,
+                                                    // Landscape / Portrait hold that kind; no effect on a desktop
 };
 
 struct EnhancementToggles {        // faithful defaults at a sensible window size
@@ -386,6 +389,8 @@ struct EnhancementToggles {        // faithful defaults at a sensible window siz
     ScaleMode    scale       = ScaleMode::Integer;     // the fill: whole multiples / the largest scale that fits;
                                                        // on Android the default is ScaleMode::Fractional
     PixelAspect  pixelAspect = PixelAspect::Square;    // a viewport pixel's shape on the display, under Fractional
+    Canvas       canvas      = Canvas::Picture;        // what the frame covers: the picture, or the whole output
+    PicturePlacement picturePlacement = PicturePlacement::Auto;  // where the picture lands in the output
 };
 
 struct EngineConfig {
@@ -444,7 +449,7 @@ Concretely, `setActive` seeds these process-wide defaults from the config (what 
 - **`config.timing`** → `RunLoop::defaultTiming`, `AnimationPlayer::defaultTiming`, every interpolable
   `TweenPlayer<T>::defaultTiming` (`float`/`Vec2`/`Vec3`/`Vec4`), `PathWalker::defaultTiming`,
   `SpritePath::defaultTiming`.
-- **renderer fields** → `Renderer::defaultViewport` (`config.viewport`), `defaultSamplingMode` (`config.enhancements.sampling`), `defaultScaleMode` (`config.enhancements.scale`), `defaultPixelAspect` (`config.enhancements.pixelAspect`), `defaultInterpolation` (`config.interpolation`), `defaultEvaluationGrid` (`config.evaluationGrid`).
+- **renderer fields** → `Renderer::defaultViewport` (`config.viewport`), `defaultSamplingMode` (`config.enhancements.sampling`), `defaultScaleMode` (`config.enhancements.scale`), `defaultPixelAspect` (`config.enhancements.pixelAspect`), `defaultCanvas` (`config.enhancements.canvas`), `defaultPicturePlacement` (`config.enhancements.picturePlacement`), `defaultInterpolation` (`config.interpolation`), `defaultEvaluationGrid` (`config.evaluationGrid`).
 - **`config.identity`** → `SaveStore::defaultIdentity` ([persistence.md](persistence.md)).
 - **`config.assetRoot`** → the asset root, resolved to an absolute path once (a relative/empty root joins onto the executable directory — on Android it stays relative, the APK's asset tree — an absolute one is used as-is) so every LoadFromPath asset resolves against that one root ([assets-and-embedding.md](assets-and-embedding.md)).
 - **`config.workers`** → `WorkerPool::defaultWorkers`, the worker count of a `WorkerPool` made without
@@ -459,7 +464,7 @@ Threading the fields explicitly still works and overrides the defaults per objec
 `WorkerPool{platform, count}` — so a program that needs two differently-configured objects can still
 construct them directly.
 
-**Dynamic vs startup.** `timing` and `workers` are consumed once at construction (startup-only). `viewport` seeds `Renderer::defaultViewport`, and `Renderer::viewport` changes the picture's size during play ([rendering.md](rendering.md#the-internal-viewport-viewportresolution)). `portable` is read each time a store or `userDataDir()` resolves its directory, so every store constructed after `setActive()` follows the placement it published. The action map is runtime-dynamic (`SdlPlatform::actions`). The `enhancements` toggles are read at startup (`windowScale` sizes the initial window in the platform ctor; `sampling`, `scale` and `pixelAspect` seed `Renderer::defaultSamplingMode` / `defaultScaleMode` / `defaultPixelAspect`, per-type defaults the renderer reads at construction — not setter calls) and then driven live at runtime — `window().size()` / `window().fullscreen()` on the platform, `samplingMode` / `scaleMode` / `pixelAspect` on the renderer. `interpolation` and `evaluationGrid` are seeded the same way (`Renderer::defaultInterpolation` / `defaultEvaluationGrid`).
+**Dynamic vs startup.** `timing`, `workers` and `window.orientations` are consumed once at construction (startup-only). `viewport` seeds `Renderer::defaultViewport`, and `Renderer::viewport` changes the picture's size during play ([rendering.md](rendering.md#the-internal-viewport-viewportresolution)). `portable` is read each time a store or `userDataDir()` resolves its directory, so every store constructed after `setActive()` follows the placement it published. The action map is runtime-dynamic (`SdlPlatform::actions`). The `enhancements` toggles are read at startup (`windowScale` sizes the initial window in the platform ctor; `sampling`, `scale`, `pixelAspect`, `canvas` and `picturePlacement` seed `Renderer::defaultSamplingMode` / `defaultScaleMode` / `defaultPixelAspect` / `defaultCanvas` / `defaultPicturePlacement`, per-type defaults the renderer reads at construction — not setter calls) and then driven live at runtime — `window().size()` / `window().fullscreen()` on the platform, `samplingMode` / `scaleMode` / `pixelAspect` / `canvas` / `picturePlacement` on the renderer. `interpolation` and `evaluationGrid` are seeded the same way (`Renderer::defaultInterpolation` / `defaultEvaluationGrid`).
 
 ```cpp
 EngineConfig config{

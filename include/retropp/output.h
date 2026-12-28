@@ -36,6 +36,21 @@ enum class ScaleMode {
     Fractional,  // the largest scale that fits, the pixel aspect applied — the default on Android
 };
 
+// What the frame covers.
+//
+//   Picture — the frame is the picture: the viewport composed and drawn into its place in the output, the rest of
+//             the output black. The default.
+//   Output  — the frame reaches the output's edges: the canvas is the output in the picture's pixels, the picture
+//             at the origin, and every layer, sprite, region and effect draws wherever it is placed in it; the
+//             undrawn canvas is black. Renderer::canvasBounds() is the canvas's rect in viewport
+//             pixels; PicturePlacement (geometry.h) places the picture in the output.
+//
+// Identity is the named enumerator.
+enum class Canvas {
+    Picture,  // the frame is the picture — the default
+    Output,   // the frame reaches the output's edges
+};
+
 // The shape of one viewport pixel on the display, as the ratio of its width to its height. {1, 1} is a square
 // pixel. A console that drew to a television set its pixels wider or narrower than square — a 256-pixel NTSC
 // line fills the width of about 293 square pixels — and the preset named for the console carries that ratio.

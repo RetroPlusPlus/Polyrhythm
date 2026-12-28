@@ -4,7 +4,8 @@
 // mode, the pixel aspect and the sampling all applied, the bars opaque black. detail::blitToOutput (output_blit.h)
 // states, pixel for pixel, what that blit makes of the composed viewport, so each case composes a picture, captures
 // it at a size, and compares the two: exactly where the blit copies a texel, within one 8-bit step where it blends
-// two. Under ScaleMode::Integer the output is the viewport's nearest upscale; under ScaleMode::Fractional at a
+// two. The CPU blit centers the picture, so a case whose window is not wider than tall places it at the center,
+// where PicturePlacement::Auto would put it at the top. Under ScaleMode::Integer the output is the viewport's nearest upscale; under ScaleMode::Fractional at a
 // whole multiple it is the same image; at other sizes every texel is a solid block with one blended pixel on each
 // block edge; the pixel aspect stretches the picture by its ratio; Bilinear softens the fractional picture and
 // leaves a one-to-one blit alone; a window smaller than the viewport shows it shrunk.
@@ -215,6 +216,7 @@ TEST_F(FractionalScalingDeviceTest, IntegerModeOutputIsTheViewportNearestUpscale
     Scene scene{.renderer = Renderer{device_, /*window=*/nullptr, ViewportResolution{kW, kH}}};
     show(scene);
     scene.renderer.scaleMode(ScaleMode::Integer);
+    scene.renderer.picturePlacement(PicturePlacement::Center);  // 197×201 is taller than wide
     const std::vector<Rgba8> src = scene.renderer.captureViewport(scene.frame);
 
     constexpr PixelSize      out{197, 201};
@@ -267,6 +269,7 @@ TEST_F(FractionalScalingDeviceTest, FractionalModeMatchesTheMirrorAtNonWholeSize
     Scene scene{.renderer = Renderer{device_, /*window=*/nullptr, ViewportResolution{kW, kH}}};
     show(scene);
     scene.renderer.scaleMode(ScaleMode::Fractional);
+    scene.renderer.picturePlacement(PicturePlacement::Center);  // 97×213 is taller than wide
 
     // Every output pixel whose fetch lands on a texel's center on both axes, by the mirror's own arithmetic.
     const auto singleTexel = [](PixelSize composed, PixelSize out, int x, int y) {
@@ -374,6 +377,7 @@ TEST_F(FractionalScalingDeviceTest, ASmallerDrawableShrinksThePicture) {
     Scene scene{.renderer = Renderer{device_, /*window=*/nullptr, ViewportResolution{kW, kH}}};
     show(scene);
     scene.renderer.scaleMode(ScaleMode::Fractional);
+    scene.renderer.picturePlacement(PicturePlacement::Center);  // 40×50 is taller than wide
     const std::vector<Rgba8> src = scene.renderer.captureViewport(scene.frame);
 
     constexpr PixelSize      out{40, 50};

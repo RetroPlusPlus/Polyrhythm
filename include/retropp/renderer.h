@@ -88,6 +88,17 @@ public:
     // setActive() changes it). pixelAspect() remains the per-renderer runtime override.
     static inline PixelAspect defaultPixelAspect = PixelAspect::Square;
 
+    // The settable default canvas — seeded by EngineConfig::setActive() from config.enhancements.canvas.
+    // Initializes to Picture (the frame is the picture, until setActive() changes it). canvas() remains the
+    // per-renderer runtime override.
+    static inline Canvas defaultCanvas = Canvas::Picture;
+
+    // The settable default picture placement — seeded by EngineConfig::setActive() from
+    // config.enhancements.picturePlacement. Initializes to Auto (centered on an output wider than tall, at the top
+    // of one taller than wide, until setActive() changes it). picturePlacement() remains the per-renderer runtime
+    // override.
+    static inline PicturePlacement defaultPicturePlacement = PicturePlacement::Auto;
+
     // The settable default for automatic interpolation — seeded by EngineConfig::setActive() from
     // EngineConfig::interpolation so a bare `Renderer{device, window}` inherits the host's choice.
     // Initializes to true (the smooth baseline). automaticInterpolation() is the per-renderer runtime override.
@@ -399,10 +410,12 @@ public:
 
     // What a window of `output` pixels would show: the frame composed as captureViewport composes it — the
     // submission as given, no interpolation — at the compose scale the window path would use for a drawable of
-    // this size, then drawn into an offscreen target of this size under the current scale mode, pixel aspect
-    // and sampling, the bars opaque black, and downloaded as packed Rgba8: output.width × output.height pixels,
-    // row-major, top row first. Works on any renderer, a windowless one included. Blocks until the download
-    // lands; a capture, not part of the per-frame loop. A non-positive size returns no pixels.
+    // this size, then drawn into an offscreen target of this size under the current scale mode, pixel aspect,
+    // placement and sampling, the bars opaque black, and downloaded as packed Rgba8: output.width × output.height
+    // pixels, row-major, top row first. Under Canvas::Output the result is the canvas: the room drawn, the picture
+    // where the placement puts it, the undrawn canvas black. Works on any renderer, a windowless one included.
+    // Blocks until the download lands; a capture, not part of the per-frame loop. A non-positive size returns no
+    // pixels.
     [[nodiscard]] std::vector<Rgba8> captureOutput(const FrameDrawState& frame, PixelSize output);
 
     // The platform renderer. A program constructs exactly one, and Sprite::mask / freezeMask / maskShape
@@ -447,10 +460,33 @@ public:
     // fits with the pixel aspect applied, each viewport pixel a solid block whose edges one output pixel carries
     // in proportion (output.h). The pixel aspect is honored under Fractional. Output SIZE is the window's,
     // owned by the platform (window().size()), under either mode. On Android the output is the screen's safe area.
+    // The picture's place in the output is picturePlacement below; what the frame covers is canvas below.
     void scaleMode(ScaleMode mode) noexcept { scaleMode_ = mode; }
     [[nodiscard]] ScaleMode scaleMode() const noexcept { return scaleMode_; }
     void pixelAspect(PixelAspect aspect) noexcept { pixelAspect_ = aspect; }
     [[nodiscard]] PixelAspect pixelAspect() const noexcept { return pixelAspect_; }
+
+    // What the frame covers, runtime-dynamic. A renderer starts at defaultCanvas (seeded from
+    // config.enhancements.canvas by EngineConfig::setActive()). Under Canvas::Output the compose targets are the
+    // canvas's size and every layer, sprite, region and effect draws wherever it is placed in it; Canvas::Picture
+    // is the picture alone. A change takes effect at the next frame, which recreates the compose targets at the new
+    // size and releases every `// @retropp:history` stage's retained image, as a change of viewport does.
+    void canvas(Canvas canvas) noexcept { canvas_ = canvas; }
+    [[nodiscard]] Canvas canvas() const noexcept { return canvas_; }
+
+    // Where the picture lands in the output, runtime-dynamic (geometry.h: PicturePlacement). A renderer starts at
+    // defaultPicturePlacement (seeded from config.enhancements.picturePlacement by EngineConfig::setActive()). The
+    // fill's size is unchanged by it. A change takes effect at the next frame.
+    void picturePlacement(PicturePlacement placement) noexcept { picturePlacement_ = placement; }
+    [[nodiscard]] PicturePlacement picturePlacement() const noexcept { return picturePlacement_; }
+
+    // The output in viewport pixels, the picture at {0, 0, width, height} inside it, in force for the tick or frame
+    // it is called from: under Canvas::Output the rect the output covers (canvasBoundsOf, geometry.h — its first
+    // and last column or row may lie partly off the glass), the one the frame drawn from the previous tick
+    // published, or with a size or window size waiting, the one the first frame at those sizes will draw with;
+    // before a first frame, the rect of the window as it is. Under Canvas::Picture, and with no window, the
+    // viewport's own rect.
+    [[nodiscard]] IntRect canvasBounds() const noexcept;
 
     // The picture's size, runtime-dynamic beside the fill and the sampling. A renderer starts at the viewport it
     // is constructed with (defaultViewport unless the constructor is given one). A size set during a tick goes
@@ -725,10 +761,11 @@ private:
     [[nodiscard]] int resolveComposeScale(PixelSize drawable, ViewportResolution viewport) const;
 
     // Point composeScale_/composeW_/composeH_ at `scale` and (re)create the four offscreen targets
-    // (target_/post0_/post1_/layerScratch_) at the compose grid viewport_ × `scale`. A no-op when `scale`
+    // (target_/post0_/post1_/layerScratch_) at the compose grid composeView_ × `scale`. A no-op when `scale`
     // already matches composeScale_, the grid's dimensions already match composeW_ × composeH_ and the targets
-    // exist — guarded so a steady window at a steady viewport never reallocates, while a window resize or a
-    // viewport put in force through viewport(ViewportResolution) does. Called from the ctor (scale 1), from
+    // exist — guarded so a steady window at a steady viewport never reallocates, while a window resize, a
+    // viewport put in force through viewport(ViewportResolution) or a canvas of another size does. Called from the
+    // ctor (scale 1), from
     // renderFrame and captureOutput after resolveComposeScale, and from captureViewport (at the scale it is
     // given).
     void resizeComposeTargets(int scale);
@@ -747,9 +784,10 @@ private:
         SDL_GPUGraphicsPipeline* fractional  = nullptr;
     };
 
-    // Where the blit draws the composed viewport on a target of `target` pixels: integerScaleToFitRect of the
-    // compose grid under ScaleMode::Integer, fractionalScaleToFitRect of the viewport under the pixel aspect
-    // under ScaleMode::Fractional. detail::blitToOutput (output_blit.h) computes the same rect.
+    // Where the blit draws the picture on a target of `target` pixels: the size of integerScaleToFitRect of the
+    // compose grid under ScaleMode::Integer, of fractionalScaleToFitRect of the viewport under the pixel aspect
+    // under ScaleMode::Fractional, placed by picturePlacement_ (placePicture). Under PicturePlacement::Center
+    // detail::blitToOutput (output_blit.h) computes the same rect.
     [[nodiscard]] IntRect blitDestination(PixelSize target) const noexcept;
     // The same for a picture of `viewport` composed at `composeScale`: where the first frame of the waiting change
     // will draw, which renderFrame publishes ahead of that frame.
@@ -883,7 +921,13 @@ private:
     SDL_Window*              window_;
     // The size in force: the constructor's until a size set through viewport(ViewportResolution) is due.
     ViewportResolution       viewport_;
-    // The compose grid content is rasterized onto: viewport × composeScale_. Held distinct from the
+    // What a compose bakes against: the picture (viewport_) under Canvas::Picture; under Canvas::Output the
+    // canvas's extent in viewport pixels, the picture's origin at canvasOffset_ inside it. The compose grid, every
+    // clip-space and normalized measure, and every target size read it in place of viewport_; useCanvas sets both.
+    ViewportResolution       composeView_ = viewport_;
+    Vec2i                    canvasOffset_{};
+    // The compose grid content is rasterized onto: the canvas × composeScale_ — the viewport under
+    // Canvas::Picture (composeView_ above). Held distinct from the
     // viewport's normalization role — effects and regions measure against the viewport (invViewportW/H,
     // region radii), while offscreen-target sizing and content placement use the compose grid. At
     // composeScale_ == 1 the two coincide. Resolved per frame from the window drawable size when
@@ -891,10 +935,10 @@ private:
     // ScaleMode::Integer, the smaller axis's whole scale of the fractional fit under ScaleMode::Fractional —
     // pinned to 1 otherwise (interpolation off, no window / headless, or captureViewport — the faithful,
     // byte-identical path). resolveComposeScale() computes it; resizeComposeTargets() reallocates the
-    // offscreen targets when the grid's dimensions change. composeW_/composeH_ are viewport × composeScale_.
+    // offscreen targets when the grid's dimensions change. composeW_/composeH_ are composeView_ × composeScale_.
     int                      composeScale_ = 1;
-    int                      composeW_     = 0;   // viewport_.width  * composeScale_
-    int                      composeH_     = 0;   // viewport_.height * composeScale_
+    int                      composeW_     = 0;   // composeView_.width  * composeScale_
+    int                      composeH_     = 0;   // composeView_.height * composeScale_
     // The compose grid's ceiling. Sub-pixel placement is already visually continuous well below this;
     // the cap bounds the four float16 offscreen targets' memory (viewport×N)² · 8 B · 4 — at 16× and a
     // 160×144 viewport that is 2560×2304 ≈ 189 MB, reached only by a >4K drawable. Under ScaleMode::Integer,
@@ -1168,6 +1212,8 @@ private:
     SamplingMode             sampling_     = defaultSamplingMode;  // blit sampler; seeded by setActive()
     ScaleMode                scaleMode_    = defaultScaleMode;     // the fill; seeded by setActive()
     PixelAspect              pixelAspect_  = defaultPixelAspect;   // a pixel's shape (Fractional); seeded too
+    Canvas                   canvas_       = defaultCanvas;        // what the frame covers; seeded by setActive()
+    PicturePlacement         picturePlacement_ = defaultPicturePlacement;  // the picture's place; seeded by setActive()
     bool                     interpolation_ = defaultInterpolation;  // automatic interpolation; seeded by setActive()
     EvaluationGrid           evaluationGrid_ = defaultEvaluationGrid; // analytic-path evaluation grid; seeded by setActive()
     Interpolator             interp_;        // the per-id retained mirror (prev/cur tick state, by id)
@@ -1287,6 +1333,38 @@ private:
     // Where the last frame before a window resize drew the picture: the frames between the resize and the first
     // frame at the change's sizes draw there.
     IntRect heldDest_{};
+
+    // ── The canvas (Canvas::Output) ─────────────────────────────────────────────────────────────────────
+    // What the last compose covered and the canvas's bounds then: a change of either releases every history
+    // stage's retained image, which belongs to the canvas it was drawn on, and forces a recompose.
+    Canvas  composedCanvas_ = Canvas::Picture;
+    IntRect composedBounds_{};
+    // The canvas bounds the last presented frame published beside its rect, for canvasBounds(); unset before the
+    // first frame drawn under Canvas::Output, and by a frame drawn under Canvas::Picture.
+    std::optional<IntRect> publishedCanvas_;
+    // The frame as the compose reads it under Canvas::Output with the picture away from the canvas's corner: every
+    // position in viewport pixels moved by canvasOffset_ (onCanvas). Kept across frames so a steady frame reuses
+    // its storage; `canvasSprites_` owns the sprite copies the moved layers' spans name.
+    FrameDrawState                   canvasFrame_;
+    std::vector<std::vector<Sprite>> canvasSprites_;
+
+    // The canvas a frame composes onto: `bounds` (viewport pixels, the picture at the origin) sets composeView_ to
+    // its size and canvasOffset_ to the picture's origin in it; under Canvas::Picture the bounds are the viewport's
+    // own rect. Outside a capture, a change from the last compose under Canvas::Output releases the histories and
+    // the retained compose; a capture changes neither and leaves the last compose's canvas as the one compared.
+    void useCanvas(Canvas canvas, IntRect bounds, bool capture = false);
+    // `frame` as the compose reads it on the canvas: the frame itself when canvasOffset_ is {0, 0}; otherwise a
+    // copy in canvasFrame_ with every layer's scroll, every layer and region transform, every region shape, and
+    // every center a Ripple or Swirl reads in viewport pixels moved by canvasOffset_.
+    [[nodiscard]] const FrameDrawState& onCanvas(const FrameDrawState& frame);
+    // The canvas bounds for an output area of `output` pixels with the picture of `picture` drawn at `rect` in it.
+    [[nodiscard]] static IntRect canvasIn(PixelSize output, IntRect rect, ViewportResolution picture) noexcept;
+    // Draw the canvas compose (composeW_ × composeH_) so the picture's pixels land at `picture` on a target of
+    // `target` pixels: the canvas drawn at the picture's scale with its origin canvasOffset_ before the picture's,
+    // clipped to `clip`. The fractional filter's scales are the picture's own, so every picture pixel lands where
+    // drawBlit puts it under Canvas::Picture.
+    void drawCanvasBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* source,
+                        BlitPipelines pipelines, IntRect picture, IntRect clip, PixelSize target);
     // The timing the last compose that was not a capture rendered at, and the game time between the compose
     // before it and that one, in ticks — the difference of their rendered sim times, tick − 1 + subTick. Every
     // pass of a compose pushes historySpan_ for historySpan(); a capture pushes it as it stands and changes

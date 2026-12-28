@@ -3,10 +3,11 @@
 namespace retropp {
 
 namespace {
-// What the last publish on a thread said: the rect and the viewport it holds.
+// What the last publish on a thread said: the rect, the viewport it holds, and what the frame covers.
 struct Published {
     IntRect   rect;
     PixelSize viewport;
+    Canvas    canvas = Canvas::Picture;
 };
 
 // Per-thread storage. A function-local thread_local so there is no global-init-order dependency.
@@ -17,9 +18,13 @@ Published& slot() noexcept {
 }  // namespace
 
 void publishOutputRect(IntRect rect, PixelSize viewport) noexcept {
-    slot() = Published{.rect = rect, .viewport = viewport};
+    publishOutputRect(rect, viewport, Canvas::Picture);
+}
+void publishOutputRect(IntRect rect, PixelSize viewport, Canvas canvas) noexcept {
+    slot() = Published{.rect = rect, .viewport = viewport, .canvas = canvas};
 }
 IntRect   outputRect() noexcept { return slot().rect; }
 PixelSize outputViewport() noexcept { return slot().viewport; }
+Canvas    outputCanvas() noexcept { return slot().canvas; }
 
 }  // namespace retropp

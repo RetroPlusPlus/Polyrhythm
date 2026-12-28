@@ -2374,9 +2374,9 @@ void Renderer::settleDueChange() {
 
 void Renderer::resizeComposeTargets(int scale) {
     // The guard compares the scale and the compose dimensions, so a change of either operand — the window's scale
-    // or the viewport — reallocates, including a change of both whose product is the same grid, and a steady
-    // window at a steady viewport does not.
-    const PixelSize compose = composeDimensions(viewport_, scale);
+    // or the size composed, the viewport or the canvas — reallocates, including a change of both whose product is
+    // the same grid, and a steady window at a steady viewport does not.
+    const PixelSize compose = composeDimensions(composeView_, scale);
     if (scale == composeScale_ && compose == PixelSize{composeW_, composeH_} && target_ != nullptr) return;
 
     lastComposed_ = nullptr;  // the retained blit source is one of the targets recreated below — drop the stale handle
@@ -2601,11 +2601,134 @@ IntRect Renderer::blitDestination(PixelSize target) const noexcept {
 }
 
 IntRect Renderer::blitDestination(PixelSize target, ViewportResolution viewport, int composeScale) const noexcept {
-    if (scaleMode_ == ScaleMode::Fractional) {
-        return fractionalScaleToFitRect(target, viewport.size(), pixelAspect_);
+    // The fill decides the size: under Integer the scale is relative to the compose grid (== the viewport at a
+    // compose scale of 1). The placement decides where that size lands.
+    const IntRect fit = scaleMode_ == ScaleMode::Fractional
+                            ? fractionalScaleToFitRect(target, viewport.size(), pixelAspect_)
+                            : integerScaleToFitRect(target, composeDimensions(viewport, composeScale));
+    if (fit.width <= 0 || fit.height <= 0) return fit;
+    return placePicture(target, PixelSize{fit.width, fit.height}, picturePlacement_);
+}
+
+IntRect Renderer::canvasIn(PixelSize output, IntRect rect, ViewportResolution picture) noexcept {
+    return canvasBoundsOf(output, rect, picture.size());
+}
+
+IntRect Renderer::canvasBounds() const noexcept {
+    const ViewportResolution picture = viewport();
+    if (canvas_ != Canvas::Output || window_ == nullptr) return IntRect{0, 0, picture.width, picture.height};
+    if (publishedCanvas_) return *publishedCanvas_;
+    // Before a first frame under the canvas: the window as it is, the picture placed in it as a frame would place it.
+    PixelSize drawable{};
+    if (int w = 0, h = 0; SDL_GetWindowSizeInPixels(window_, &w, &h)) drawable = PixelSize{w, h};
+#if defined(__ANDROID__)
+    const IntRect area = pictureArea(window_, drawable);
+    drawable           = PixelSize{area.width, area.height};
+#endif
+    return canvasIn(drawable, blitDestination(drawable, picture, resolveComposeScale(drawable, picture)), picture);
+}
+
+void Renderer::useCanvas(Canvas canvas, IntRect bounds, bool capture) {
+    composeView_  = ViewportResolution{bounds.width, bounds.height};
+    canvasOffset_ = Vec2i{-bounds.x, -bounds.y};
+    if (capture) return;
+    const bool changed = canvas != composedCanvas_ || !(bounds == composedBounds_);
+    // Under the picture the bounds follow the viewport, whose own change has released what it must; the canvas
+    // entering, leaving or moving releases what was drawn on the canvas before it.
+    if (changed && (canvas == Canvas::Output || composedCanvas_ == Canvas::Output)) {
+        releaseHistories();
+        lastComposed_ = nullptr;
     }
-    // The scale is relative to the compose grid (== the viewport at a compose scale of 1).
-    return integerScaleToFitRect(target, composeDimensions(viewport, composeScale));
+    composedCanvas_ = canvas;
+    composedBounds_ = bounds;
+}
+
+namespace {
+// A transform authored in viewport pixels, as it acts on the canvas: points moved by `offset` before it, and back
+// after — the same map with the canvas's origin.
+Transform onCanvasTransform(const Transform& t, Vec2i offset) {
+    if (t.isIdentity()) return t;
+    const float ox = static_cast<float>(offset.x);
+    const float oy = static_cast<float>(offset.y);
+    return Transform::translation(-ox, -oy).then(t).then(Transform::translation(ox, oy));
+}
+
+// A shape authored in viewport pixels, moved by `offset`: its vertices, its curve's points and its transform.
+void moveShape(ShapePoints& shape, Vec2i offset) {
+    const float ox = static_cast<float>(offset.x);
+    const float oy = static_cast<float>(offset.y);
+    for (Point& p : shape.points) p = Point{p.x + ox, p.y + oy};
+    for (CurveSegment& c : shape.curve) {
+        for (Vec2* p : {&c.p0, &c.p1, &c.p2, &c.p3}) *p = Vec2{p->x + ox, p->y + oy};
+    }
+    shape.transform = onCanvasTransform(shape.transform, offset);
+}
+
+// Whether an effect reads `center` — a Ripple's or a Swirl's, in viewport pixels at the frame, layer and region
+// sites and on a Below-scope sprite lens.
+bool readsCenter(const ScreenSpaceEffect& e) {
+    return e.kind == ScreenSpaceEffectKind::Ripple || e.kind == ScreenSpaceEffectKind::Swirl;
+}
+
+void moveCenter(ScreenSpaceEffect& e, Vec2i offset) {
+    e.center = Point{e.center.x + static_cast<float>(offset.x), e.center.y + static_cast<float>(offset.y)};
+}
+
+// Every center a frame, layer or region effect reads, moved by `offset`.
+void moveEffects(std::vector<ScreenSpaceEffect>& effects, Vec2i offset) {
+    for (ScreenSpaceEffect& e : effects) {
+        if (readsCenter(e)) moveCenter(e, offset);
+    }
+}
+
+void moveRegions(std::vector<Region>& regions, Vec2i offset) {
+    for (Region& r : regions) {
+        moveShape(r.shape, offset);
+        moveEffects(r.effects, offset);
+    }
+}
+
+// Whether a sprite effect reads its center in viewport pixels: a Below-scope one, which distorts the scene. A
+// Layer-scope effect reads it in the sprite's own art pixels, which the canvas does not move.
+bool readsSceneCenter(const ScreenSpaceEffect& e) {
+    return e.scope == ScreenSpaceEffectScope::Below && readsCenter(e);
+}
+
+bool spriteReadsSceneCenter(const Sprite& s) {
+    return std::any_of(s.effects.begin(), s.effects.end(), readsSceneCenter);
+}
+}  // namespace
+
+const FrameDrawState& Renderer::onCanvas(const FrameDrawState& frame) {
+    if (canvasOffset_ == Vec2i{}) return frame;
+    const Vec2i o = canvasOffset_;
+    canvasFrame_ = frame;
+    moveEffects(canvasFrame_.postEffects, o);
+    moveRegions(canvasFrame_.regions, o);
+    canvasSprites_.resize(canvasFrame_.layers.size());
+    for (std::size_t i = 0; i < canvasFrame_.layers.size(); ++i) {
+        DrawLayer& layer = canvasFrame_.layers[i];
+        // A layer's content is drawn at its position less its scroll, so moving the scroll back moves everything
+        // in it — tiles, raster and every sprite — onto the canvas.
+        layer.scroll    = LayerScroll{layer.scroll.x - o.x, layer.scroll.y - o.y};
+        layer.transform = onCanvasTransform(layer.transform, o);
+        moveEffects(layer.effects, o);
+        moveRegions(layer.regions, o);
+        if (auto* content = std::get_if<SpriteContent>(&layer.content)) {
+            const bool lens = std::any_of(content->sprites.begin(), content->sprites.end(), spriteReadsSceneCenter);
+            if (lens) {
+                std::vector<Sprite>& sprites = canvasSprites_[i];
+                sprites.assign(content->sprites.begin(), content->sprites.end());
+                for (Sprite& s : sprites) {
+                    for (ScreenSpaceEffect& e : s.effects) {
+                        if (readsSceneCenter(e)) moveCenter(e, o);
+                    }
+                }
+                content->sprites = std::span<const Sprite>(sprites);
+            }
+        }
+    }
+    return canvasFrame_;
 }
 
 void Renderer::drawBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* source,
@@ -2647,6 +2770,53 @@ void Renderer::drawBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_
         SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
     }
     // The blit source is the post-process chain's final output, or target_ when the chain is empty.
+    const SDL_GPUTextureSamplerBinding binding{source, blitSampler};
+    SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+    SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);  // one fullscreen triangle
+}
+
+void Renderer::drawCanvasBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* source,
+                              BlitPipelines pipelines, IntRect picture, IntRect clip, PixelSize target) {
+    // The picture's own scale — output pixels one compose texel spans, the picture's rect over the picture's own
+    // compose grid — so the canvas draws every picture pixel where drawBlit draws it; the canvas's corner lies the
+    // picture's offset in it, in compose texels at that scale, before the picture's.
+    const float pixelsPerTexelX =
+        static_cast<float>(picture.width) / static_cast<float>(viewport_.width * composeScale_);
+    const float pixelsPerTexelY =
+        static_cast<float>(picture.height) / static_cast<float>(viewport_.height * composeScale_);
+    const float originX =
+        static_cast<float>(picture.x) - static_cast<float>(canvasOffset_.x * composeScale_) * pixelsPerTexelX;
+    const float originY =
+        static_cast<float>(picture.y) - static_cast<float>(canvasOffset_.y * composeScale_) * pixelsPerTexelY;
+    const SDL_GPUViewport vp{originX, originY, static_cast<float>(composeW_) * pixelsPerTexelX,
+                             static_cast<float>(composeH_) * pixelsPerTexelY, 0.0f, 1.0f};
+    SDL_SetGPUViewport(pass, &vp);
+
+    const int sx = std::max(0, clip.x);
+    const int sy = std::max(0, clip.y);
+    const int sr = std::min(target.width, clip.x + clip.width);
+    const int sb = std::min(target.height, clip.y + clip.height);
+    const SDL_Rect scissor{sx, sy, std::max(0, sr - sx), std::max(0, sb - sy)};
+    SDL_SetGPUScissor(pass, &scissor);
+
+    // The pipeline and sampler as drawBlit chooses them.
+    const bool fractionalFilter = scaleMode_ == ScaleMode::Fractional && sampling_ == SamplingMode::Nearest;
+    SDL_GPUSampler* const blitSampler =
+        (scaleMode_ == ScaleMode::Fractional || sampling_ == SamplingMode::Bilinear) ? bilinear_ : sampler_;
+    SDL_BindGPUGraphicsPipeline(pass, fractionalFilter ? pipelines.fractional : pipelines.passthrough);
+    if (fractionalFilter) {
+        const BlitFractionalFragUniforms u{
+            .originX         = originX,
+            .originY         = originY,
+            .texelsPerPixelX = 1.0f / pixelsPerTexelX,
+            .texelsPerPixelY = 1.0f / pixelsPerTexelY,
+            .pixelsPerTexelX = pixelsPerTexelX,
+            .pixelsPerTexelY = pixelsPerTexelY,
+            .invSourceW      = 1.0f / static_cast<float>(composeW_),
+            .invSourceH      = 1.0f / static_cast<float>(composeH_),
+        };
+        SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
+    }
     const SDL_GPUTextureSamplerBinding binding{source, blitSampler};
     SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
     SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);  // one fullscreen triangle
@@ -4178,6 +4348,13 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // sprites to one slot).
     validateSpriteKeys(frame.layers, collisionPolicy_);
 
+    // A baked curve mask's box is in the viewport pixels its region was authored in; on the canvas it moves as the
+    // region's shape moved (onCanvas).
+    const auto onCanvasBake = [&](Vec2 bakeMin) {
+        if (canvasOffset_ == Vec2i{}) return bakeMin;
+        return Vec2{bakeMin.x + static_cast<float>(canvasOffset_.x), bakeMin.y + static_cast<float>(canvasOffset_.y)};
+    };
+
     // Every compose that is not a capture advances every custom-stage history before any site runs: what the
     // previous compose wrote becomes what this one reads, so a history stage reads the previous frame on every
     // frame. historySpan() reads the game time between the two, in ticks, from the rendered sim time
@@ -4788,7 +4965,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                                       const GpuSprite& record, const Transform& map) {
         if (!spriteStageKeepsHistory(pipelineKey) || !spriteRetains(sp)) return;
         const std::size_t cid = static_cast<std::size_t>(pipelineKey - 1);
-        const PixelBox footprint = spriteFootprint(record, viewport_.width, viewport_.height);
+        const PixelBox footprint = spriteFootprint(record, composeView_.width, composeView_.height);
         for (const KeptCustom& k : kept) {
             GpuSprite instance = record;
             instance.flags |= (static_cast<std::uint32_t>(k.record) & kSpriteEmissionIndexMask)
@@ -4826,8 +5003,10 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         float lscrollY = static_cast<float>(layer.scroll.y);
         if (interpolate) {
             if (const auto ls = interp_.interpolatedLayerScroll(layer.key, timing)) {
-                lscrollX = ls->x;
-                lscrollY = ls->y;
+                // The eased scroll is the submission's, in viewport pixels; on the canvas it moves as the
+                // layer's own scroll moved (onCanvas).
+                lscrollX = ls->x - static_cast<float>(canvasOffset_.x);
+                lscrollY = ls->y - static_cast<float>(canvasOffset_.y);
             }
         }
         // Records draw in instance order, so emit them in spriteDrawOrder — ascending Sprite::z,
@@ -4872,7 +5051,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     py = p->y;
                 }
             }
-            const GpuSprite gs = makeGpuSprite(s, viewport_.width, viewport_.height,
+            const GpuSprite gs = makeGpuSprite(s, composeView_.width, composeView_.height,
                                                px, py, lscrollX, lscrollY, layer.transform, evaluationGrid_);
 
             // A Below-scope sprite is a pure LENS: its art alpha is the silhouette coverage / lens strength
@@ -4917,7 +5096,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     // Asking happens BEFORE the records go to the store, because the demand names the record
                     // it will point at; the answer comes once the whole layer has asked.
                     const PixelBox footprint =
-                        spriteFootprint(gs, viewport_.width, viewport_.height);
+                        spriteFootprint(gs, composeView_.width, composeView_.height);
                     const std::vector<SpriteBelowEmissionDemand> askedBelow =
                         collectSpriteBelowEmissionDemands(bfx, fxStore.size(), footprint);
                     pending.belowDemands.insert(pending.belowDemands.end(), askedBelow.begin(),
@@ -4945,7 +5124,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     bs.fxCount   = static_cast<std::uint32_t>(bfx.size());
                     fxStore.insert(fxStore.end(), bfx.begin(), bfx.end());
                     askSpriteHistory(s, idx, belowKey, /*below=*/true, below.kept, bs.fxOffset, bs,
-                                     spriteHistoryScreenMap(viewport_.width, viewport_.height));
+                                     spriteHistoryScreenMap(composeView_.width, composeView_.height));
                     belowSprites.push_back(bs);
                     belowKeys.push_back(belowKey);
                 }
@@ -4999,7 +5178,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     const std::size_t chosen = static_cast<std::size_t>(pipelineKey - 1);
                     if (chosen < customEmissionConsumer_.size() && customEmissionConsumer_[chosen]) {
                         const PixelBox footprint =
-                            spriteFootprint(records.back(), viewport_.width, viewport_.height);
+                            spriteFootprint(records.back(), composeView_.width, composeView_.height);
                         const float linear = spriteLinearScale(s, layer.transform);
                         for (const KeptCustom& k : keptCustom) {
                             const std::size_t synthIdx = fx.size();
@@ -5018,14 +5197,14 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 // The synthetic records appended above are non-region, so this collector passes over them.
                 const std::vector<SpriteRegionEmissionDemand> asked = collectSpriteRegionEmissionDemands(
                     fx, spriteLinearScale(s, layer.transform), fxStore.size(),
-                    spriteFootprint(records.back(), viewport_.width, viewport_.height));
+                    spriteFootprint(records.back(), composeView_.width, composeView_.height));
                 if (!fx.empty()) {
                     records.back().fxOffset = static_cast<std::uint32_t>(fxStore.size());
                     records.back().fxCount  = static_cast<std::uint32_t>(realFxCount);  // excludes the synthetics
                     fxStore.insert(fxStore.end(), fx.begin(), fx.end());
                     askSpriteHistory(s, idx, pipelineKey, /*below=*/false, keptCustom, records.back().fxOffset,
                                      records.back(),
-                                     spriteHistoryQuadMap(records.back(), viewport_.width, viewport_.height));
+                                     spriteHistoryQuadMap(records.back(), composeView_.width, composeView_.height));
 
                     // One emission instance per demand: a copy of the sprite's art record naming that step
                     // in its flags word. Its light is read INSIDE the art fragment, which applies the layer
@@ -5098,7 +5277,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             std::vector<PixelBox> footprints;
             footprints.reserve(emitSprites.size());
             for (const GpuSprite& es : emitSprites)
-                footprints.push_back(spriteFootprint(es, viewport_.width, viewport_.height));
+                footprints.push_back(spriteFootprint(es, composeView_.width, composeView_.height));
             pending.haloClusters = clusterSpriteHaloEmission(emitSteps, footprints);
             pending.haloInstances.clear();
             pending.haloInstanceCluster.clear();
@@ -5375,8 +5554,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                         if (p.sheetOf[i] != static_cast<int>(sh)) continue;
                         const EmissionRectEntry e =
                             emissionRectEntry(p.demands[i].field, p.placements[i], p.sheetOf[i]);
-                        placed.push_back(spriteAtlasInstance(p.instances[i], viewport_.width,
-                                                             viewport_.height, emissionAtlasW_,
+                        placed.push_back(spriteAtlasInstance(p.instances[i], composeView_.width,
+                                                             composeView_.height, emissionAtlasW_,
                                                              emissionAtlasH_, static_cast<int>(e.offsetX),
                                                              static_cast<int>(e.offsetY)));
                     }
@@ -5387,8 +5566,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                         if (p.sheetOf[i] != static_cast<int>(sh)) continue;
                         const EmissionRectEntry e = emissionRectEntry(
                             p.haloDemands[p.haloInstanceCluster[m]], p.placements[i], p.sheetOf[i]);
-                        placed.push_back(spriteAtlasInstance(p.haloInstances[m], viewport_.width,
-                                                             viewport_.height, emissionAtlasW_,
+                        placed.push_back(spriteAtlasInstance(p.haloInstances[m], composeView_.width,
+                                                             composeView_.height, emissionAtlasW_,
                                                              emissionAtlasH_, static_cast<int>(e.offsetX),
                                                              static_cast<int>(e.offsetY)));
                     }
@@ -5666,7 +5845,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     if (sheetOf[d] < 0) continue;
                     const HistoryRectEntry e  = historyRectEntry(demands[d], placements[d], sheetOf[d]);
                     const int              dx = static_cast<int>(e.offsetX), dy = static_cast<int>(e.offsetY);
-                    GpuSprite instance = spriteAtlasInstance(ask.instance, viewport_.width, viewport_.height,
+                    GpuSprite instance = spriteAtlasInstance(ask.instance, composeView_.width, composeView_.height,
                                                              pend.width, pend.height, dx, dy);
                     instance.fxPad0 = static_cast<std::uint32_t>(static_cast<std::int32_t>(dx));
                     instance.fxPad1 = static_cast<std::uint32_t>(static_cast<std::int32_t>(dy));
@@ -5890,8 +6069,9 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             float scrollY = static_cast<float>(layer.scroll.y);
             if (interpolate) {
                 if (const auto ls = interp_.interpolatedLayerScroll(layer.key, timing)) {
-                    scrollX = ls->x;
-                    scrollY = ls->y;
+                    // On the canvas the eased scroll moves as the layer's own scroll moved (onCanvas).
+                    scrollX = ls->x - static_cast<float>(canvasOffset_.x);
+                    scrollY = ls->y - static_cast<float>(canvasOffset_.y);
                 }
             }
             u.scrollX   = scrollX;
@@ -5957,8 +6137,9 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             float scrollY = static_cast<float>(layer.scroll.y);
             if (interpolate) {
                 if (const auto ls = interp_.interpolatedLayerScroll(layer.key, timing)) {
-                    scrollX = ls->x;
-                    scrollY = ls->y;
+                    // On the canvas the eased scroll moves as the layer's own scroll moved (onCanvas).
+                    scrollX = ls->x - static_cast<float>(canvasOffset_.x);
+                    scrollY = ls->y - static_cast<float>(canvasOffset_.y);
                 }
             }
             u.scrollX      = scrollX;
@@ -6132,11 +6313,11 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // — so the halo keeps the same size in the image whichever resolution produced it. The crisp snap
         // applies only at full resolution: a viewport cell can be smaller than a reduced texel, so snapping
         // there would quantize to a grid the buffer cannot express.
-        const float invW      = viewport_.width  > 0 ? 1.0f / static_cast<float>(viewport_.width)  : 0.0f;
-        const float invH      = viewport_.height > 0 ? 1.0f / static_cast<float>(viewport_.height) : 0.0f;
+        const float invW      = composeView_.width  > 0 ? 1.0f / static_cast<float>(composeView_.width)  : 0.0f;
+        const float invH      = composeView_.height > 0 ? 1.0f / static_cast<float>(composeView_.height) : 0.0f;
         const bool  snapChain = snap && !plan.downsample;
-        const float snapW     = snapChain ? static_cast<float>(viewport_.width)  : 0.0f;
-        const float snapH     = snapChain ? static_cast<float>(viewport_.height) : 0.0f;
+        const float snapW     = snapChain ? static_cast<float>(composeView_.width)  : 0.0f;
+        const float snapH     = snapChain ? static_cast<float>(composeView_.height) : 0.0f;
         const float taps      = static_cast<float>(plan.taps);
 
         const EmissionBlurFragUniforms hu{plan.stepPx * invW, 0.0f, taps, plan.invNorm,
@@ -6311,7 +6492,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         const EngineEffectFragUniforms eng{
             effect.edge == DisplacementEdge::Stretch ? 1u : 0u, loc.storeY, loc.rows,
             snap ? 1u : 0u,
-            static_cast<float>(viewport_.width), static_cast<float>(viewport_.height),
+            static_cast<float>(composeView_.width), static_cast<float>(composeView_.height),
             historySpan_, 0.0f};
         SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
         const EffectPacker packer = id < customPackers_.size() ? customPackers_[id] : nullptr;
@@ -6456,7 +6637,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             const EngineEffectFragUniforms eng{
                 effect.edge == DisplacementEdge::Stretch ? 1u : 0u, loc.storeY, loc.rows,
                 snap ? 1u : 0u,
-                static_cast<float>(viewport_.width), static_cast<float>(viewport_.height),
+                static_cast<float>(composeView_.width), static_cast<float>(composeView_.height),
                 historySpan_, 0.0f};
             SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
             // Slot 1 — the shader's OWN cbuffer, filled by its generated packer from the effect's inline
@@ -6468,7 +6649,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 if (usize > 0) SDL_PushGPUFragmentUniformData(cmd, 1, ubuf, usize);
             }
         } else if (effect.kind == ScreenSpaceEffectKind::Ripple) {
-            const RippleParams p = rippleParams(effect, PixelSize{viewport_.width, viewport_.height});
+            const RippleParams p = rippleParams(effect, PixelSize{composeView_.width, composeView_.height});
             const RippleFragUniforms ru{p.centerU, p.centerV, p.amplitude, p.frequency,
                                         p.phase, p.invViewportW, p.invViewportH, p.decay,
                                         snapF, 0.0f, 0.0f, 0.0f};
@@ -6479,8 +6660,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             // The center and radius stay in viewport pixels; the twist arrives already in radians from
             // swirlParams (the public surface is degrees). The inverse viewport carries the px<->UV scale.
             const SwirlParams p = swirlParams(effect);
-            const float invW = viewport_.width  > 0 ? 1.0f / static_cast<float>(viewport_.width)  : 0.0f;
-            const float invH = viewport_.height > 0 ? 1.0f / static_cast<float>(viewport_.height) : 0.0f;
+            const float invW = composeView_.width  > 0 ? 1.0f / static_cast<float>(composeView_.width)  : 0.0f;
+            const float invH = composeView_.height > 0 ? 1.0f / static_cast<float>(composeView_.height) : 0.0f;
             const SwirlFragUniforms wu{p.centerX, p.centerY, p.twist, p.radius,
                                        invW, invH, snapF, 0.0f};
             SDL_BindGPUGraphicsPipeline(pass, blend ? swirlBlend_ : swirl_);
@@ -6505,7 +6686,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             SDL_PushGPUFragmentUniformData(cmd, 0, &su, sizeof(su));
         } else {
             const DisplaceParams p =
-                displaceParams(effect, PixelSize{viewport_.width, viewport_.height}, blankTransparent);
+                displaceParams(effect, PixelSize{composeView_.width, composeView_.height}, blankTransparent);
             const DisplaceFragUniforms du{p.amplitude, p.frequency, p.phase, p.axis,
                                           p.invViewportW, p.invViewportH, p.edge, p.blankTransparent,
                                           snapF, 0.0f, 0.0f, 0.0f};
@@ -6541,7 +6722,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // pipelines (the latter byte-identical to the shipped path). `mode` is the owning Region's blend mode.
         switch (regionCurvePath(region)) {
             case CurveRegionPath::Analytic: {
-                const CurveRegionSelectFragUniforms cu = makeCurveRegionUniforms(region, viewport_, alpha, mode, snapF);
+                const CurveRegionSelectFragUniforms cu = makeCurveRegionUniforms(region, composeView_, alpha, mode, snapF);
                 SDL_BindGPUGraphicsPipeline(pass, blend ? regionSelectCurveBlend_ : regionSelectCurve_);
                 SDL_PushGPUFragmentUniformData(cmd, 0, &cu, sizeof(cu));
                 break;
@@ -6551,15 +6732,16 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const SDL_GPUTextureSamplerBinding maskBind{m.texture, bilinear_};  // linear, CLAMP_TO_EDGE
                 SDL_BindGPUFragmentSamplers(pass, 2, &maskBind, 1);
                 const CurveMaskSelectFragUniforms cu =
-                    makeCurveMaskSelectUniforms(region, m.bakeMin, m.bakeExtent, viewport_, alpha, mode, snapF);
+                    makeCurveMaskSelectUniforms(region, onCanvasBake(m.bakeMin), m.bakeExtent, composeView_, alpha, mode,
+                                                snapF);
                 SDL_BindGPUGraphicsPipeline(pass, blend ? regionSelectCurveMaskBlend_ : regionSelectCurveMask_);
                 SDL_PushGPUFragmentUniformData(cmd, 0, &cu, sizeof(cu));
                 break;
             }
             default: {  // Polygon or SampledPolygon (a cubic curve with no mask is sampled to a faceted polygon)
                 const RegionSelectFragUniforms ru = region.curve.empty()
-                    ? makeRegionUniforms(region, viewport_, alpha, mode, snapF)
-                    : makeRegionUniforms(sampleCurveRegionToPolygon(region), viewport_, alpha, mode, snapF);
+                    ? makeRegionUniforms(region, composeView_, alpha, mode, snapF)
+                    : makeRegionUniforms(sampleCurveRegionToPolygon(region), composeView_, alpha, mode, snapF);
                 SDL_BindGPUGraphicsPipeline(pass, blend ? regionSelectBlend_ : regionSelect_);
                 SDL_PushGPUFragmentUniformData(cmd, 0, &ru, sizeof(ru));
                 break;
@@ -6612,7 +6794,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
 
         switch (regionCurvePath(region)) {
             case CurveRegionPath::Analytic: {
-                const CurveStencilFragUniforms cu = makeCurveStencilUniforms(region, mode, feather, viewport_, snapF);
+                const CurveStencilFragUniforms cu = makeCurveStencilUniforms(region, mode, feather, composeView_, snapF);
                 SDL_BindGPUGraphicsPipeline(pass, blend ? regionStencilCurveBlend_ : regionStencilCurve_);
                 SDL_PushGPUFragmentUniformData(cmd, 0, &cu, sizeof(cu));
                 break;
@@ -6622,15 +6804,16 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const SDL_GPUTextureSamplerBinding maskBind{m.texture, bilinear_};  // linear, CLAMP_TO_EDGE
                 SDL_BindGPUFragmentSamplers(pass, 1, &maskBind, 1);
                 const CurveMaskStencilFragUniforms cu =
-                    makeCurveMaskStencilUniforms(region, m.bakeMin, m.bakeExtent, mode, feather, viewport_, snapF);
+                    makeCurveMaskStencilUniforms(region, onCanvasBake(m.bakeMin), m.bakeExtent, mode, feather, composeView_,
+                                                 snapF);
                 SDL_BindGPUGraphicsPipeline(pass, blend ? regionStencilCurveMaskBlend_ : regionStencilCurveMask_);
                 SDL_PushGPUFragmentUniformData(cmd, 0, &cu, sizeof(cu));
                 break;
             }
             default: {  // Polygon or SampledPolygon (a cubic curve with no mask is sampled to a faceted polygon)
                 const StencilFragUniforms su = region.curve.empty()
-                    ? makeStencilUniforms(region, mode, feather, viewport_, snapF)
-                    : makeStencilUniforms(sampleCurveRegionToPolygon(region), mode, feather, viewport_, snapF);
+                    ? makeStencilUniforms(region, mode, feather, composeView_, snapF)
+                    : makeStencilUniforms(sampleCurveRegionToPolygon(region), mode, feather, composeView_, snapF);
                 SDL_BindGPUGraphicsPipeline(pass, blend ? regionStencilBlend_ : regionStencil_);
                 SDL_PushGPUFragmentUniformData(cmd, 0, &su, sizeof(su));
                 break;
@@ -6713,8 +6896,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             ShapePoints shape = defaultShape.hasRegion()
                 ? defaultShape
                 : ShapePoints::rectangle(Point{-4.0f, -4.0f},
-                                         static_cast<float>(viewport_.width) + 8.0f,
-                                         static_cast<float>(viewport_.height) + 8.0f);
+                                         static_cast<float>(composeView_.width) + 8.0f,
+                                         static_cast<float>(composeView_.height) + 8.0f);
             steps.push_back({&e, true, std::move(shape), regionAlpha, regionBlend});
         } else {
             steps.push_back({&e, false, {}, 1.0f, BlendMode::Normal});  // whole-reach (no shape; uses frame/layer blend)
@@ -6861,7 +7044,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     growUnion(gr.unionBox, in.box);
                     const std::vector<std::byte> rec = colorFillGatherRecordBytes(
                         s.shape, *s.eff, s.alpha, s.blend,
-                        PixelSize{viewport_.width, viewport_.height}, in, composeW_, composeH_,
+                        PixelSize{composeView_.width, composeView_.height}, in, composeW_, composeH_,
                         gr.stride);
                     gr.bytes.insert(gr.bytes.end(), rec.begin(), rec.end());
                 }
@@ -6911,7 +7094,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // samples 0 in and out of bounds.
         const EngineEffectFragUniforms eng{
             0u, 0u, 0u, snap ? 1u : 0u,
-            static_cast<float>(viewport_.width), static_cast<float>(viewport_.height), historySpan_, 0.0f};
+            static_cast<float>(composeView_.width), static_cast<float>(composeView_.height), historySpan_, 0.0f};
         SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
         if (!run.params.empty())
             SDL_PushGPUFragmentUniformData(cmd, 1, run.params.data(),
@@ -6989,7 +7172,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         // resamples), no row table, the evaluation grid + viewport dims the entry point's gate + snap use.
         const EngineEffectFragUniforms eng{
             run.edge, 0u, 0u, snap ? 1u : 0u,
-            static_cast<float>(viewport_.width), static_cast<float>(viewport_.height), historySpan_, 0.0f};
+            static_cast<float>(composeView_.width), static_cast<float>(composeView_.height), historySpan_, 0.0f};
         SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
         // b1 = the run header: region count + the ColorFill record stride (0 on a custom run, whose
         // generated variant bakes its stride as a compile-time constant).
@@ -8021,7 +8204,25 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     const IntRect area = pictureArea(window_, drawable);
     drawable           = PixelSize{area.width, area.height};
 #endif
-    resizeComposeTargets(resolveComposeScale(drawable));
+    const int scale = resolveComposeScale(drawable);
+    // Under Canvas::Output the frame covers the output: the picture's rect in it — where the last frame before a
+    // window resize drew it while the window changes size, otherwise where the placement puts it — gives the
+    // canvas's bounds, and the frame composes onto a target that size with the picture at its offset in it.
+    IntRect canvasPicture{};
+    if (canvas_ == Canvas::Output && window_ != nullptr) {
+#if defined(__ANDROID__)
+        canvasPicture = windowSizeApplied_ ? heldDest_ : placedIn(area, blitDestination(drawable, viewport_, scale));
+        const IntRect inArea{canvasPicture.x - area.x, canvasPicture.y - area.y, canvasPicture.width,
+                             canvasPicture.height};
+#else
+        canvasPicture = windowSizeApplied_ ? heldDest_ : blitDestination(drawable, viewport_, scale);
+        const IntRect inArea = canvasPicture;
+#endif
+        useCanvas(Canvas::Output, canvasIn(drawable, inArea, viewport_));
+    } else {
+        useCanvas(Canvas::Picture, IntRect{0, 0, viewport_.width, viewport_.height});
+    }
+    resizeComposeTargets(scale);
 
     // ── Frame-level compose skip ────────────────────────────────────────────────────────────────
     // When the submission is provably bit-identical to the frame that produced the retained output, skip
@@ -8060,7 +8261,7 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         // and one whose image is expensive to draw are different problems and read differently here.
         phase.interpMs += elapsedMs(composeStart, Clock::now());
         const auto viewportStart = Clock::now();
-        blitSource             = composeViewport(cmd, *toCompose, scratch, timing, interpolation_);
+        blitSource             = composeViewport(cmd, onCanvas(*toCompose), scratch, timing, interpolation_);
         lastComposed_          = blitSource;
         lastComposeGeneration_ = storeGeneration_;
         lastComposeSettled_    = settled;
@@ -8089,24 +8290,33 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         scTarget.store_op    = SDL_GPU_STOREOP_STORE;
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &scTarget, 1, nullptr);
 
-        // The compose image fills the window under the scale mode, centered, with bars for the leftover:
-        // the largest whole multiple that fits (Integer) or the largest scale that fits with the pixel aspect
-        // applied (Fractional). Output SIZE is the window's size (Platform owns it, via window().size(), sized
-        // to viewport × the chosen scale); the blit fills whatever window it's given. On Android the area the
-        // picture fills is the screen's safe area; the band outside it is bars.
+        // The compose image fills the window under the scale mode, placed by picturePlacement_, the leftover bars
+        // under Canvas::Picture and canvas under Canvas::Output: the largest whole multiple that fits (Integer) or
+        // the largest scale that fits with the pixel aspect applied (Fractional). Output SIZE is the window's size
+        // (Platform owns it, via window().size(), sized to viewport × the chosen scale); the blit fills whatever
+        // window it's given. On Android the area the picture fills is the screen's safe area; the band outside it
+        // is bars.
         const PixelSize target{static_cast<int>(width), static_cast<int>(height)};
+        const bool      covered = composedCanvas_ == Canvas::Output;
         // Between a window resize and the first frame at the change's sizes, a frame draws the picture in force
         // where the last frame before the resize drew it, as the platform holds that frame while the window changes
         // size (pinned to the top-left corner a resize leaves in place); nothing moves until the change is in force.
 #if defined(__ANDROID__)
-        const IntRect dest =
-            windowSizeApplied_ ? heldDest_ : placedIn(area, blitDestination(PixelSize{area.width, area.height}));
+        const IntRect dest = covered            ? canvasPicture
+                             : windowSizeApplied_ ? heldDest_
+                                                  : placedIn(area, blitDestination(PixelSize{area.width, area.height}));
+        const IntRect clip = area;
 #else
-        const IntRect dest = windowSizeApplied_ ? heldDest_ : blitDestination(target);
+        const IntRect dest = covered ? canvasPicture : windowSizeApplied_ ? heldDest_ : blitDestination(target);
+        const IntRect clip{0, 0, target.width, target.height};
 #endif
         if (!windowSizeApplied_) heldDest_ = dest;
-        drawBlit(pass, cmd, blitSource, BlitPipelines{.passthrough = blit_, .fractional = blitFractional_}, dest,
-                 target);
+        const BlitPipelines pipelines{.passthrough = blit_, .fractional = blitFractional_};
+        if (covered) {
+            drawCanvasBlit(pass, cmd, blitSource, pipelines, dest, clip, target);
+        } else {
+            drawBlit(pass, cmd, blitSource, pipelines, dest, target);
+        }
 
         SDL_EndGPURenderPass(pass);
         // The rect the viewport went into this frame and the viewport it holds, for the platform's pointer map
@@ -8114,20 +8324,33 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         // window at the size the change gives it: the input the next tick samples is mapped into the picture that
         // tick builds for. SDL keeps a resized window's top-left corner in place, so a pointer that stays where it
         // is keeps its window position across the resize. On Android the rect is inside the safe area, so a touch
-        // maps into the picture.
+        // maps into the picture. Under Canvas::Output the canvas reaches the output with them, and the canvas's
+        // bounds in that output are what canvasBounds() answers from the next tick on.
         if (change_.waiting()) {
             const ViewportResolution picture = change_.viewport().value_or(viewport_);
 #if defined(__ANDROID__)
             const PixelSize output{area.width, area.height};
-            publishOutputRect(placedIn(area, blitDestination(output, picture, resolveComposeScale(output, picture))),
-                              picture.size());
+            const IntRect   inArea = blitDestination(output, picture, resolveComposeScale(output, picture));
+            const IntRect   rect   = placedIn(area, inArea);
 #else
             const PixelSize          output =
                 change_.windowSize() && !fullscreen ? detail::drawableAt(window_, *change_.windowSize()) : target;
-            publishOutputRect(blitDestination(output, picture, resolveComposeScale(output, picture)), picture.size());
+            const IntRect rect   = blitDestination(output, picture, resolveComposeScale(output, picture));
+            const IntRect inArea = rect;
 #endif
+            if (canvas_ == Canvas::Output) {
+                publishOutputRect(rect, picture.size(), Canvas::Output);
+                publishedCanvas_ = canvasIn(output, inArea, picture);
+            } else {
+                publishOutputRect(rect, picture.size());
+                publishedCanvas_.reset();
+            }
+        } else if (covered) {
+            publishOutputRect(dest, viewport_.size(), Canvas::Output);
+            publishedCanvas_ = composedBounds_;
         } else {
             publishOutputRect(dest, viewport_.size());
+            publishedCanvas_.reset();
         }
     }
     // The first frame drawn while a change waits names the tick it was drawn from; a later tick goes into force.
@@ -8187,6 +8410,8 @@ std::vector<Rgba8> Renderer::captureViewport(const FrameDrawState& frame, int co
     // At a scale > 1 the compose grid is composeScale·viewport, so the download captures the output-resolution
     // image the current evaluation grid produces — the parity seam for the crisp harness. The snap flag comes
     // from the renderer's evaluation grid (a no-op at scale 1, so the golden path is grid-independent).
+    // The viewport alone, under either canvas.
+    useCanvas(Canvas::Picture, IntRect{0, 0, viewport_.width, viewport_.height}, /*capture=*/true);
     resizeComposeTargets(std::max(1, composeScale));
     FrameScratch scratch;
     SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false, /*capture=*/true);
@@ -8278,12 +8503,23 @@ std::vector<Rgba8> Renderer::captureOutput(const FrameDrawState& frame, PixelSiz
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_);
     if (!cmd) fail("SDL_AcquireGPUCommandBuffer (captureOutput) failed");
 
-    // Compose at the scale a window of this size would compose at, with the submission as given.
-    resizeComposeTargets(resolveComposeScale(output));
+    // Compose at the scale a window of this size would compose at, with the submission as given — under
+    // Canvas::Output onto the canvas of this output, the picture where the placement puts it.
+    const int     scale   = resolveComposeScale(output);
+    const IntRect picture = blitDestination(output, viewport_, scale);
+    const bool    covered = canvas_ == Canvas::Output;
+    if (covered) {
+        useCanvas(Canvas::Output, canvasIn(output, picture, viewport_), /*capture=*/true);
+    } else {
+        useCanvas(Canvas::Picture, IntRect{0, 0, viewport_.width, viewport_.height}, /*capture=*/true);
+    }
+    resizeComposeTargets(scale);
     FrameScratch    scratch;
-    SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false, /*capture=*/true);
+    SDL_GPUTexture* composed =
+        composeViewport(cmd, onCanvas(frame), scratch, FrameTiming{}, false, /*capture=*/true);
 
-    // The target standing in for the window, cleared to the bars' color and blitted into as renderFrame blits.
+    // The target standing in for the window, cleared to black — the bars under Canvas::Picture, the undrawn canvas
+    // under Canvas::Output — and blitted into as renderFrame blits.
     SDL_GPUTextureCreateInfo texInfo{};
     texInfo.type                 = SDL_GPU_TEXTURETYPE_2D;
     texInfo.format               = kOutputCaptureFormat;
@@ -8303,9 +8539,12 @@ std::vector<Rgba8> Renderer::captureOutput(const FrameDrawState& frame, PixelSiz
     colorTarget.load_op     = SDL_GPU_LOADOP_CLEAR;
     colorTarget.store_op    = SDL_GPU_STOREOP_STORE;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &colorTarget, 1, nullptr);
-    drawBlit(pass, cmd, composed,
-             BlitPipelines{.passthrough = blitOutput_, .fractional = blitFractionalOutput_},
-             blitDestination(output), output);
+    const BlitPipelines pipelines{.passthrough = blitOutput_, .fractional = blitFractionalOutput_};
+    if (covered) {
+        drawCanvasBlit(pass, cmd, composed, pipelines, picture, IntRect{0, 0, output.width, output.height}, output);
+    } else {
+        drawBlit(pass, cmd, composed, pipelines, blitDestination(output), output);
+    }
     SDL_EndGPURenderPass(pass);
 
     // Download the target tightly packed (output.width pixels a row, no padding): 4 bytes a pixel, already Rgba8.
