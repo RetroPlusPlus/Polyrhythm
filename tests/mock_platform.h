@@ -119,6 +119,10 @@ public:
     void fullscreen(bool enabled) override { fullscreen_ = enabled; }
     [[nodiscard]] bool fullscreen() const override { return fullscreen_; }
 
+    // Headless orientation: just track the requested kind (no screen to turn).
+    void orientations(Orientations kind) override { orientations_ = kind; }
+    [[nodiscard]] Orientations orientations() const override { return orientations_; }
+
     // Headless native-chrome suppression: track the requested state (no window to decorate).
     void suppressNativeWindowChrome(bool suppress) override { chromeSuppressed_ = suppress; }
     [[nodiscard]] bool suppressNativeWindowChrome() const override { return chromeSuppressed_; }
@@ -257,6 +261,7 @@ private:
     bool quit_;
     int  pumpCount_ = 0;
     bool fullscreen_ = false;
+    Orientations orientations_ = Orientations::Any;
     bool chromeSuppressed_ = false;  // native OS chrome shown by default (matches SdlPlatform)
     bool pointerCaptured_ = false;
     bool cursorVisible_ = true;   // host-OS cursor shown by default (matches SdlPlatform)

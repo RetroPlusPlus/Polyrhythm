@@ -46,9 +46,9 @@ std::filesystem::path resolveAssetRoot(const std::filesystem::path& configured) 
 //
 // This also seeds the playback-cadence defaults — AnimationPlayer::defaultTiming, every interpolable
 // TweenPlayer<T>::defaultTiming, PathWalker::defaultTiming, SpritePath::defaultTiming, and
-// VibrationPlayer::defaultTiming — the blit sampling, scale mode and pixel aspect defaults,
-// WorkerPool::defaultWorkers, and PortableInstall::active, so one startup call covers timing, viewport,
-// sampling, the fill, animation cadence, tween cadence, the path-movement cadences, the vibration cadence, the
+// VibrationPlayer::defaultTiming — the blit sampling, scale mode, pixel aspect, canvas and picture placement
+// defaults, WorkerPool::defaultWorkers, and PortableInstall::active, so one startup call covers timing, viewport,
+// sampling, the fill, the canvas, animation cadence, tween cadence, the path-movement cadences, the vibration cadence, the
 // worker count, and the portable placement (a game need not set any of them separately).
 void EngineConfig::setActive(const EngineConfig& config) {
     // The identity is required. No major platform lets a project exist without one — an IDE
@@ -67,6 +67,8 @@ void EngineConfig::setActive(const EngineConfig& config) {
     Renderer::defaultSamplingMode  = config.enhancements.sampling;
     Renderer::defaultScaleMode     = config.enhancements.scale;
     Renderer::defaultPixelAspect   = config.enhancements.pixelAspect;
+    Renderer::defaultCanvas        = config.enhancements.canvas;
+    Renderer::defaultPicturePlacement = config.enhancements.picturePlacement;
     Renderer::defaultInterpolation = config.interpolation;
     Renderer::defaultEvaluationGrid = config.evaluationGrid;
     AnimationPlayer::defaultTiming = config.timing;

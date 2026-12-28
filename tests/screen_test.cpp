@@ -6,8 +6,9 @@
 // so the picture reaches the safe area's edges on the axis that binds; the usable display size is the safe area's; a
 // window size asked for leaves the screen as it is; the window's position is the origin; the window is
 // fullscreen from the start and a fullscreen set changes nothing; the system bars are the window's chrome, and
-// hiding it grows the safe area into the room the bars leave; the screen turns to the picture's shape when the
-// window is made. On the desktop the window is not the screen, and these cases skip.
+// hiding it grows the safe area into the room the bars leave; the screen turns as the device does whatever the
+// picture's shape, the picture placed by the rule — centered on a wide safe area, at the top of a tall one. On the
+// desktop the window is not the screen, and these cases skip.
 //
 // Android has one window. Each case makes its own platform and destroys it before the next, and leaves the
 // system bars shown.
@@ -57,12 +58,13 @@ bool contains(IntRect outer, IntRect inner) {
 }
 
 // Where the picture belongs under a fill: the largest scale, or the largest whole multiple, that fits the safe
-// area, centered in it.
+// area, placed in it by the rule.
 IntRect pictureIn(IntRect safe, PixelSize picture, ScaleMode fill = ScaleMode::Fractional) {
     const PixelSize area{safe.width, safe.height};
     const IntRect   fit = fill == ScaleMode::Fractional ? fractionalScaleToFitRect(area, picture, PixelAspect::Square)
                                                       : integerScaleToFitRect(area, picture);
-    return IntRect{.x = safe.x + fit.x, .y = safe.y + fit.y, .width = fit.width, .height = fit.height};
+    const IntRect placed = placePicture(area, PixelSize{fit.width, fit.height}, PicturePlacement::Auto);
+    return IntRect{.x = safe.x + placed.x, .y = safe.y + placed.y, .width = placed.width, .height = placed.height};
 }
 
 // Pumps every 10 ms, drawing a frame each time when a renderer is given, until `done` holds or 2 s have gone by.
@@ -78,9 +80,9 @@ bool pumpUntil(SdlPlatform& platform, Renderer* renderer, Done done) {
     return false;
 }
 
-// The window's size once the screen has turned to the picture: read after 2 s of pumps, so the shape the screen
-// had before the window asked for one is not read as the turn.
-PixelSize turnedSize(SdlPlatform& platform) {
+// The window's size once the screen has settled: read after 2 s of pumps, so a shape the screen had before it
+// settled is not read as the answer.
+PixelSize settledSize(SdlPlatform& platform) {
     const auto until = std::chrono::steady_clock::now() + 2s;
     while (std::chrono::steady_clock::now() < until) {
         platform.pumpEvents();
@@ -89,16 +91,11 @@ PixelSize turnedSize(SdlPlatform& platform) {
     return platform.windowSize();
 }
 
-bool landscape(const SdlPlatform& platform) {
-    const PixelSize size = platform.windowSize();
-    return size.width > size.height;
-}
-
-// The screen turned to the picture and the OS's insets handed to the window.
+// The OS's insets handed to the window.
 bool settled(SdlPlatform& platform) {
     const IntRect   safe = safeArea(platform.sdlWindow());
     const PixelSize size = platform.windowSize();
-    return landscape(platform) && safe.width > 0 && (safe.width < size.width || safe.height < size.height);
+    return safe.width > 0 && (safe.width < size.width || safe.height < size.height);
 }
 
 // A full platform on the Game Boy Color picture, with a renderer drawing its window, settled on the screen.
@@ -196,8 +193,7 @@ TEST(ScreenAndroid, AWindowSizeAskedForLeavesTheScreen) {
 #endif
     const std::unique_ptr<SdlPlatform> platform =
         detail::SdlPlatformTestAccess::inputOnly(EngineConfig{.viewport = kPicture});
-    ASSERT_TRUE(pumpUntil(*platform, nullptr, [&] { return landscape(*platform); }));
-    const PixelSize before = platform->windowSize();
+    const PixelSize before = settledSize(*platform);
 
     platform->window().size({100, 100});
     platform->pumpEvents();
@@ -241,20 +237,22 @@ TEST(ScreenAndroid, HidingTheChromeHidesTheSystemBars) {
     EXPECT_FALSE(screen.platform().suppressNativeWindowChrome());
 }
 
-TEST(ScreenAndroid, TheScreenTurnsToThePicturesShape) {
+// The emulator the suite runs on is taller than wide by nature, and with no orientation declared the window keeps
+// the device's shape whatever the picture's; CanvasAndroid.ADeclaredLandscapeTurnsTheScreen turns it.
+TEST(ScreenAndroid, TheScreenTurnsOnlyWhenTheGameDeclaresAnOrientation) {
 #if !defined(__ANDROID__)
     GTEST_SKIP() << kNotTheScreen;
 #endif
     {
         const std::unique_ptr<SdlPlatform> wide =
             detail::SdlPlatformTestAccess::inputOnly(EngineConfig{.viewport = kPicture});
-        const PixelSize size = turnedSize(*wide);
-        EXPECT_GT(size.width, size.height)
-            << "a picture wider than tall left the window at " << size.width << "x" << size.height;
+        const PixelSize size = settledSize(*wide);
+        EXPECT_GT(size.height, size.width)
+            << "a picture wider than tall turned the window to " << size.width << "x" << size.height;
     }
     const std::unique_ptr<SdlPlatform> tall =
         detail::SdlPlatformTestAccess::inputOnly(EngineConfig{.viewport = ViewportResolution{144, 160}});
-    const PixelSize size = turnedSize(*tall);
+    const PixelSize size = settledSize(*tall);
     EXPECT_GT(size.height, size.width)
         << "a picture taller than wide left the window at " << size.width << "x" << size.height;
 }
@@ -265,8 +263,7 @@ TEST(ScreenAndroid, TheWindowIsAlwaysFullscreen) {
 #endif
     const std::unique_ptr<SdlPlatform> platform =
         detail::SdlPlatformTestAccess::inputOnly(EngineConfig{.viewport = kPicture});
-    ASSERT_TRUE(pumpUntil(*platform, nullptr, [&] { return landscape(*platform); }));
-    const PixelSize before = platform->windowSize();
+    const PixelSize before = settledSize(*platform);
     EXPECT_TRUE(platform->fullscreen()) << "before any call";
 
     platform->window().fullscreen(false);

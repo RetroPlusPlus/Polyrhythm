@@ -131,8 +131,8 @@ struct GamepadInfo {
 // On Android the window is the screen: the renderer draws the picture inside the screen's safe area — the
 // screen less the system bars and the cutout — and publishes that rect; a size or a position asked for changes
 // nothing; the usable display size is the safe area's; the window is fullscreen from the start, and its chrome
-// is the system bars, which suppressNativeWindowChrome hides; the screen turns to the picture's shape when the
-// window is made.
+// is the system bars, which suppressNativeWindowChrome hides; the screen turns as the device does, or holds the
+// kind WindowConfig::orientations names at startup and window().orientations() names during play.
 class SdlPlatform : public Platform {
 public:
     // The canonical startup constructor: window from config.window. The default argument reads
@@ -170,6 +170,12 @@ public:
     // is true and the set changes nothing.
     void fullscreen(bool enabled) override;
     [[nodiscard]] bool fullscreen() const override { return fullscreen_; }
+
+    // The kind the screen may turn to, seeded from WindowConfig::orientations. On Android the set requests it from
+    // the activity (Activity.setRequestedOrientation, the request SDL makes for the same kind when the window
+    // opens) and sets SDL's orientation hint to match; on a desktop it is recorded. See the Platform seam.
+    void orientations(Orientations kind) override;
+    [[nodiscard]] Orientations orientations() const override { return orientations_; }
 
     // Suppress / restore the native OS window chrome at runtime via SDL_SetWindowBordered (bordered =
     // !suppress), tracking the state on success only (mirrors fullscreen). The startup config
@@ -290,6 +296,7 @@ private:
         bool                     canceled = false;  // the system took the touch
         bool                     pointer  = false;  // took the pointer when it came down
         std::chrono::nanoseconds downAt{};          // its down event's timestamp (SDL_GetTicksNS's clock)
+        std::chrono::nanoseconds endedAt{};         // its lift event's timestamp, the same clock
     };
 
     // The pointer's most recent source: the mouse polls its position each pump, a finger does not.
@@ -338,7 +345,7 @@ private:
                     const std::array<std::uint8_t, kMaxActions>& qualifiedMasks);
     // The rect the renderer drew the viewport into this frame (output_rect.h), or — before a first frame is
     // presented, and on a platform with no renderer — the whole-multiple fit of the window's drawable at the
-    // startup viewport, which is what an Integer-mode renderer draws.
+    // startup viewport, placed by the active config's placement, which is what an Integer-mode renderer draws.
     [[nodiscard]] IntRect blitRect() const;
     // The viewport that rect holds: the one the renderer published with it (output_rect.h), or — when it
     // published none — viewport_, the startup viewport. The cursor map and the OS hit-test both invert
@@ -385,6 +392,7 @@ private:
     std::unique_ptr<detail::TouchRecognizer>  recognizer_;   // the gestures, from the fingers
     bool cursorVisible_     = true;     // host-OS cursor shown (independent of capture)
     bool fullscreen_ = false;  // current fullscreen state (seeded from config at construction)
+    Orientations orientations_ = Orientations::Any;  // the kind in force (seeded from config at construction)
     bool chromeSuppressed_ = false;  // native OS chrome suppressed (seeded from config at construction)
     bool quit_       = false;
 
