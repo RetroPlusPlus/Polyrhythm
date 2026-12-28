@@ -99,6 +99,19 @@ void contribute(Vec2& value, Dir component, float magnitude) noexcept {
     }
 }
 
+// A virtual control's value on the axis of the direction `part` names (up is −y); 0 for Press and Vector.
+float partComponent(Vec2 value, ControlPart part) noexcept {
+    switch (part) {
+        case ControlPart::Up:    return -value.y;
+        case ControlPart::Down:  return value.y;
+        case ControlPart::Left:  return -value.x;
+        case ControlPart::Right: return value.x;
+        case ControlPart::Press:
+        case ControlPart::Vector: return 0.0f;
+    }
+    return 0.0f;
+}
+
 // While a window changes size, macOS shows the last frame drawn into it until the first frame at the new size
 // arrives, and by default stretches that frame to the window's new size. NSViewLayerContentsPlacementTopLeft keeps it
 // at its own size, pinned to the top-left corner, the corner a resize leaves in place. Set on the window's content
@@ -983,11 +996,33 @@ void SdlPlatform::sampleSlot(int slot, const bool* keys,
                 }
                 break;
             }
+            case Source::Kind::VirtualControl: {
+                // The part from the controls sampled for the keyboard's slot this pump. Vector adds the D-pad's unit
+                // direction or the stick's deflection, held past the row's threshold as a stick is; a press or a
+                // direction holds and contributes as a key does, and a row with a threshold reads a direction from
+                // the control's value against it.
+                if (!controlsSampled) break;
+                const detail::PartReading r = controlSampler_->reading(src.control, src.part);
+                if (src.part == ControlPart::Vector) {
+                    out.values[row.action].x += r.value.x;
+                    out.values[row.action].y += r.value.y;
+                    const float threshold = sourceThreshold(src);
+                    if (r.value.x * r.value.x + r.value.y * r.value.y >= threshold * threshold) {
+                        out.held.set(row.action, true);
+                    }
+                    break;
+                }
+                const bool down = src.threshold > 0.0f && src.part != ControlPart::Press
+                                      ? partComponent(r.value, src.part) >= src.threshold
+                                      : r.held;
+                if (down) {
+                    out.held.set(row.action, true);
+                    contribute(out.values[row.action], src.component, 1.0f);
+                }
+                break;
+            }
         }
     }
-
-    // ── The virtual controls, on the keyboard's slot: each pressed control drives its action as a row does. ──
-    if (controlsSampled) controlSampler_->contribute(out.held, out.values);
 
     // Contributions sum, then clamp to the unit box (a stick plus a held key never overdrives).
     for (Vec2& v : out.values) {

@@ -113,6 +113,7 @@ makes the brace-list row form read as a plain list:
 | `MouseButton` | a mouse button | `MouseButton::Left` |
 | `PadStick` | a whole stick, as a 2-D vector | `PadStick::Right` |
 | `Gesture` | a touch gesture (device-class) | `Gesture::Tap` |
+| `VirtualControl` | an on-screen control, by its key and the part a row reads | `VirtualControl{"a"}`, `VirtualControl{"dpad", ControlPart::Up}` |
 
 Three builders refine a source per row:
 
@@ -128,7 +129,7 @@ asComponent(SDL_SCANCODE_W, Dir::Up)                   // a digital source's vec
 enum class Dir : std::uint8_t { None, Up, Down, Left, Right };   // Up is -y (screen space)
 ```
 
-A gesture is a source like a pad button: `Gesture::Hold` and `Gesture::LongPress` are levels, `Gesture::Tap`, `DoubleTap`, `TwoFingerTap` and the four swipes are edges read with `justPressed`, and the two values, `Gesture::Drag` (a vector) and `Gesture::Pinch` (an axis), each have their directions as digital sources — `DragUp` / `Down` / `Left` / `Right`, `PinchIn` / `PinchOut` — see [Touch](#touch).
+A gesture is a source like a pad button: `Gesture::Hold` and `Gesture::LongPress` are levels, `Gesture::Tap`, `DoubleTap`, `TwoFingerTap` and the four swipes are edges read with `justPressed`, and the two values, `Gesture::Drag` (a vector) and `Gesture::Pinch` (an axis), each have their directions as digital sources — `DragUp` / `Down` / `Left` / `Right`, `PinchIn` / `PinchOut` — see [Touch](#touch). An on-screen control is a source the same way — see [Virtual controls](#virtual-controls).
 
 **Any source binds to any action; the read decides the interpretation.** A trigger bound to a
 digital action crosses a threshold (`kTriggerThreshold`, 0.30); a stick on a digital read counts as
@@ -590,52 +591,77 @@ The distances are in density-independent points: a window point divided by the d
 
 ## Virtual controls
 
-On a touchscreen the engine draws standard on-screen controls — buttons, a D-pad and a stick — and drives a game's actions from the fingers on them. The controls are a `VirtualControls` value (`virtual_controls.h`) the game owns: it hands the value to the platform, which places every control in the canvas and samples it each pump beside the action map, and it draws the same value as one sprite layer, so what the player sees is what the player hits. A program that never hands controls to the platform links none of their code.
+On a touchscreen the engine draws standard on-screen controls — buttons, a D-pad and a stick — and a game's map binds them as it binds a key. The controls are a `VirtualControls` value (`virtual_controls.h`) the game owns: it hands the value to the platform, which places every control in the canvas and samples it each pump for the rows that name it, and it draws the same value as one sprite layer, so what the player sees is what the player hits. A program that never hands controls to the platform links none of their code.
 
 ```cpp
+#include "retropp/input_actions.h"
 #include "retropp/virtual_controls.h"
 
-// The Game Boy preset bound to the console's own button actions (a game with actions of its own names them here).
-VirtualControls pad = presets::gameBoy({.up = gb::Button::Up,   .down = gb::Button::Down,
-                                        .left = gb::Button::Left, .right = gb::Button::Right,
-                                        .a = gb::Button::A,       .b = gb::Button::B,
-                                        .select = gb::Button::Select, .start = gb::Button::Start});
-pad.look.alpha = 0.6f;                                    // the default look's colors and opacity
-std::get<VirtualButton>(*pad.find("a")).portrait.offset = Vec2i{-36, -84};  // a player's customization, which the game persists
-pad.controls.push_back(VirtualButton{                     // a control beside the preset's; Action is the game's enum
-    .key = "menu", .action = Action::Menu, .shape = Pill{24, 10}, .label = "MENU",
-    .landscape = {.anchor = ControlAnchor::TopRight, .offset = {-20, 10}},
-    .portrait  = {.anchor = ControlAnchor::Bottom,   .offset = {0, -12}}});
+// The preset: the Game Boy's controls placed for its picture, and the rows binding each of them to the caller's
+// actions — the directional pattern. The game merges the rows into its map beside its keys and pad buttons.
+VirtualControlPreset gb = presets::gameBoy({.up = Action::Up,   .down = Action::Down,          // Action is the game's enum
+                                            .left = Action::Left, .right = Action::Right,
+                                            .a = Action::A,       .b = Action::B,
+                                            .select = Action::Select, .start = Action::Start});
 
-platform.virtualControls(pad);      // handed over like actions(map): a finger on a control drives the control's action
+ActionMap map{
+    {Action::A,     {SDL_SCANCODE_X, PadButton::FaceEast}},
+    {Action::B,     {SDL_SCANCODE_Z, PadButton::FaceSouth}},
+    {Action::Start, {SDL_SCANCODE_RETURN, PadButton::Start}},
+    // …
+};
+map.add(gb.bindings);                       // Action::A ← VirtualControl{"a"}, Action::Up ← VirtualControl{"dpad", ControlPart::Up}, …
+
+// A control stands in as many rows as the game wants, like any source — A rotates and confirms.
+map.bind(Action::Confirm,  VirtualControl{"a"});
+map.bind(Action::MenuDown, VirtualControl{"dpad", ControlPart::Down});
+
+// A control the game adds beside the preset's, and its row.
+gb.layout.controls.push_back(VirtualButton{.key = "menu", .shape = Pill{24, 10}, .label = "MENU",
+                                           .landscape = {.anchor = ControlAnchor::TopRight, .offset = {-20, 10}},
+                                           .portrait  = {.anchor = ControlAnchor::Bottom,   .offset = {0, -12}}});
+map.bind(Action::Menu, VirtualControl{"menu"});
+
+gb.layout.look.alpha = 0.6f;                                                         // the default look's colors and opacity
+std::get<VirtualButton>(*gb.layout.find("a")).portrait.offset = Vec2i{-36, -84};    // a player's customization, which the game persists
+
+platform.actions(map);
+platform.virtualControls(gb.layout);       // handed over like the map; a finger on a control drives every row that names it
 
 loop.simTick([&](const InputState& in) {
-    pad.update(in, renderer);       // which controls a finger holds and where the stick's knob is, for the look
-    vm.buttons(gb::held(in));       // a finger on the virtual A is gb::Button::A held
+    gb.layout.update(in, renderer);         // which controls a finger holds and where the stick's knob is, for the look
+    if (in.isHeld(Action::Confirm)) …       // read as from any source
 });
 loop.renderLoop([&] {
-    pad.draw(frame, renderer);      // one sprite layer at pad.z, shown while the active device is touch
+    gb.layout.draw(frame, renderer);        // one sprite layer at layout.z, shown while the active device is touch
     renderer.renderFrame(frame);
 });
 ```
 
-`find` takes a key and returns the control — a `VirtualControl`, the `std::variant` of the three kinds below — or `nullptr`; a field is reached through `std::get` of the kind, or through `std::visit` for a field every kind has.
+`find` takes a key and returns the control — an `AnyVirtualControl`, the `std::variant` of the three kinds below — or `nullptr`; a field is reached through `std::get` of the kind, or through `std::visit` for a field every kind has.
 
 ### The kinds
 
 ```cpp
-struct VirtualButton { ObjectKey key; ActionRef action; ControlShape shape = Disc{};      // Disc{radius}, Pill{w, h}, Rect{w, h}
+struct VirtualButton { ObjectKey key; ControlShape shape = Disc{};      // Disc{radius}, Pill{w, h}, Rect{w, h}
                        std::string label; bool labelBelow = false;
                        std::optional<ControlArt> art; bool drawn = true;
                        ControlPlace landscape, portrait; };
-struct VirtualDpad   { ObjectKey key; ActionRef up, down, left, right, vector; int radius = 26;
+struct VirtualDpad   { ObjectKey key; int radius = 26;
                        std::optional<ControlArt> art; ControlPlace landscape, portrait; };
-struct VirtualStick  { ObjectKey key; ActionRef vector, up, down, left, right; int radius = 28; int knobRadius = 12;
+struct VirtualStick  { ObjectKey key; int radius = 28; int knobRadius = 12;
                        std::optional<ControlArt> art, knobArt; ControlPlace landscape, portrait; };
-using VirtualControl = std::variant<VirtualButton, VirtualDpad, VirtualStick>;
+using AnyVirtualControl = std::variant<VirtualButton, VirtualDpad, VirtualStick>;
 ```
 
-Every size is in viewport pixels. A control's actions are `ActionRef`s — any game enum, converted at the surface like every action-keyed API; a default-made one refers to no action, and a control bound to none drives nothing and still draws. A `Pill` is a rectangle with semicircular ends, a `Rect` keeps its square corners. `drawn = false` leaves a button undrawn and live — an invisible touch area over a part of the picture.
+Every size is in viewport pixels. The value says where a control sits and how it looks; what a control drives is the map's. A row names a control by its key and the part it reads, and a control no row names drives nothing and still draws:
+
+```cpp
+enum class ControlPart { Press, Up, Down, Left, Right, Vector };
+struct VirtualControl { std::string control; ControlPart part = ControlPart::Press; };   // input_actions.h — a Source
+```
+
+A `Pill` is a rectangle with semicircular ends, a `Rect` keeps its square corners. `drawn = false` leaves a button undrawn and live — an invisible touch area over a part of the picture.
 
 ### Where a control sits
 
@@ -652,9 +678,11 @@ A control's center is the anchor's point of the rect `to` names — the canvas's
 
 ### What a finger drives
 
-- **A button** holds its action while any finger that is down lies in its shape, wherever that finger came down, so a thumb rolls from one button onto the next and a finger that slides off releases. A held button contributes 1 on x, as a key does.
-- **A D-pad** is driven by the finger that came down on its disc, wherever it goes while it is down, or else by the first other finger inside the disc. Within a quarter of the radius of the center it drives nothing; beyond, the angle picks one of eight 45° sectors — a cardinal sector holds one direction, a diagonal sector the two it lies between. Each held direction contributes 1 on its axis (up is −y); `vector` takes the unit direction, a diagonal's components ±1.
-- **A stick** is driven by the finger that came down on its base, wherever it goes while it is down. Its deflection is the finger's offset over the radius, clamped to length 1, processed by the platform's left-stick response ([Analog processing](#analog-processing-dead-zone--stick-gate)); `vector` takes the processed value and holds past `kStickDirThreshold`, and each direction holds when the value's component on its axis reaches `kStickDirThreshold`, contributing 1 on its axis.
+- **A button** is held while any finger that is down lies in its shape, wherever that finger came down, so a thumb rolls from one button onto the next and a finger that slides off releases. Its part is `Press`; a row on it holds while the button is held and contributes as a key does — 1 on x, or on the axis `asComponent` tags.
+- **A D-pad** is driven by the finger that came down on its disc, wherever it goes while it is down, or else by the first other finger inside the disc. Within a quarter of the radius of the center it drives nothing; beyond, the angle picks one of eight 45° sectors — a cardinal sector holds one direction, a diagonal sector the two it lies between. Its parts are `Up`, `Down`, `Left`, `Right` and `Vector`: a held direction contributes as a key does — 1 on x, or on its own axis when the row is tagged `asComponent(VirtualControl{"dpad", ControlPart::Up}, Dir::Up)` (up is −y) — and `Vector` adds the unit direction, a diagonal's components ±1, held while any direction is.
+- **A stick** is driven by the finger that came down on its base, wherever it goes while it is down. Its deflection is the finger's offset over the radius, clamped to length 1, processed by the platform's left-stick response ([Analog processing](#analog-processing-dead-zone--stick-gate)). Its `Vector` part adds the processed value and holds past the row's threshold, as `PadStick::Left` does; each direction part holds while the value's component on its axis reaches the row's threshold and contributes as a key does. The threshold is `kStickDirThreshold` unless `withThreshold` overrides it for the row.
+
+A part a control does not have — `Press` on a D-pad, `Up` on a button — and a key no control carries never hold. A row naming a control is an ordinary row: a control stands in as many rows as the game writes, and `unbind` removes one by its key and part.
 
 Two controls that overlap both press. The controls belong to the slot the keyboard feeds, with the fingers; `assignKeyboard(n)` moves them.
 
@@ -684,23 +712,27 @@ Under `WhileTouch`, the default, the controls are drawn while the keyboard slot'
 
 ### `update` and `draw`
 
-`update(in, renderer)` runs in the tick. It reads the canvas and the picture in force (`renderer.canvasBounds()`, `renderer.viewport()`) and the tick's fingers, and decides which controls a finger holds, where each knob is, and whether the controls are shown (`shown()`). The lit control is the one a finger holds — a key that holds the same action lights nothing. `draw(frame, renderer)` runs in the render callback and appends the layer; it draws nothing while the controls are hidden. The platform's sampling and `update` read the fingers through one sampler, so the control a finger drives is the control that lights.
+`update(in, renderer)` runs in the tick. It reads the canvas and the picture in force (`renderer.canvasBounds()`, `renderer.viewport()`) and the tick's fingers, and decides which controls a finger holds, where each knob is, and whether the controls are shown (`shown()`). The lit control is the one a finger holds — a key that holds the same action lights nothing. `draw(frame, renderer)` runs in the render callback and appends the layer; it draws nothing while the controls are hidden. The platform's sampling and `update` read the fingers through one sampler, so what a row reads from a control is what lights.
 
 ### Presets
 
-A preset is the value filled in for a console's picture, the `directional` pattern: the preset supplies the controls and their places, the game supplies the actions, and the result is a value the game edits like one it wrote.
+A preset is the controls filled in for a console's picture and the rows that bind them, the `directional` pattern: the preset supplies the controls, their places and the rows, the game supplies the actions. It answers a `VirtualControlPreset` — `layout`, the `VirtualControls` the game hands to the platform, and `bindings`, the `ActionMap` the game merges into its own with `add` — and both are values the game edits like ones it wrote. A field of the `…Actions` left unnamed binds no row.
 
-| Preset | Picture | Controls (keys) | Actions it takes |
+```cpp
+struct VirtualControlPreset { VirtualControls layout; ActionMap bindings; };
+```
+
+| Preset | Picture | Controls (keys) | Rows its bindings carry |
 |---|---|---|---|
-| `presets::gameBoy(GameBoyActions)` | 160×144 | `dpad`; round `a`, `b`; pills `select`, `start`, labels under them | `up`, `down`, `left`, `right`, `a`, `b`, `select`, `start` |
-| `presets::snes(SnesActions)` | 256×224 | `dpad`; the diamond `x`, `y`, `a`, `b`; shoulder pills `l`, `r`; pills `select`, `start` | `b`, `y`, `select`, `start`, `up`, `down`, `left`, `right`, `a`, `x`, `l`, `r` |
-| `presets::stick(StickActions)` | any | `stick` bottom left; round `a`, `b` bottom right | `move`, `a`, `b` |
+| `presets::gameBoy(GameBoyActions)` | 160×144 | `dpad`; round `a`, `b`; pills `select`, `start`, labels under them | `up` ← `VirtualControl{"dpad", ControlPart::Up}`, and `down`, `left`, `right` likewise; `a` ← `VirtualControl{"a"}`, and `b`, `select`, `start` likewise |
+| `presets::snes(SnesActions)` | 256×224 | `dpad`; the diamond `x`, `y`, `a`, `b`; shoulder pills `l`, `r`; pills `select`, `start` | the four directions on `dpad` as above; `a`, `b`, `x`, `y`, `l`, `r`, `select`, `start` ← the control of the same key |
+| `presets::stick(StickActions)` | any | `stick` bottom left; round `a`, `b` bottom right | `move` ← `VirtualControl{"stick", ControlPart::Vector}`; `a`, `b` ← the control of the same key |
 
 A preset is defined against its console's picture and the placement rule ([rendering.md § The canvas](rendering.md#the-canvas)): the picture sits centered in a wide canvas and at the top of a tall one, so one preset covers every output shape. On a 320×640 phone with the Game Boy Color picture the canvas is `{0, 0, 160, 296}` in portrait — the D-pad, A and B below the picture and the pills along the bottom — and `{-90, 0, 340, 144}` in landscape — the D-pad in the 90 pixels left of the picture, A and B in the room right of it. The SNES shoulders hang under the picture's bottom corners in portrait (`AnchorTo::Picture`) and sit at the canvas's top corners in landscape.
 
 ### Customization
 
-Every field of the value is the game's: move a control by editing its `landscape` and `portrait` places, size it with `scale`, recolor the look, replace a control's drawing with art, add or remove controls, and resubmit the value to the platform — it takes effect at the next pump. The player's customization is the places and scales; the game persists them itself, as it persists its map.
+Every field of the value is the game's: move a control by editing its `landscape` and `portrait` places, size it with `scale`, recolor the look, replace a control's drawing with art, add or remove controls — a control added gets its row with `map.bind` — and resubmit the value to the platform — it takes effect at the next pump. The player's customization is the places and scales; the game persists them itself, as it persists its map.
 
 `examples/virtual_controls/` drives a hero with the three presets on the emulator's screen and, on the desktop, with the mouse.
 
@@ -883,7 +915,7 @@ the whole input→output loop in one object.
 - **Read every finger:** `in.touches()` in the tick — see [Touch](#touch).
 - **Bind a gesture:** a `Gesture::…` source in the row, like a key; `Gesture::Drag` for a stick-shaped read.
 - **Tune a gesture's feel:** build a `TouchResponse` and `platform.touchResponse(...)` — live-swappable like the map.
-- **Put touch controls on the screen:** a `VirtualControls` value — a preset or your own — handed to `platform.virtualControls(...)`, `update` in the tick, `draw` in the render; a finger on a control drives its action like any source — see [Virtual controls](#virtual-controls).
+- **Put touch controls on the screen:** a `VirtualControls` value — a preset's `layout` or your own — handed to `platform.virtualControls(...)`, `update` in the tick, `draw` in the render; a row of the map binds a control as it binds a key, and a preset's `bindings` merge in with `add` — see [Virtual controls](#virtual-controls).
 - **Let the player move or resize the touch controls:** edit each control's `landscape` / `portrait` place and resubmit; persist the places yourself.
 - **Hide the OS cursor while the game draws its own:** `platform.cursorHidden()` in each tick that hides it.
 - **Multiplayer:** assign devices to slots (`assignGamepad` / `assignKeyboard`) and read

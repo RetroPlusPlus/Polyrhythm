@@ -49,7 +49,7 @@ template <ActionLike A>
 
 // A game action by reference: any game enum (or integer id), converted at the surface exactly as every
 // action-keyed API converts it, so a designated-init aggregate carries a game action without templating
-// itself — WindowMovement::trigger (window.h), a virtual control's action (virtual_controls.h).
+// itself — WindowMovement::trigger (window.h), the actions a virtual-controls preset binds (virtual_controls.h).
 // Default-constructed it refers to no action.
 struct ActionRef {
     ActionId id;

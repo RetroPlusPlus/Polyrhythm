@@ -2,11 +2,13 @@
 
 // The virtual controls: touch areas as buttons, a D-pad and a stick, a value the game owns and hands to the platform
 // (SdlPlatform::virtualControls), which places each control in the canvas's pixels by the arrangement the canvas's
-// shape selects — landscape or portrait — and drives the control's action from a finger on it like any source. The
-// game draws the same value with draw(): one sprite layer, the default look drawn by the engine with labels from its
-// glyph set, a control's own art replacing it; shown while the active device is touch. A preset is the value filled
-// in for a console's picture, and every field of it is the developer's to edit; the player's customization is the
-// places and scales, data the game persists.
+// shape selects — landscape or portrait. The value says where each control sits and how it looks; what a control
+// drives is the map's: a control is a source a row of the map names (VirtualControl in input_actions.h), in as many
+// rows as the game writes. The game draws the same value with draw(): one sprite layer, the default look drawn by the
+// engine with labels from its glyph set, a control's own art replacing it; shown while the active device is touch. A
+// preset is the controls filled in for a console's picture and the rows binding them to the caller's actions, and
+// every field of it is the developer's to edit; the player's customization is the places and scales, data the game
+// persists.
 
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +22,7 @@
 #include "retropp/geometry.h"    // Vec2, Vec2i, IntRect, PixelSize, AssetDimensions
 #include "retropp/image.h"       // AtlasId
 #include "retropp/input.h"       // ActionRef, InputState, TouchId
+#include "retropp/input_actions.h"  // ActionMap
 #include "retropp/palette.h"     // Rgba8, PaletteId
 #include "retropp/renderer.h"    // Renderer
 
@@ -66,11 +69,10 @@ struct ControlArt {
     PaletteId       heldPalette{};
 };
 
-// A touch area that holds its action while a finger is on its shape. `label` is drawn on it, or under it when
-// `labelBelow` is set; `drawn == false` leaves it undrawn and still live.
+// A touch area that is held while a finger is on its shape. `label` is drawn on it, or under it when `labelBelow` is
+// set; `drawn == false` leaves it undrawn and still live.
 struct VirtualButton {
     ObjectKey                 key;
-    ActionRef                 action{};
     ControlShape              shape = Disc{};
     std::string               label{};
     bool                      labelBelow = false;
@@ -80,15 +82,10 @@ struct VirtualButton {
     ControlPlace              portrait{};
 };
 
-// A disc of `radius` with a cross on it: a finger off its middle drives one direction in a cardinal sector and two
-// in a diagonal one. `vector`, when bound, takes the unit direction.
+// A disc of `radius` with a cross on it: a finger off its middle holds one direction in a cardinal sector and two in
+// a diagonal one, and its Vector part reads the unit direction.
 struct VirtualDpad {
     ObjectKey                 key;
-    ActionRef                 up{};
-    ActionRef                 down{};
-    ActionRef                 left{};
-    ActionRef                 right{};
-    ActionRef                 vector{};
     int                       radius = 26;
     std::optional<ControlArt> art{};
     ControlPlace              landscape{};
@@ -96,15 +93,11 @@ struct VirtualDpad {
 };
 
 // A base disc of `radius` and a knob of `knobRadius` that follows the finger that came down on the base, wherever it
-// goes. `vector` takes the deflection through the platform's left-stick response; the directions hold past
-// kStickDirThreshold on their axis.
+// goes. Its Vector part reads the deflection through the platform's left-stick response; its directions hold while the
+// deflection's component on their axis reaches the row's threshold (kStickDirThreshold unless withThreshold overrides
+// it).
 struct VirtualStick {
     ObjectKey                 key;
-    ActionRef                 vector{};
-    ActionRef                 up{};
-    ActionRef                 down{};
-    ActionRef                 left{};
-    ActionRef                 right{};
     int                       radius     = 28;
     int                       knobRadius = 12;
     std::optional<ControlArt> art{};
@@ -113,7 +106,7 @@ struct VirtualStick {
     ControlPlace              portrait{};
 };
 
-using VirtualControl = std::variant<VirtualButton, VirtualDpad, VirtualStick>;
+using AnyVirtualControl = std::variant<VirtualButton, VirtualDpad, VirtualStick>;
 
 // The default look's colors: a body, its rim (and the D-pad's cross), a control while a finger holds it, and the
 // labels; `alpha` is the layer's opacity.
@@ -134,14 +127,14 @@ enum class ControlVisibility : std::uint8_t { WhileTouch, Always, Never };
 
 class VirtualControls {
 public:
-    std::vector<VirtualControl> controls;
-    ControlLook                 look{};
-    ControlVisibility           visibility = ControlVisibility::WhileTouch;
-    std::int32_t                z          = 1 << 30;  // the layer's z; the top of an ordinary frame
+    std::vector<AnyVirtualControl> controls;
+    ControlLook                    look{};
+    ControlVisibility              visibility = ControlVisibility::WhileTouch;
+    std::int32_t                   z          = 1 << 30;  // the layer's z; the top of an ordinary frame
 
     // The control whose key is `key`, or nullptr when none is.
-    [[nodiscard]] VirtualControl*       find(std::string_view key) noexcept;
-    [[nodiscard]] const VirtualControl* find(std::string_view key) const noexcept;
+    [[nodiscard]] AnyVirtualControl*       find(std::string_view key) noexcept;
+    [[nodiscard]] const AnyVirtualControl* find(std::string_view key) const noexcept;
 
     // Reads the canvas and the picture in force for the tick (Renderer::canvasBounds, Renderer::viewport) and the
     // tick's fingers — under ControlVisibility::Always the cursor with the left button held — and decides which
@@ -207,9 +200,17 @@ private:
     Raster raster_;
 };
 
+// A preset's answer: the controls placed for a console's picture, and the map rows binding each control's parts to
+// the actions the caller named — the directional pattern. The game hands `layout` to the platform and merges
+// `bindings` into its map with ActionMap::add; a named action with no value (a default-made ActionRef) binds no row.
+struct VirtualControlPreset {
+    VirtualControls layout;    // where each control sits, how it looks, when it shows — the value the platform is handed
+    ActionMap       bindings;  // the rows binding each control's parts to the caller's actions
+};
+
 namespace presets {
 
-// The Game Boy's eight buttons by name, each bound to the caller's action.
+// The Game Boy's eight buttons by name, each row bound to the caller's action.
 struct GameBoyActions {
     ActionRef up{};
     ActionRef down{};
@@ -221,7 +222,7 @@ struct GameBoyActions {
     ActionRef start{};
 };
 
-// The SNES pad's twelve buttons by name, in the pad's shift order, each bound to the caller's action.
+// The SNES pad's twelve buttons by name, in the pad's shift order, each row bound to the caller's action.
 struct SnesActions {
     ActionRef b{};
     ActionRef y{};
@@ -237,7 +238,7 @@ struct SnesActions {
     ActionRef r{};
 };
 
-// A stick and two buttons, each bound to the caller's action.
+// A stick and two buttons, each row bound to the caller's action.
 struct StickActions {
     ActionRef move{};
     ActionRef a{};
@@ -245,15 +246,18 @@ struct StickActions {
 };
 
 // The Game Boy's controls placed for its 160×144 picture: below it on a tall canvas, beside it on a wide one — a
-// D-pad keyed "dpad", the round buttons "a" and "b", the pills "select" and "start" with their labels under them.
-[[nodiscard]] VirtualControls gameBoy(const GameBoyActions& actions);
+// D-pad keyed "dpad", the round buttons "a" and "b", the pills "select" and "start" with their labels under them —
+// and the rows binding the D-pad's four directions and each button's press to the actions named.
+[[nodiscard]] VirtualControlPreset gameBoy(const GameBoyActions& actions);
 
 // The SNES pad's controls placed for its 256×224 picture: a D-pad keyed "dpad", the diamond "x", "y", "a", "b", the
-// shoulders "l" and "r", and the pills "select" and "start".
-[[nodiscard]] VirtualControls snes(const SnesActions& actions);
+// shoulders "l" and "r", and the pills "select" and "start" — and the rows binding the D-pad's four directions and
+// each button's press to the actions named.
+[[nodiscard]] VirtualControlPreset snes(const SnesActions& actions);
 
-// A stick keyed "stick" bottom left and the round buttons "a" and "b" bottom right, for any picture.
-[[nodiscard]] VirtualControls stick(const StickActions& actions);
+// A stick keyed "stick" bottom left and the round buttons "a" and "b" bottom right, for any picture — and the rows
+// binding the stick's Vector part and each button's press to the actions named.
+[[nodiscard]] VirtualControlPreset stick(const StickActions& actions);
 
 }  // namespace presets
 
