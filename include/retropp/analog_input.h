@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "retropp/geometry.h"
@@ -18,6 +20,12 @@ namespace retropp {
 //   • RELATIVE — rawDelta (device motion) and wheel: ACCUMULATE across every event pumped between two
 //     ticks and reset on sampleTick, so no motion is lost even when a host frame produces zero ticks
 //     (a fast spinner flick still registers its full magnitude).
+//
+// Every finger on a touchscreen rides here as a Touch, in viewport pixels, with its edges since the
+// previous tick: a finger that is down is in the list every tick, one lifted since the previous tick
+// appears once with `ended`, and a tap shorter than a tick appears once with `began` and `ended` both
+// set, so a press is never dropped. The first finger on the screen is the pointer: the cursor, the left
+// button and the raw delta follow it.
 
 // A mouse button — the bit index into AnalogInput::mouseHeld.
 enum class MouseButton : std::uint8_t { Left, Right, Middle };
@@ -28,8 +36,29 @@ enum class Stick : std::uint8_t { Left, Right };
 // A gamepad analog trigger. trigger(Trigger) reports its pull in [0, 1] (dead-zoned by the platform).
 enum class Trigger : std::uint8_t { Left, Right };
 
+// A finger's identity while it touches the screen: unique among the fingers in contact. A lifted
+// finger's id may return on a later finger, which is a new finger.
+using TouchId = std::uint64_t;
+
+// Capacity, not a filter: the platform tracks up to 10 fingers at once. A finger that comes down while
+// ten are tracked is not tracked.
+inline constexpr int kMaxTouches = 10;
+
+// One finger on a touchscreen at a tick (see the header comment for the edges).
+struct Touch {
+    TouchId id       = 0;
+    Vec2i   pos{};              // position in VIEWPORT pixels, through the same inversion the cursor uses
+    bool    onScreen = false;   // inside the drawn picture (false in a bar)
+    float   pressure = 0.0f;    // [0, 1], as the hardware reports it
+    bool    began    = false;   // came down since the previous tick
+    bool    ended    = false;   // lifted since the previous tick
+    bool    canceled = false;   // the lift was the system taking the touch; implies ended
+
+    [[nodiscard]] constexpr bool operator==(const Touch&) const noexcept = default;
+};
+
 struct AnalogInput {
-    // ── Pointer (mouse) ──
+    // ── Pointer (the mouse, or the first finger on a touchscreen) ──
     Vec2i cursor{};                // ABSOLUTE position in VIEWPORT pixels (the internal render space)
     bool  cursorOnScreen = false;  // the pointer is inside the drawn viewport (false off it / in a bar)
     float rawDeltaX = 0.0f;        // RELATIVE raw device motion since the last tick (what a spinner
@@ -54,6 +83,11 @@ struct AnalogInput {
     float rawRightX = 0.0f, rawRightY = 0.0f;
     float rawTriggerL = 0.0f, rawTriggerR = 0.0f;
 
+    // ── Touch ──
+    // Every finger on the screen, the first touchCount entries in the order they came down.
+    std::array<Touch, kMaxTouches> touches{};
+    int                            touchCount = 0;
+
     [[nodiscard]] constexpr bool mouseDown(MouseButton b) const noexcept {
         return (mouseHeld & static_cast<std::uint8_t>(1u << static_cast<std::uint8_t>(b))) != 0;
     }
@@ -75,14 +109,50 @@ struct AnalogInput {
         rawLeftX = frame.rawLeftX;   rawLeftY = frame.rawLeftY;
         rawRightX = frame.rawRightX; rawRightY = frame.rawRightY;
         rawTriggerL = frame.rawTriggerL; rawTriggerR = frame.rawTriggerR;
+
+        // Each finger in the frame merges into the entry with its id that has not ended: the position,
+        // onScreen and pressure take the frame's, and the edges are kept. A finger with no such entry is
+        // appended while there is room — an ended entry keeps its id, and a later finger with that id is
+        // a new finger. An entry the frame does not carry stays as it is.
+        for (int f = 0; f < frame.touchCount; ++f) {
+            const Touch& in    = frame.touches[static_cast<std::size_t>(f)];
+            Touch*       entry = nullptr;
+            for (int t = 0; t < touchCount; ++t) {
+                Touch& mine = touches[static_cast<std::size_t>(t)];
+                if (mine.id == in.id && !mine.ended) {
+                    entry = &mine;
+                    break;
+                }
+            }
+            if (entry == nullptr) {
+                if (touchCount < kMaxTouches) touches[static_cast<std::size_t>(touchCount++)] = in;
+                continue;
+            }
+            entry->pos      = in.pos;
+            entry->onScreen = in.onScreen;
+            entry->pressure = in.pressure;
+            entry->began    = entry->began || in.began;
+            entry->ended    = entry->ended || in.ended;
+            entry->canceled = entry->canceled || in.canceled;
+        }
     }
 
     // Zero the relative quantities, keeping the absolutes — called once per tick after the tick has
-    // consumed the accumulated motion, so the next tick's window starts fresh.
+    // consumed the accumulated motion, so the next tick's window starts fresh. A finger's edges belong to
+    // the tick that read them: every ended finger leaves the list and the rest lose `began`.
     constexpr void clearRelatives() noexcept {
         rawDeltaX = 0.0f;
         rawDeltaY = 0.0f;
         wheel     = 0.0f;
+        int kept  = 0;
+        for (int t = 0; t < touchCount; ++t) {
+            Touch entry = touches[static_cast<std::size_t>(t)];
+            if (entry.ended) continue;
+            entry.began                               = false;
+            touches[static_cast<std::size_t>(kept++)] = entry;
+        }
+        for (int t = kept; t < touchCount; ++t) touches[static_cast<std::size_t>(t)] = Touch{};
+        touchCount = kept;
     }
 
     [[nodiscard]] constexpr bool operator==(const AnalogInput&) const noexcept = default;

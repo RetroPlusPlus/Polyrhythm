@@ -10,7 +10,7 @@
 // On the desktop the window opens at a whole multiple of the picture, which both fills cover, and the chrome is
 // its title bar and border. On Android the window is the screen and the picture is drawn inside its safe area,
 // beside the status bar rather than under it; it opens under ScaleMode::Fractional, the default there, and reaches
-// the safe area's edges. The first finger is the mouse, so a tap is the press. The chrome is the system bars, and
+// the safe area's edges. The first finger is the pointer, so a tap is the press. The chrome is the system bars, and
 // the picture grows into the room they leave at the next frame.
 //
 //   S, a press on the lines   switch the fill
