@@ -1726,6 +1726,7 @@ add_library(retroppengine STATIC
     src/input_actions.cpp
     src/source_capture.cpp
     src/touch_recognizer.cpp
+    src/virtual_controls.cpp
     src/typing_keys.cpp
     src/analog_response.cpp
     src/windowed_host.cpp
@@ -1981,6 +1982,7 @@ if(RETROPP_BUILD_TESTS)
         tests/app_lifecycle_test.cpp
         tests/screen_test.cpp
         tests/canvas_test.cpp
+        tests/virtual_controls_test.cpp
         tests/pacing_test.cpp
         tests/geometry_test.cpp
         tests/output_test.cpp
@@ -3193,6 +3195,14 @@ if(RETROPP_BUILD_EXAMPLES)
     # read the canvas's bounds, the picture's rect and the placement. C switches the canvas, P the placement, W the
     # desktop window's shape. Dev-run only; the cases in canvas_test.cpp prove it.
     retropp_add_example(canvas)
+
+    # ── Virtual-controls demo — the engine's on-screen controls driving a hero in the Game Boy Color picture: the
+    # Game Boy preset, the SNES preset on the SNES picture and the stick preset, stepped by a MODE button of the
+    # example's own, placed in the room beside a wide picture and below a tall one and driven by every finger and, on
+    # the desktop, by the mouse with the left button. Two lines read the preset, the scale, the canvas and whether the
+    # controls are shown. + and - scale the controls, W the desktop window's shape, C the canvas, V the visibility.
+    # Dev-run only; the cases in virtual_controls_test.cpp prove it.
+    retropp_add_example(virtual_controls)
 
     # ── Late-frame demo — a square crossing the Game Boy screen one pixel a tick through WindowedHost, for
     # twenty seconds. The host renders one frame per refresh of the display and places the square at the time

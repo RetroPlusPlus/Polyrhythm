@@ -28,17 +28,7 @@ enum class Orientations : std::uint8_t {
 // change what they report, unlike a window-relative cursor position).
 enum class MotionSource : std::uint8_t { Pointer, LeftStick, RightStick, Dpad };
 
-// A game action by reference: any game enum (or integer id), converted at the surface exactly as every
-// action-keyed API converts it. Exists so a designated-init aggregate can carry a `.trigger =
-// Action::Grab` field without templating the aggregate itself. Default-constructed it refers to no
-// action — the state a default WindowMovement carries.
-struct ActionRef {
-    ActionId id;
-
-    constexpr ActionRef() noexcept : id(kMaxActions) {}  // no action
-    template <ActionLike A>
-    constexpr ActionRef(A a) noexcept : id(actionId(a)) {}
-};
+// ActionRef — a game action by reference — is in input.h.
 
 // The automatic-movement declaration — the game action that means "grab the window", and the input
 // sources that drive the window while it is held:

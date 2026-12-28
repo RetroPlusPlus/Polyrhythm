@@ -16,10 +16,12 @@
 #include "retropp/input_actions.h"
 #include "retropp/platform.h"
 #include "retropp/touch_response.h"
+#include "retropp/virtual_controls.h"
 
 namespace retropp {
 
 namespace detail {
+class ControlSampler;
 class SourceCapture;
 class TouchRecognizer;
 class TypingKeys;
@@ -62,6 +64,12 @@ private:
 // getter's 0, when the window has no Metal view (an input-only platform; a backend other than Metal).
 bool setMetalDrawableCount(SDL_Window* window, int count) noexcept;
 int  metalDrawableCount(SDL_Window* window) noexcept;
+
+// The platform's live virtual controls (src/virtual_controls.cpp): setControlSampler replaces `slot` with a sampler
+// holding a copy of `controls`; controlsOf reads back the value `slot` holds, or an empty one. SdlPlatform::
+// virtualControls calls them from this header, so only a program that hands controls to the platform links them.
+void                                 setControlSampler(std::unique_ptr<ControlSampler>& slot, const VirtualControls& controls);
+[[nodiscard]] const VirtualControls& controlsOf(const std::unique_ptr<ControlSampler>& slot) noexcept;
 }
 
 // The production AudioSink: an SDL audio stream on the default playback device. start() opens the
@@ -117,7 +125,8 @@ struct GamepadInfo {
 // platform never filters what a game maps — an action is active whenever any of its bound sources
 // is. While the game declares textInput for the keyboard's slot, a key that types — a character, or
 // Backspace, which the text carries as '\b' — is text: it drives no action until it is released, and
-// every other key, the mouse and every pad still drive their actions.
+// every other key, the mouse and every pad still drive their actions. The virtual controls a game hands over
+// (virtualControls) are sampled beside the map: a finger on a control drives the control's action.
 //
 // On a touchscreen every finger is on the seam, the first finger is the pointer — the cursor, the left
 // button and the raw delta follow it — and a mouse is never a finger; the gestures a map binds are
@@ -241,6 +250,15 @@ public:
     void touchResponse(const TouchResponse& response) { touchResponse_ = response; }
     [[nodiscard]] const TouchResponse& touchResponse() const noexcept { return touchResponse_; }
 
+    // The live virtual controls (virtual_controls.h), handed here like the action map: each pump the platform places
+    // them in the canvas's pixels by the arrangement the canvas's shape selects, tests every finger against them —
+    // and, under ControlVisibility::Always, the pointer with the left button — and drives each pressed control's
+    // action like a row of the map; a finger that came down on a control drives no gesture. With no call there are
+    // no controls, and a program that makes neither call links none of their code. The VirtualControls overload
+    // submits; the argument-free overload reads back what is live. Takes effect at the next pump.
+    void virtualControls(const VirtualControls& controls) { detail::setControlSampler(controlSampler_, controls); }
+    [[nodiscard]] const VirtualControls& virtualControls() const noexcept { return detail::controlsOf(controlSampler_); }
+
     // Device → player-slot routing. Default: everything feeds slot 0 (single-player games never
     // touch this). assignGamepad routes one connected pad (by its SDL instance id, from
     // connectedGamepads) to a slot; assignKeyboard routes the keyboard+mouse unit. Out-of-range
@@ -297,6 +315,8 @@ private:
         bool                     pointer  = false;  // took the pointer when it came down
         std::chrono::nanoseconds downAt{};          // its down event's timestamp (SDL_GetTicksNS's clock)
         std::chrono::nanoseconds endedAt{};         // its lift event's timestamp, the same clock
+        std::optional<std::size_t> control{};       // the control it came down on, while it is down; none when it
+                                                    // came down beside them
     };
 
     // The pointer's most recent source: the mouse polls its position each pump, a finger does not.
@@ -351,6 +371,11 @@ private:
     // published none — viewport_, the startup viewport. The cursor map and the OS hit-test both invert
     // blitRect() into it.
     [[nodiscard]] PixelSize blitViewport() const;
+    // The canvas the virtual controls are placed in: the bounds the renderer published (outputCanvasBounds), or —
+    // before a first publish — the viewport's own rect.
+    [[nodiscard]] IntRect controlCanvas() const;
+    // Whether the virtual controls are live for the fingers: handed over, not empty, and not ControlVisibility::Never.
+    [[nodiscard]] bool controlsLive() const noexcept;
 
     // Start or stop SDL's text input on the window so it matches what the keyboard's slot wants
     // (SDL_StartTextInput / SDL_StopTextInput, called only when the window's state differs).
@@ -364,6 +389,7 @@ private:
     ActionMap            actions_;      // the last-submitted map (a replaceable copy; game owns its value)
     AnalogResponse       analogResponse_;  // the last-submitted analog processing (dead-zone + gate)
     TouchResponse        touchResponse_;   // the last-submitted gesture thresholds
+    std::unique_ptr<detail::ControlSampler> controlSampler_;  // the last-submitted virtual controls; none before a call
     std::vector<OpenPad> pads_;         // every connected pad, each routed to a slot
     bool                 rumbleSent_ = false;  // a rumble call has reached a pad; the destructor then waits for its stop
     int                  keyboardSlot_ = 0;  // the slot the keyboard+mouse unit feeds

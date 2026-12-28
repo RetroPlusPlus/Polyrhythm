@@ -688,6 +688,18 @@ loop.simTick([&](const InputState& in) {
 
 A tick without the call shows the cursor or releases the pointer, so leaving the screen needs nothing more. `pointerCaptured(bool)` and `cursorVisible(bool)` set the same modes outside a tick. See [input.md](input.md#pointer--analog-input).
 
+## Put touch controls on a phone's screen <a id="virtual-controls"></a>
+
+```cpp
+VirtualControls pad = presets::gameBoy({.up = Action::Up, .down = Action::Down, .left = Action::Left, .right = Action::Right,
+                                        .a = Action::A, .b = Action::B, .select = Action::Select, .start = Action::Start});
+platform.virtualControls(pad);                                   // a finger on a control drives its action
+loop.simTick([&](const InputState& in) { pad.update(in, renderer); /* read the actions as from any source */ });
+loop.renderLoop([&] { pad.draw(frame, renderer); renderer.renderFrame(frame); });
+```
+
+The preset places the controls below the picture on a tall screen and beside it on a wide one, and they show while a finger is the active device. See [input.md § Virtual controls](input.md#virtual-controls).
+
 ## Run a routine as original hardware code <a id="run-a-routine"></a>
 
 For the narrow set of routines a native re-implementation cannot reproduce exactly — RNG that reads
