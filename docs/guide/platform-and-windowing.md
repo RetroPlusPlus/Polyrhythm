@@ -52,13 +52,15 @@ public:
     Window& window();                     // the window object
     void    window(const WindowState&);   // aggregate declaration: engaged fields applied, omitted untouched
 
-    // Window / display seam primitives — Window fronts position/size/fullscreen.
+    // Window / display seam primitives — Window fronts position/size/fullscreen/orientations.
     virtual PixelSize drawableSize()      const = 0; // window's physical pixel size, the size the fill covers
     virtual PixelSize windowSize()        const = 0; // the window's size (LOGICAL points); on Android the screen, in pixels
     virtual void      windowSize(PixelSize)     = 0;
     virtual PixelSize usableDisplaySize() const = 0; // display work area (logical), for scale clamping; on Android the safe area
     virtual void      fullscreen(bool)       = 0; // enter/leave OS-native fullscreen; on Android the window is the screen, and reads true
     virtual bool      fullscreen() const      = 0;
+    virtual void      orientations(Orientations) = 0; // which way a phone's screen may turn; recorded on a desktop
+    virtual Orientations orientations() const = 0;
     virtual void      suppressNativeWindowChrome(bool) = 0; // remove/restore the OS title bar + border; on Android the system bars
     virtual bool      suppressNativeWindowChrome() const = 0;
     virtual Vec2i     windowPosition() const = 0;    // the window's top-left (LOGICAL points, signed); on Android the origin
@@ -127,6 +129,8 @@ public:
     PixelSize usableDisplaySize() const override;       // the window's display's usable area (logical)
     void      fullscreen(bool enabled) override;     // native fullscreen (a real macOS Space)
     bool      fullscreen() const override;
+    void      orientations(Orientations kind) override;  // on Android the activity's requested orientation
+    Orientations orientations() const override;
 
     void actions(const ActionMap& map);                    // the game's bindings, replaced wholesale
     const ActionMap& actions() const noexcept;
@@ -179,6 +183,7 @@ public:
     Vec2i     position() const;    void position(Vec2i);      // top-left (LOGICAL points, signed)
     PixelSize size() const;        void size(PixelSize);      // window size (LOGICAL points)
     bool      fullscreen() const;  void fullscreen(bool);     // OS-native fullscreen
+    Orientations orientations() const;  void orientations(Orientations);  // which way a phone's screen may turn
 
     void dragHandles(std::span<const Region>);                // drawn Regions the OS drags the window by
     void dragHandles(std::initializer_list<Region>);          //   ({titleBar} / {titleBar, dockTab})
@@ -202,15 +207,13 @@ struct WindowState {                     // the aggregate declaration — platfo
     std::optional<Vec2i>               position;
     std::optional<PixelSize>           size;
     std::optional<bool>                fullscreen;
+    std::optional<Orientations>        orientations;
     std::optional<std::vector<Region>> dragHandles;
     std::optional<WindowMovement>      autoMove;
 };
 ```
 
-The window is an object on the platform: `platform.window()` returns it, and everything about the
-window — placement, size, fullscreen, drag handles, input-driven movement — reads and writes through
-it (Polyrhythm is single-window by design; multiple windows are separate renderers). Making a
-borderless window fully movable is two lines:
+The window is an object on the platform: `platform.window()` returns it, and everything about the window — placement, size, fullscreen, orientation, drag handles, input-driven movement — reads and writes through it (Polyrhythm is single-window by design; multiple windows are separate renderers). Making a borderless window fully movable is two lines:
 
 ```cpp
 platform.window().dragHandles({titleBar});               // the drawn bar IS the drag handle
@@ -249,13 +252,7 @@ feedback-jitter. `WindowMovement::None` declares the movement off — the getter
 the same state as never declaring (off is the default). The host drives the movement once per frame
 through an internal `update()`; a game never calls it.
 
-**Placement, size, fullscreen — the noun pairs.** `position` is the window's top-left in logical
-points, signed (a window legitimately sits at negative coordinates on a multi-monitor desktop):
-declare it to center on launch, snap, or restore a saved position; read it for where the window
-actually is. `size` is the window's size in logical points — the read reflects user resizes and OS
-clamps. `fullscreen` enters and leaves the OS-native fullscreen. A game that wants to drive movement
-itself reads the inputs and writes `position` per tick — the same drag `autoMove` serves, written by
-hand.
+**Placement, size, fullscreen, orientation — the noun pairs.** `position` is the window's top-left in logical points, signed (a window legitimately sits at negative coordinates on a multi-monitor desktop): declare it to center on launch, snap, or restore a saved position; read it for where the window actually is. `size` is the window's size in logical points — the read reflects user resizes and OS clamps. `fullscreen` enters and leaves the OS-native fullscreen. `orientations` is which way a phone's screen may turn, read as the kind in force; on a desktop the kind is recorded and the window keeps its shape ([§ The window on Android: the screen](#the-window-on-android-the-screen)). A game that wants to drive movement itself reads the inputs and writes `position` per tick — the same drag `autoMove` serves, written by hand.
 
 See `examples/window_drag` (native drag + automatic movement, and a toggle between the automatic
 drag and the same drag hand-written over `position`) and `examples/Numberator` (the painted
@@ -269,7 +266,7 @@ classic-Mac title bar declared draggable).
 // The same lines on every platform; on Android each answers the screen.
 const EngineConfig config{
     .identity = {.organization = "Studio", .application = "game"},
-    .window   = {.orientations = Orientations::Any},  // the screen turns as the device does; Landscape or Portrait holds one kind
+    .window   = {.orientations = Orientations::Any},  // the kind at startup; window().orientations() changes it during play
     .viewport = ViewportResolution::GameBoyColor,
 };
 EngineConfig::setActive(config);
@@ -278,6 +275,7 @@ platform.suppressNativeWindowChrome(true);               // the system bars hide
 platform.window().fullscreen(true);                      // changes nothing: fullscreen() reads true
 const PixelSize usable = platform.usableDisplaySize();   // the safe area's size
 platform.window().size({640, 576});                      // changes nothing; size() reads the screen
+platform.window().orientations(Orientations::Landscape); // the screen turns wide and holds; Any lets it follow the device
 // in a tick: in.cursor(); in.touches();  // the first finger is the pointer; every finger, in the picture's pixels, through the rect inside the safe area
 ```
 
@@ -289,7 +287,7 @@ The fill is `ScaleMode::Fractional` unless a game sets another: the picture is d
 
 The system bars are the window's chrome: `suppressNativeWindowChrome(true)` hides them, and the picture grows into the room they leave at the next frame; `suppressNativeWindowChrome()` reads it; `WindowConfig::suppressNativeWindowChrome` hides them from the first frame; the bars are shown until a game hides them.
 
-The screen turns as the device does, under the device's own rotation lock; `WindowConfig::orientations` holds one kind — `Orientations::Landscape` or `Orientations::Portrait`, either way up — and the default, `Orientations::Any`, follows the device. A rotation lands as a resize: the picture is drawn in the screen's new shape at the next frame, placed by the rule, and the canvas follows it. A picture whose shape changes during play through `Renderer::viewport` is drawn in the screen as it is, placed by the rule.
+The screen turns as the device does, under the device's own rotation lock; `WindowConfig::orientations` holds one kind — `Orientations::Landscape` or `Orientations::Portrait`, either way up — and the default, `Orientations::Any`, follows the device. The config's kind is the one in force when the window opens: `window().orientations(kind)` changes it during play, the screen turning at the next event pump, and `window().orientations()` reads the kind in force. A game that plays in either shape with one player and needs the wide screen with two sets `Orientations::Landscape` when the second player joins and `Orientations::Any` when that player leaves. A rotation lands as a resize: the picture is drawn in the screen's new shape at the next frame, placed by the rule, and the canvas follows it. A picture whose shape changes during play through `Renderer::viewport` is drawn in the screen as it is, placed by the rule.
 
 See `examples/mobile/common/safe_area` (the bordered picture with the window's size, the usable display size and the picture's rect and the fill written on it; a tap on the lines switches the fill, a tap elsewhere hides and shows the chrome).
 
@@ -377,8 +375,8 @@ The timer body is built from three `Platform` methods: `nowMonotonic()` (current
 struct WindowConfig {
     std::string title = "Polyrhythm";   // the window SIZE comes from windowScale × viewport
     bool suppressNativeWindowChrome = false;  // open borderless — no OS title bar/border (from frame one)
-    Orientations orientations = Orientations::Any;  // which way a phone's screen may turn: Any follows the device,
-                                                    // Landscape / Portrait hold that kind; no effect on a desktop
+    Orientations orientations = Orientations::Any;  // the kind at startup: Any follows the device, Landscape /
+                                                    // Portrait hold that kind; window().orientations() changes it
 };
 
 struct EnhancementToggles {        // faithful defaults at a sensible window size
@@ -464,7 +462,7 @@ Threading the fields explicitly still works and overrides the defaults per objec
 `WorkerPool{platform, count}` — so a program that needs two differently-configured objects can still
 construct them directly.
 
-**Dynamic vs startup.** `timing`, `workers` and `window.orientations` are consumed once at construction (startup-only). `viewport` seeds `Renderer::defaultViewport`, and `Renderer::viewport` changes the picture's size during play ([rendering.md](rendering.md#the-internal-viewport-viewportresolution)). `portable` is read each time a store or `userDataDir()` resolves its directory, so every store constructed after `setActive()` follows the placement it published. The action map is runtime-dynamic (`SdlPlatform::actions`). The `enhancements` toggles are read at startup (`windowScale` sizes the initial window in the platform ctor; `sampling`, `scale`, `pixelAspect`, `canvas` and `picturePlacement` seed `Renderer::defaultSamplingMode` / `defaultScaleMode` / `defaultPixelAspect` / `defaultCanvas` / `defaultPicturePlacement`, per-type defaults the renderer reads at construction — not setter calls) and then driven live at runtime — `window().size()` / `window().fullscreen()` on the platform, `samplingMode` / `scaleMode` / `pixelAspect` / `canvas` / `picturePlacement` on the renderer. `interpolation` and `evaluationGrid` are seeded the same way (`Renderer::defaultInterpolation` / `defaultEvaluationGrid`).
+**Dynamic vs startup.** `timing` and `workers` are consumed once at construction (startup-only). `window.orientations` seeds the kind in force, and `window().orientations()` changes it during play. `viewport` seeds `Renderer::defaultViewport`, and `Renderer::viewport` changes the picture's size during play ([rendering.md](rendering.md#the-internal-viewport-viewportresolution)). `portable` is read each time a store or `userDataDir()` resolves its directory, so every store constructed after `setActive()` follows the placement it published. The action map is runtime-dynamic (`SdlPlatform::actions`). The `enhancements` toggles are read at startup (`windowScale` sizes the initial window in the platform ctor; `sampling`, `scale`, `pixelAspect`, `canvas` and `picturePlacement` seed `Renderer::defaultSamplingMode` / `defaultScaleMode` / `defaultPixelAspect` / `defaultCanvas` / `defaultPicturePlacement`, per-type defaults the renderer reads at construction — not setter calls) and then driven live at runtime — `window().size()` / `window().fullscreen()` on the platform, `samplingMode` / `scaleMode` / `pixelAspect` / `canvas` / `picturePlacement` on the renderer. `interpolation` and `evaluationGrid` are seeded the same way (`Renderer::defaultInterpolation` / `defaultEvaluationGrid`).
 
 ```cpp
 EngineConfig config{

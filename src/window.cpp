@@ -49,6 +49,14 @@ void Window::fullscreen(bool enabled) {
     platform_.fullscreen(enabled);
 }
 
+Orientations Window::orientations() const { return platform_.orientations(); }
+
+void Window::orientations(Orientations kind) {
+    if (lastOrientations_ == kind) return;
+    lastOrientations_ = kind;
+    platform_.orientations(kind);
+}
+
 void Window::dragHandles(std::span<const Region> regions) {
     dragRegions_.assign(regions.begin(), regions.end());
 }

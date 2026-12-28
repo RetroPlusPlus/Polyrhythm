@@ -251,12 +251,20 @@ public:
     void move(TouchId id, float x, float y) { find(id).pos = Vec2{x, y}; }
     void up(TouchId id) { lift(id, false); }
     void cancel(TouchId id) { lift(id, true); }
+    // A lift stamped at `ms`, ahead of the update that reads it — a pump that runs late.
+    void upAt(TouchId id, int ms) {
+        lift(id, false);
+        find(id, /*ended=*/true).endedAt = std::chrono::milliseconds{ms};
+    }
 
     // Sets the time the next down is stamped with and the update runs at.
     void at(int ms) { at_ = ms; }
 
     void update(int ms) {
         at_ = ms;
+        for (detail::FingerSample& s : live_) {
+            if (s.ended && s.endedAt < std::chrono::nanoseconds{0}) s.endedAt = std::chrono::milliseconds{ms};
+        }
         recognizer_.update(live_, std::chrono::milliseconds{ms}, response_);
         std::erase_if(live_, [](const detail::FingerSample& s) { return s.ended; });
         for (detail::FingerSample& s : live_) s.began = false;
@@ -269,14 +277,16 @@ public:
     [[nodiscard]] float pinch() const { return recognizer_.pinch(); }
 
 private:
-    detail::FingerSample& find(TouchId id) {
+    detail::FingerSample& find(TouchId id, bool ended = false) {
         return *std::find_if(live_.begin(), live_.end(),
-                             [&](const detail::FingerSample& s) { return s.id == id && !s.ended; });
+                             [&](const detail::FingerSample& s) { return s.id == id && s.ended == ended; });
     }
+    // A lift with no stamp of its own is stamped at the update that reads it.
     void lift(TouchId id, bool canceled) {
         detail::FingerSample& s = find(id);
         s.ended                 = true;
         s.canceled              = canceled;
+        s.endedAt               = std::chrono::nanoseconds{-1};
         if (pointer_ == id) pointer_.reset();
     }
 
@@ -326,6 +336,62 @@ TEST(TouchGestures, ATapIsALiftWithinTheSlopBeforeTheLongPressTime) {
     EXPECT_EQ(f.edges(), detail::gestureBit(Gesture::Tap));
     f.update(116);
     EXPECT_FALSE(f.edge(Gesture::Tap));  // reported once
+}
+
+TEST(TouchGestures, ALiftIsJudgedAtItsOwnTimeNotAtTheUpdate) {
+    // Down at 0 and up at 100, read together by an update that runs at 1000: a Tap, and no long press.
+    Fingers f;
+    f.down(1, 100, 100);
+    f.upAt(1, 100);
+    f.update(1000);
+    EXPECT_EQ(f.edges(), detail::gestureBit(Gesture::Tap));
+    EXPECT_FALSE(f.level(Gesture::LongPress));
+
+    // Down read at 2000, up at 2100, the update reading the lift at 3000: a Tap.
+    f.at(2000);
+    f.down(2, 100, 100);
+    f.update(2000);
+    f.upAt(2, 2100);
+    f.update(3000);
+    EXPECT_TRUE(f.edge(Gesture::Tap));
+
+    // Down at 4000 and up at 4500, 500 ms, past the 400 ms long press: no Tap.
+    f.at(4000);
+    f.down(3, 100, 100);
+    f.upAt(3, 4500);
+    f.update(4500);
+    EXPECT_FALSE(f.edge(Gesture::Tap));
+
+    // A Tap's time for a DoubleTap is its lift's: lifted at 5100 and read at 5600, the next down at 5700 is 600 ms
+    // after it — a second Tap, no DoubleTap.
+    {
+        Fingers g;
+        g.at(5000);
+        g.down(4, 100, 100);
+        g.upAt(4, 5100);
+        g.update(5600);
+        ASSERT_TRUE(g.edge(Gesture::Tap));
+        g.at(5700);
+        g.down(5, 100, 100);
+        g.up(5);
+        g.update(5750);
+        EXPECT_TRUE(g.edge(Gesture::Tap));
+        EXPECT_FALSE(g.edge(Gesture::DoubleTap));
+    }
+
+    // Two fingers down at 0 and 50 and lifted at 150 and 200, read by an update at 1000: a TwoFingerTap.
+    {
+        Fingers g;
+        g.down(1, 100, 100);
+        g.update(0);
+        g.at(50);
+        g.down(2, 200, 100);
+        g.update(50);
+        g.upAt(1, 150);
+        g.upAt(2, 200);
+        g.update(1000);
+        EXPECT_TRUE(g.edge(Gesture::TwoFingerTap));
+    }
 }
 
 TEST(TouchGestures, LeavingTheSlopIsNotATap) {

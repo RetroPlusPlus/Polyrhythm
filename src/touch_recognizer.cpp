@@ -95,14 +95,14 @@ void TouchRecognizer::update(std::span<const FingerSample> fingers, std::chrono:
         } else {
             if (s.began) tappedWithinTheUpdate = true;
             if (t->pointer && t->alone && !t->leftSlop && !t->longPressed &&
-                now - t->downAt < response.longPress) {
+                s.endedAt - t->downAt < response.longPress) {
                 edges_ |= gestureBit(Gesture::Tap);
                 if (lastTapAt_ && t->downAt - *lastTapAt_ <= response.doubleTap &&
                     distance(t->down, lastTapPos_) <= response.tapSlop) {
                     edges_ |= gestureBit(Gesture::DoubleTap);
                     lastTapAt_.reset();
                 } else {
-                    lastTapAt_  = now;
+                    lastTapAt_  = s.endedAt;
                     lastTapPos_ = t->pos;
                 }
             }
@@ -113,7 +113,7 @@ void TouchRecognizer::update(std::span<const FingerSample> fingers, std::chrono:
             if (!twoFinger_->second) {
                 twoFinger_.reset();  // the first finger lifted alone
             } else if (twoFinger_->lifted == 2) {
-                if (!twoFinger_->spoiled && now - twoFinger_->firstDown <= response.longPress) {
+                if (!twoFinger_->spoiled && s.endedAt - twoFinger_->firstDown <= response.longPress) {
                     edges_ |= gestureBit(Gesture::TwoFingerTap);
                 }
                 twoFinger_.reset();

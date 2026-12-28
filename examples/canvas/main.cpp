@@ -9,18 +9,21 @@
 // finger and the mouse with its left button held hit-test them in the same pixels as the picture, negative left of
 // or above it: a press on an arm of the cross steers the square that way, a press on the disc between two arms
 // steers it both ways at once, A holds it at double speed, B puts it back in the middle, and an arm or a button
-// brightens while it is held. Three lines at the canvas's top-left corner read the canvas's bounds, the picture's
-// rect in output pixels and the placement, and print to the console whenever they change.
+// brightens while it is held. Four lines at the canvas's top-left corner read the canvas's bounds, the picture's
+// rect in output pixels, the placement and the orientation, and print to the console whenever they change.
 //
 // C switches the canvas between the output and the picture alone (Canvas::Picture): under the picture alone the
 // room is bars, the controls are not drawn, and the cursor and a finger read the picture's nearest edge. P steps
-// the placement through Auto, Center, Top and an exact origin at the output's corner. On the desktop the window
-// opens wide, and W switches it between wide and tall. On Android the window is the screen and turns as the device
-// does.
+// the placement through Auto, Center, Top and an exact origin at the output's corner. O steps the orientation through
+// Any, Landscape and Portrait with window().orientations(): on Android the window is the screen, and under Any it
+// turns as the device does, while Landscape or Portrait turns it to that kind and holds it; on the desktop the line
+// reads the kind and the window keeps its shape. On the desktop the window opens wide, and W switches it between
+// wide and tall.
 //
 //   D-pad / A / B    the controls (a finger, or the mouse with the left button)
 //   C                the canvas: the output / the picture alone
 //   P                the placement: Auto, Center, Top, at(0, 0)
+//   O                the orientation: Any, Landscape, Portrait
 //   W                the window: wide / tall (desktop)
 //   Escape           quit
 
@@ -174,7 +177,7 @@ std::vector<std::uint8_t> artAtlas() {
     return atlas;
 }
 
-enum class Action : std::uint8_t { Canvas, Placement, Window, Quit };
+enum class Action : std::uint8_t { Canvas, Placement, Orientation, Window, Quit };
 
 // The controls, placed each tick in canvas pixels.
 enum class Control : std::uint8_t { Up, Down, Left, Right, A, B };
@@ -240,6 +243,15 @@ const char* placementName(PicturePlacement p) {
     return "";
 }
 
+const char* orientationName(Orientations o) {
+    switch (o) {
+        case Orientations::Any: return "ANY";
+        case Orientations::Landscape: return "LANDSCAPE";
+        case Orientations::Portrait: return "PORTRAIT";
+    }
+    return "";
+}
+
 std::string describe(IntRect r) {
     return std::to_string(r.x) + "," + std::to_string(r.y) + " " + std::to_string(r.width) + "X" +
            std::to_string(r.height);
@@ -263,6 +275,7 @@ int main() {
     platform.actions(ActionMap{
         {Action::Canvas, {SDL_SCANCODE_C}},
         {Action::Placement, {SDL_SCANCODE_P}},
+        {Action::Orientation, {SDL_SCANCODE_O}},
         {Action::Window, {SDL_SCANCODE_W}},
         {Action::Quit, {SDL_SCANCODE_ESCAPE}},
     });
@@ -303,7 +316,10 @@ int main() {
     std::array<bool, kControls> held{};
     int         squareX = kPicture.width / 2 - kTile / 2;
     int         squareY = kPicture.height / 2 - kTile / 2;
-    std::string lines[3];
+    constexpr std::array<Orientations, 3> kOrientations{Orientations::Any, Orientations::Landscape,
+                                                        Orientations::Portrait};
+    std::size_t orientation = 0;
+    std::string lines[4];
     std::string printed;
 
     loop.simTick([&](const InputState& in) {
@@ -314,6 +330,10 @@ int main() {
         if (in.justPressed(Action::Placement)) {
             placement = (placement + 1) % kPlacements.size();
             renderer.picturePlacement(kPlacements[placement]);
+        }
+        if (in.justPressed(Action::Orientation)) {
+            orientation = (orientation + 1) % kOrientations.size();
+            platform.window().orientations(kOrientations[orientation]);
         }
 #if !defined(__ANDROID__)
         if (in.justPressed(Action::Window)) {
@@ -349,7 +369,8 @@ int main() {
         lines[0] = "CANVAS " + describe(bounds);
         lines[1] = "PICTURE " + describe(outputRect());
         lines[2] = std::string("PLACEMENT ") + placementName(kPlacements[placement]);
-        const std::string status = lines[0] + "  " + lines[1] + "  " + lines[2];
+        lines[3] = std::string("ORIENTATION ") + orientationName(platform.window().orientations());
+        const std::string status = lines[0] + "  " + lines[1] + "  " + lines[2] + "  " + lines[3];
         if (status != printed) {
             printed = status;
             std::printf("%s\n", status.c_str());
@@ -434,12 +455,12 @@ int main() {
         fill("button-b", ShapePoints::circle(pt(layout.b.x, layout.b.y), static_cast<float>(kButton)),
              held[static_cast<std::size_t>(Control::B)] ? kButtonHeld : kButtonRest);
 
-        // The three lines at the canvas's top-left corner: tile (0, 0) of the text map lands on the corner when the
+        // The four lines at the canvas's top-left corner: tile (0, 0) of the text map lands on the corner when the
         // layer scrolls by the corner's negative.
         const int textCols = 24;
-        textCells.assign(static_cast<std::size_t>(textCols * 3),
+        textCells.assign(static_cast<std::size_t>(textCols * 4),
                          TileCell{.atlas = text, .tile = kTextBlank, .palette = textPal});
-        for (int row = 0; row < 3; ++row) {
+        for (int row = 0; row < 4; ++row) {
             int col = 0;
             for (const char c : lines[static_cast<std::size_t>(row)]) {
                 if (col >= textCols) break;
@@ -452,7 +473,7 @@ int main() {
                                          .size    = kPicture.size(),
                                          .scroll  = LayerScroll{-bounds.x - 2, -bounds.y - 2},
                                          .content = TileContent{.widthInTiles  = textCols,
-                                                                .heightInTiles = 3,
+                                                                .heightInTiles = 4,
                                                                 .cells = std::span<const TileCell>(textCells),
                                                                 .wrap  = TileWrap::Blank}});
 
@@ -460,8 +481,8 @@ int main() {
     });
 
     std::printf("Canvas: the room beside the picture is drawn and touched like the picture. The D-pad steers the "
-                "square, A doubles its speed, B centers it; C switches the canvas, P the placement, W the window's "
-                "shape; Escape quits.\n");
+                "square, A doubles its speed, B centers it; C switches the canvas, P the placement, O the "
+                "orientation, W the window's shape; Escape quits.\n");
     WindowedHost{loop, platform}.run();
     return 0;
 }

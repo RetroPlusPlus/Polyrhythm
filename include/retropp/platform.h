@@ -165,6 +165,14 @@ public:
     // Whether the platform is currently in fullscreen.
     [[nodiscard]] virtual bool fullscreen() const = 0;
 
+    // Seam primitive behind Window::orientations — which way a phone's screen may turn. The set takes the kind to
+    // the OS: on Android Any follows the device under its own rotation lock, and Landscape or Portrait turns the
+    // screen to that kind and holds it, either way up. The read reports the kind in force, seeded from
+    // WindowConfig::orientations. On a desktop the kind is recorded and the window is unchanged. The developer
+    // surface is window().orientations().
+    virtual void orientations(Orientations kind) = 0;
+    [[nodiscard]] virtual Orientations orientations() const = 0;
+
     // Suppress (or restore) the native OS window chrome — the title bar / border / decorations the
     // operating system draws around the window. For an app that draws its own chrome (a custom
     // draggable title bar), true removes the OS decorations that would otherwise stack underneath it.
@@ -178,7 +186,7 @@ public:
     [[nodiscard]] virtual bool suppressNativeWindowChrome() const = 0;
 
     // ── The window surface ────────────────────────────────────────────────────────
-    // The one window, as an object: noun setter/getter pairs for position/size/fullscreen, the drawn
+    // The one window, as an object: noun setter/getter pairs for position/size/fullscreen/orientations, the drawn
     // drag handles, and the automatic movement. See window.h for the full surface.
     [[nodiscard]] Window& window() noexcept { return window_; }
 
@@ -188,6 +196,7 @@ public:
         if (s.position) window_.position(*s.position);
         if (s.size) window_.size(*s.size);
         if (s.fullscreen) window_.fullscreen(*s.fullscreen);
+        if (s.orientations) window_.orientations(*s.orientations);
         if (s.dragHandles) {
             window_.dragHandles(std::span<const Region>{s.dragHandles->data(), s.dragHandles->size()});
         }

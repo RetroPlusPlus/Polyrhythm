@@ -207,7 +207,7 @@ With `Canvas::Output` the frame reaches the output's edges. The canvas is the wh
 ```cpp
 EngineConfig config{
     .identity     = {.organization = "Studio", .application = "game"},
-    .window       = {.orientations = Orientations::Any},            // the default: a phone turns as the device does
+    .window       = {.orientations = Orientations::Any},            // the default at startup: a phone turns as the device does
     .viewport     = ViewportResolution::GameBoyColor,
     .enhancements = {.canvas           = Canvas::Output,            // the default is Canvas::Picture
                      .picturePlacement = PicturePlacement::Auto},   // the default: centered wide, at the top tall
@@ -236,9 +236,9 @@ loop.simTick([&](const InputState& in) {
 
 **Capture.** Under `Canvas::Output`, `captureOutput` returns the canvas: the room drawn, the picture where the placement puts it, the undrawn canvas black. `captureViewport` composes the viewport alone under either canvas.
 
-**Orientation.** On Android the screen turns as the device does; each rotation lands as a resize, and the next frame's canvas and placement follow the screen's new shape. `WindowConfig::orientations` holds a game to one kind ([platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen)).
+**Orientation.** On Android the screen turns as the device does; each rotation lands as a resize, and the next frame's canvas and placement follow the screen's new shape. `WindowConfig::orientations` holds a game to one kind from startup, and `window().orientations(kind)` changes the kind during play ([platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen)).
 
-**Switching.** `config.enhancements.canvas` seeds `Renderer::defaultCanvas` through `setActive()`; `renderer.canvas(…)` switches it from the next frame, which composes into targets of the new size and releases every `// @retropp:history` stage's retained image, as a change of viewport does. `examples/canvas` shows it: a D-pad and two buttons in the room beside a Game Boy Color picture, placed from `canvasBounds()` each tick and driven by a finger or the mouse; `C` switches the canvas and `P` steps the placement.
+**Switching.** `config.enhancements.canvas` seeds `Renderer::defaultCanvas` through `setActive()`; `renderer.canvas(…)` switches it from the next frame, which composes into targets of the new size and releases every `// @retropp:history` stage's retained image, as a change of viewport does. `examples/canvas` shows it: a D-pad and two buttons in the room beside a Game Boy Color picture, placed from `canvasBounds()` each tick and driven by a finger or the mouse; `C` switches the canvas, `P` steps the placement and `O` steps the orientation.
 
 ## Pixel aspect: `PixelAspect`
 

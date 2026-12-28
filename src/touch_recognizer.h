@@ -48,12 +48,14 @@ struct FingerSample {
     bool                     canceled = false;  // the lift was the system taking the touch; implies ended
     bool                     pointer  = false;  // the finger took the pointer when it came down
     std::chrono::nanoseconds downAt{};          // when it came down, on the clock `now` is read from
+    std::chrono::nanoseconds endedAt{};         // when it lifted, on the same clock; read when `ended`
 };
 
 class TouchRecognizer {
 public:
     // One pump: every finger down or lifted in it, in the order they came down, at time `now`, under the
-    // live thresholds. Replaces the edges of the previous update.
+    // live thresholds. A lift is judged at its own time, endedAt, so a pump that runs late reports the tap a
+    // finger made before it. Replaces the edges of the previous update.
     void update(std::span<const FingerSample> fingers, std::chrono::nanoseconds now,
                 const TouchResponse& response);
 

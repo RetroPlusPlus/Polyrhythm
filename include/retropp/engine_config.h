@@ -12,6 +12,7 @@
 #include "retropp/output.h"     // SamplingMode, ScaleMode, PixelAspect, Canvas
 #include "retropp/timing.h"     // TimingProfile
 #include "retropp/viewport.h"   // ViewportResolution
+#include "retropp/window.h"     // Orientations
 
 namespace retropp {
 
@@ -21,13 +22,8 @@ namespace retropp {
 // display — see EnhancementToggles below.
 //
 // `orientations` is which way the screen may turn on a phone: Any follows the device under its own rotation lock;
-// Landscape or Portrait holds that kind, either way up. On a desktop it has no effect.
-enum class Orientations : std::uint8_t {
-    Any,        // the screen turns as the device does — the default
-    Landscape,  // wider than tall, either way up
-    Portrait,   // taller than wide, either way up
-};
-
+// Landscape or Portrait holds that kind, either way up. It is the kind in force when the window opens, and
+// window().orientations() changes it during play. On a desktop the kind is recorded and the window is unchanged.
 struct WindowConfig {
     std::string title = "Polyrhythm";
 
@@ -40,7 +36,7 @@ struct WindowConfig {
     // chrome is the system bars, hidden from the first frame.
     bool suppressNativeWindowChrome = false;
 
-    Orientations orientations = Orientations::Any;  // which way a phone's screen may turn; no effect on a desktop
+    Orientations orientations = Orientations::Any;  // the kind in force at startup; window().orientations() changes it
 };
 
 // Presentation-enhancement settings — every user-opt-in enhancement, defaulted so a default config
@@ -89,7 +85,8 @@ struct EnhancementToggles {
 //     pixelAspect seeded the same way and overridable via Renderer::scaleMode / Renderer::pixelAspect, canvas and
 //     picturePlacement seeded by setActive() and overridable via Renderer::canvas / Renderer::picturePlacement, and
 //     viewport seeded from config by setActive() (Renderer::defaultViewport) and changed during play via
-//     Renderer::viewport. window.orientations is startup-only, consumed at construction.
+//     Renderer::viewport. window.orientations seeds the kind in force; window().orientations() changes it during
+//     play.
 struct EngineConfig {
     // The application's identity (app_identity.h) — REQUIRED, and the FIRST member: identity is a
     // typed, first-class field and leads the aggregate, the same law as ObjectKey on every drawable.

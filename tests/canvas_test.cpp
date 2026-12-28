@@ -14,12 +14,13 @@
 //
 // CanvasSdl drives an input-only SdlPlatform on SDL's dummy video driver: under Canvas::Output a finger and the
 // cursor beside the picture read their canvas position, and under Canvas::Picture the same finger is clamped to
-// the picture's edge.
+// the picture's edge; the window's orientation reads the config's kind and each kind set during play, through the
+// setter and through the WindowState declaration, with the desktop window's size unchanged.
 //
 // CanvasAndroid asserts the screen's answers — the canvas covering the safe area, a wide picture at the top of a
-// portrait screen, a declared orientation turning the screen — which exist on Android alone; on the desktop the
-// window is not the screen, and these cases skip. Android has one window: each case makes its own platform and
-// destroys it before the next.
+// portrait screen, a declared orientation turning the screen, a kind set during play turning it and Any letting it
+// follow the device — which exist on Android alone; on the desktop the window is not the screen, and these cases
+// skip. Android has one window: each case makes its own platform and destroys it before the next.
 #include <gtest/gtest.h>
 
 #include <array>
@@ -484,6 +485,29 @@ TEST(CanvasSdl, TheCursorBesideThePictureIsUnclampedUnderOutput) {
     EXPECT_FALSE(analog(*platform).cursorOnScreen);
 }
 
+TEST(CanvasSdl, TheOrientationIsSeededByTheConfigAndChangesDuringPlay) {
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+    {
+        const std::unique_ptr<SdlPlatform> platform = detail::SdlPlatformTestAccess::inputOnly(
+            EngineConfig{.window = {.orientations = Orientations::Landscape}});
+        Window&         window = platform->window();
+        const PixelSize size   = platform->windowSize();
+        EXPECT_EQ(window.orientations(), Orientations::Landscape);
+        window.orientations(Orientations::Portrait);
+        EXPECT_EQ(window.orientations(), Orientations::Portrait);
+        EXPECT_EQ(platform->windowSize(), size);
+        window.orientations(Orientations::Any);
+        EXPECT_EQ(window.orientations(), Orientations::Any);
+        EXPECT_EQ(platform->windowSize(), size);
+        platform->window(WindowState{.orientations = Orientations::Portrait});
+        EXPECT_EQ(window.orientations(), Orientations::Portrait);
+        platform->window(WindowState{.orientations = Orientations::Any});
+        EXPECT_EQ(window.orientations(), Orientations::Any);
+        EXPECT_EQ(platform->windowSize(), size);
+    }
+    EXPECT_EQ(inputOnlyPlatform()->window().orientations(), Orientations::Any);
+}
+
 // ── CanvasAndroid ─────────────────────────────────────────────────────────────────────────────────────
 
 [[maybe_unused]] constexpr const char* kNotTheScreen =
@@ -601,6 +625,38 @@ TEST(CanvasAndroid, ADeclaredLandscapeTurnsTheScreen) {
         const PixelSize size = platform->windowSize();
         return size.height > size.width;
     })) << "the window stayed " << platform->windowSize().width << "x" << platform->windowSize().height;
+}
+
+TEST(CanvasAndroid, ALiveKindTurnsTheScreenAndALiveAnyLetsItFollow) {
+#if !defined(__ANDROID__)
+    GTEST_SKIP() << kNotTheScreen;
+#endif
+    const std::unique_ptr<SdlPlatform> platform = detail::SdlPlatformTestAccess::inputOnly(
+        EngineConfig{.window = {.orientations = Orientations::Any}, .viewport = ViewportResolution::GameBoyColor});
+    const auto shape = [&] {
+        const PixelSize size = platform->windowSize();
+        return std::to_string(size.width) + "x" + std::to_string(size.height);
+    };
+    const auto wide = [&] {
+        const PixelSize size = platform->windowSize();
+        return size.width > size.height;
+    };
+    const auto tall = [&] {
+        const PixelSize size = platform->windowSize();
+        return size.height > size.width;
+    };
+    const PixelSize start = settledSize(*platform);
+    ASSERT_GT(start.height, start.width) << "the screen started at " << shape();
+
+    platform->window().orientations(Orientations::Landscape);
+    EXPECT_TRUE(pumpUntil(*platform, nullptr, wide)) << "after Landscape the window stayed " << shape();
+
+    platform->window().orientations(Orientations::Any);
+    EXPECT_TRUE(pumpUntil(*platform, nullptr, tall)) << "after Any the window stayed " << shape();
+
+    platform->window().orientations(Orientations::Portrait);
+    const PixelSize held = settledSize(*platform);
+    EXPECT_GT(held.height, held.width) << "after Portrait the window read " << shape();
 }
 
 }  // namespace

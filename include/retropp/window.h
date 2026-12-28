@@ -15,6 +15,13 @@ namespace retropp {
 
 class Platform;
 
+// Which way a phone's screen may turn (Window::orientations, WindowConfig::orientations).
+enum class Orientations : std::uint8_t {
+    Any,        // the screen turns as the device does — the default
+    Landscape,  // wider than tall, either way up
+    Portrait,   // taller than wide, either way up
+};
+
 // The vector-capable input units an automatic window drag can read. A stick contributes its processed
 // analog deflection, the d-pad its digital unit vector, the pointer its raw device delta — all
 // window-independent quantities, so following them never feedback-jitters (moving the window does not
@@ -59,6 +66,7 @@ struct WindowState {
     std::optional<Vec2i>               position;
     std::optional<PixelSize>           size;
     std::optional<bool>                fullscreen;
+    std::optional<Orientations>        orientations = {};
     std::optional<std::vector<Region>> dragHandles;
     std::optional<WindowMovement>      autoMove;
 };
@@ -113,6 +121,13 @@ public:
     [[nodiscard]] bool fullscreen() const;
     void fullscreen(bool enabled);
 
+    // Which way a phone's screen may turn: Any follows the device under its own rotation lock; Landscape or Portrait
+    // turns the screen to that kind and holds it, either way up, from the next event pump. orientations() reads the
+    // kind in force — the config's at startup (WindowConfig::orientations). On a desktop the kind is recorded and
+    // the window is unchanged.
+    [[nodiscard]] Orientations orientations() const;
+    void orientations(Orientations kind);
+
     // Declare the drag handles: an array of drawn Regions; a mouse press inside any of them drags the
     // window via the OS. One call declares the whole set ({titleBar} — or {titleBar, dockTab} for
     // several handles) and replaces the previous set; an empty set clears it. The regions' shapes are
@@ -154,6 +169,7 @@ private:
     std::optional<Vec2i>          lastPosition_;    // last value set through position(Vec2i) — the diff base
     std::optional<PixelSize>      lastSize_;        // last value set through size(PixelSize)
     std::optional<bool>           lastFullscreen_;  // last value set through fullscreen(bool)
+    std::optional<Orientations>   lastOrientations_;  // last value set through orientations(Orientations)
     Vec2                          moveRemainder_{};  // sub-point motion carried between frames
 };
 

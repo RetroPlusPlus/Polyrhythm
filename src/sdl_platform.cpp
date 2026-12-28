@@ -22,6 +22,9 @@
 #include <utility>
 
 #if defined(__ANDROID__)
+#include <SDL3/SDL_system.h>  // SDL_GetAndroidJNIEnv, SDL_GetAndroidActivity
+#include <jni.h>
+
 #include "app_lifecycle.h"
 #endif
 
@@ -123,6 +126,48 @@ void holdContentsAtTopLeftWhileResizing(SDL_Window* window) noexcept {
     (void)window;
 #endif
 }
+
+#if defined(__ANDROID__)
+// The kind as SDL's orientation hint names it: both landscape values, or both portrait values; Any names none, and
+// with the window resizable SDL's activity then asks for every orientation under the device's rotation lock.
+const char* orientationHint(Orientations kind) noexcept {
+    switch (kind) {
+        case Orientations::Landscape: return "LandscapeLeft LandscapeRight";
+        case Orientations::Portrait:  return "Portrait PortraitUpsideDown";
+        case Orientations::Any:       break;
+    }
+    return "";
+}
+
+// The kind as Android's ActivityInfo names the request: the values SDL's activity derives from the hint above on a
+// resizable window.
+constexpr int kScreenOrientationUserLandscape = 11;  // ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
+constexpr int kScreenOrientationUserPortrait  = 12;  // ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+constexpr int kScreenOrientationFullUser      = 13;  // ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+
+int screenOrientation(Orientations kind) noexcept {
+    switch (kind) {
+        case Orientations::Landscape: return kScreenOrientationUserLandscape;
+        case Orientations::Portrait:  return kScreenOrientationUserPortrait;
+        case Orientations::Any:       break;
+    }
+    return kScreenOrientationFullUser;
+}
+
+// Asks the activity for the kind through Activity.setRequestedOrientation, the call SDL's activity makes for it when
+// the window opens. The screen turns at the next event pump.
+void requestScreenOrientation(Orientations kind) noexcept {
+    auto* const env      = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+    auto* const activity = static_cast<jobject>(SDL_GetAndroidActivity());
+    if (env == nullptr || activity == nullptr) return;
+    const jclass    cls    = env->GetObjectClass(activity);
+    const jmethodID method = env->GetMethodID(cls, "setRequestedOrientation", "(I)V");
+    if (method != nullptr) env->CallVoidMethod(activity, method, screenOrientation(kind));
+    if (env->ExceptionCheck()) env->ExceptionClear();  // a refused request leaves the screen as it was
+    env->DeleteLocalRef(cls);
+    env->DeleteLocalRef(activity);
+}
+#endif
 }  // namespace
 
 SdlPlatform::SdlPlatform(const EngineConfig& config) : SdlPlatform(config, Devices::All) {}
@@ -179,15 +224,12 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
         flags |= SDL_WINDOW_BORDERLESS;
         chromeSuppressed_ = true;
     }
+    orientations_ = config.window.orientations;
 #if defined(__ANDROID__)
     // On Android a resizable window asks for every orientation under the device's own rotation lock, and the
     // hint, set only for a declared kind, holds that kind either way up.
     flags |= SDL_WINDOW_RESIZABLE;
-    if (config.window.orientations == Orientations::Landscape) {
-        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
-    } else if (config.window.orientations == Orientations::Portrait) {
-        SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait PortraitUpsideDown");
-    }
+    if (orientations_ != Orientations::Any) SDL_SetHint(SDL_HINT_ORIENTATIONS, orientationHint(orientations_));
 #endif
     window_ = SDL_CreateWindow(config.window.title.c_str(), vp.width * scale, vp.height * scale, flags);
     if (!window_) {
@@ -573,6 +615,7 @@ void SdlPlatform::fingerEvent(const SDL_TouchFingerEvent& finger, float windowW,
     if (lifted) {
         it->ended    = true;
         it->canceled = finger.type == SDL_EVENT_FINGER_CANCELED;
+        it->endedAt  = std::chrono::nanoseconds{finger.timestamp};
     }
     touchActivityThisPump_ = true;
 
@@ -609,6 +652,7 @@ void SdlPlatform::recognizeGestures() {
             .canceled = f.canceled,
             .pointer  = f.pointer,
             .downAt   = f.downAt,
+            .endedAt  = f.endedAt,
         };
         fingerDown = fingerDown || !f.ended;
     }
@@ -1048,6 +1092,16 @@ void SdlPlatform::fullscreen(bool enabled) {
     if (SDL_SetWindowFullscreen(window_, enabled)) {
         fullscreen_ = enabled;
     }
+#endif
+}
+
+void SdlPlatform::orientations(Orientations kind) {
+    orientations_ = kind;
+#if defined(__ANDROID__)
+    // The hint names the same kind, so a request SDL sends on its own later (a change of the window's resizable
+    // flag) asks for what this one did.
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, orientationHint(kind));
+    requestScreenOrientation(kind);
 #endif
 }
 
