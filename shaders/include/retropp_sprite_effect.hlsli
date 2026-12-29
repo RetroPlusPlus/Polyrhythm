@@ -17,6 +17,11 @@
 //     bit-exact, arbitrary integer bit patterns risk denormal flush). Layer / Below use of that shader is
 //     unaffected.
 //
+//   * In a region at RegionMeasure::Shape the body measures the region's box in the quad: `uv` runs 0 to 1 across
+//     it, uViewportW / uViewportH read its size in art pixels, and sampleSource() reads the art under that point of
+//     the box, Blank outside the box and Stretch repeating its border texel. The box rides the region's record
+//     (kSpriteFxMeasureShape); everywhere else the body measures the quad, as above.
+//
 // The sprite context (gSprite*) this reads is published by sprite.frag's main() before the effect loop; this
 // block is injected AFTER retroppSpriteArtSample so sampleSource resolves it.
 
@@ -39,18 +44,44 @@ static uint  uSnap         = 0u;
 static float uViewportW    = 0.0f;
 static float uViewportH    = 0.0f;
 
+// The frame the current step measures, as an origin and size in the quad's uv, and whether it is a region's box
+// (retroppFramed) rather than the quad itself. Set by the wrapper from the step's record before the body runs.
+static float4 retroppFrame  = float4(0.0f, 0.0f, 1.0f, 1.0f);
+static bool   retroppFramed = false;
+
+// The quad's uv as the frame's uv, and back.
+float2 retroppToFrame(float2 uv)   { return (uv - retroppFrame.xy) / retroppFrame.zw; }
+float2 retroppFromFrame(float2 uv) { return retroppFrame.xy + uv * retroppFrame.zw; }
+
+// Enter the frame record `ri` measures: its region's box when the record carries kSpriteFxMeasureShape (the box on
+// pad0 and the inverse rows' last lanes), else the quad. In the box, the size uniforms read its size in art pixels.
+void retroppEnterRecordFrame(int ri) {
+    retroppFramed = (((uint)uFxStore.Load(int3(0, ri, 0)).y) & 16u) != 0u;
+    if (!retroppFramed) {
+        retroppFrame = float4(0.0f, 0.0f, 1.0f, 1.0f);
+        uViewportW   = 0.0f;
+        uViewportH   = 0.0f;
+        return;
+    }
+    retroppFrame = float4(uFxStore.Load(int3(1, ri, 0)).w, uFxStore.Load(int3(3, ri, 0)).w,
+                          uFxStore.Load(int3(4, ri, 0)).w, uFxStore.Load(int3(5, ri, 0)).w);
+    const float2 art = float2((float)(gSpritePackedSize >> 16), (float)(gSpritePackedSize & 0xFFFFu));
+    uViewportW = round(art.x * retroppFrame.z);
+    uViewportH = round(art.y * retroppFrame.w);
+}
+
 #ifdef RETROPP_SPRITE_CUSTOM_HISTORY
 // The game time since the previous frame, in ticks: the uHistorySpan lane of the fragment's uniform block, which
 // a history stage's variant declares.
 float historySpan() { return uHistorySpan; }
 #endif
 
-// The center of the ART cell `uv` falls in (the sprite's own art-pixel grid) — the sprite-path analog of the
-// standard preamble's retroppSnapToCellCenter (which snaps to the viewport grid). A body that snaps gets the
-// sprite's art granularity. A non-positive dimension leaves that axis unchanged.
+// The center of the ART cell `uv` falls in (the sprite's own art-pixel grid, over the frame the step measures) —
+// the sprite-path analog of the standard preamble's retroppSnapToCellCenter (which snaps to the viewport grid). A
+// body that snaps gets the sprite's art granularity. A non-positive dimension leaves that axis unchanged.
 float2 retroppSnapToCellCenter(float2 uv) {
     int2  szc  = int2((int)(gSpritePackedSize >> 16), (int)(gSpritePackedSize & 0xFFFFu));
-    float2 dims = float2(szc);
+    float2 dims = round(float2(szc) * retroppFrame.zw);
     float2 c    = uv;
     if (dims.x > 0.0f) c.x = (floor(uv.x * dims.x) + 0.5f) / dims.x;
     if (dims.y > 0.0f) c.y = (floor(uv.y * dims.y) + 0.5f) / dims.y;
@@ -58,7 +89,8 @@ float2 retroppSnapToCellCenter(float2 uv) {
 }
 
 // THE sample function — the sprite's own art at `uv` under the current step's edge (Blank = transparent outside
-// the art, the default; Stretch = clamp to the border). Nearest at art-pixel granularity. CPU mirror: the
+// the art, the default; Stretch = clamp to the border). Nearest at art-pixel granularity. In a region's box the
+// read is the art under that point of the box, and the edge rule is the box's. CPU mirror: the
 // sprite path reads through retropp::retroppSpriteArtSample's equivalent (the sprite fragment's own read).
 #if defined(RETROPP_SPRITE_CUSTOM_HISTORY) && defined(RETROPP_ADDITIVE)
 // Set by the pass that writes the retained value of a stage declaring both `// @retropp:additive` and
@@ -70,7 +102,16 @@ float4 sampleSource(float2 uv) {
 #if defined(RETROPP_SPRITE_CUSTOM_HISTORY) && defined(RETROPP_ADDITIVE)
     if (retroppZeroSource) return float4(0.0f, 0.0f, 0.0f, 0.0f);
 #endif
-    return retroppSpriteArtSample(uv, retroppSpriteEdgeStretch != 0u);
+    const bool stretch = retroppSpriteEdgeStretch != 0u;
+    if (retroppFramed) {
+        if (!stretch && (uv.x < 0.0f || uv.x >= 1.0f || uv.y < 0.0f || uv.y >= 1.0f))
+            return float4(0.0f, 0.0f, 0.0f, 0.0f);                      // off the box, Blank → transparent
+        const float2 art = float2((float)(gSpritePackedSize >> 16), (float)(gSpritePackedSize & 0xFFFFu));
+        const float2 lo  = (round(retroppFrame.xy * art) + 0.5f) / art;
+        const float2 hi  = (round((retroppFrame.xy + retroppFrame.zw) * art) - 0.5f) / art;
+        return retroppSpriteArtSample(clamp(retroppFromFrame(uv), lo, hi), stretch);  // Stretch repeats the border
+    }
+    return retroppSpriteArtSample(uv, stretch);
 }
 
 // The per-row data table is unavailable on the sprite path (no row store is bound to the sprite fragment) —

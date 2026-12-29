@@ -259,7 +259,7 @@ TEST(RegionBatching, EmptyParamsSpansGroup) {
 //   gatherEligible       — the routing predicate (delegates to regionBatchEligible; the shape set is shared)
 //   groupGatherRuns      — the run grouping (maximal CONTIGUOUS same-stage stretches; ≥2 → a run) — DIFFERS
 //                          from the additive grouping (replace effects do not commute, so no interleaved grouping)
-//   gatherRecordBytes    — the per-region GPU record (48-byte header + padded params) + gatherRecordFloat4s
+//   gatherRecordBytes    — the per-region GPU record (64-byte header + padded params) + gatherRecordFloat4s
 
 // ── Eligibility predicate: shares the additive path.s shape set (a representative parity matrix) ──────────────
 
@@ -377,29 +377,29 @@ TEST(RegionGather, EmptyAndAllIneligible) {
     EXPECT_EQ(g.stepRun, (std::vector<int>{-1, -1}));
 }
 
-// ── Record packing: header (px→uv box + spine + radius) + padded params, and the stride ───────────
+// ── Record packing: header (px→uv box + spine + radius + measure frame) + padded params, and the stride ───
 
-// Decode the 12-float header out of a gather record's leading 48 bytes.
-std::array<float, 12> decodeHeader(const std::vector<std::byte>& rec) {
-    std::array<float, 12> h{};
+// Decode the 16-float header out of a gather record's leading 64 bytes.
+std::array<float, 16> decodeHeader(const std::vector<std::byte>& rec) {
+    std::array<float, 16> h{};
     std::memcpy(h.data(), rec.data(), sizeof(h));
     return h;
 }
 
 TEST(RegionGather, RecordFloat4sStride) {
-    EXPECT_EQ(gatherRecordFloat4s(0), 3u);    // parameterless → header only
-    EXPECT_EQ(gatherRecordFloat4s(4), 4u);    // 4 bytes → one param float4
-    EXPECT_EQ(gatherRecordFloat4s(16), 4u);   // exactly one register
-    EXPECT_EQ(gatherRecordFloat4s(17), 5u);   // straddles into a second
-    EXPECT_EQ(gatherRecordFloat4s(32), 5u);   // two registers
+    EXPECT_EQ(gatherRecordFloat4s(0), 4u);    // parameterless → header only
+    EXPECT_EQ(gatherRecordFloat4s(4), 5u);    // 4 bytes → one param float4
+    EXPECT_EQ(gatherRecordFloat4s(16), 5u);   // exactly one register
+    EXPECT_EQ(gatherRecordFloat4s(17), 6u);   // straddles into a second
+    EXPECT_EQ(gatherRecordFloat4s(32), 6u);   // two registers
 }
 
 TEST(RegionGather, RecordHeaderCircle) {
     const ShapePoints         shape = ShapePoints::circle({80, 72}, 30);
     const RegionBatchInstance in    = regionBatchInstance(shape, 1, kW, kH);
     const std::vector<std::byte> rec = gatherRecordBytes(in, kW, kH, {});
-    EXPECT_EQ(rec.size(), 48u);  // header only (parameterless)
-    const std::array<float, 12> h = decodeHeader(rec);
+    EXPECT_EQ(rec.size(), 64u);  // header only (parameterless)
+    const std::array<float, 16> h = decodeHeader(rec);
     // uvBox = box px→uv (the single covering-box authority is regionBatchInstance's box).
     EXPECT_FLOAT_EQ(h[0], static_cast<float>(in.box.x) / kW);
     EXPECT_FLOAT_EQ(h[1], static_cast<float>(in.box.y) / kH);
@@ -409,12 +409,15 @@ TEST(RegionGather, RecordHeaderCircle) {
     EXPECT_FLOAT_EQ(h[6], 80.0f);  EXPECT_FLOAT_EQ(h[7], 72.0f);   // circle repeats its center
     EXPECT_FLOAT_EQ(h[8], 30.0f);                                   // radius
     EXPECT_FLOAT_EQ(h[9], 0.0f);   EXPECT_FLOAT_EQ(h[10], 0.0f);  EXPECT_FLOAT_EQ(h[11], 0.0f);
+    // The measure frame: the image itself unless the region measures its shape.
+    EXPECT_FLOAT_EQ(h[12], 0.0f);  EXPECT_FLOAT_EQ(h[13], 0.0f);
+    EXPECT_FLOAT_EQ(h[14], 1.0f);  EXPECT_FLOAT_EQ(h[15], 1.0f);
 }
 
 TEST(RegionGather, RecordHeaderScalesWithCompose) {
     const ShapePoints         shape = ShapePoints::capsule({20, 20}, {60, 20}, 5);
     const RegionBatchInstance in    = regionBatchInstance(shape, 2, kW * 2, kH * 2);
-    const std::array<float, 12> h   = decodeHeader(gatherRecordBytes(in, kW * 2, kH * 2, {}));
+    const std::array<float, 16> h   = decodeHeader(gatherRecordBytes(in, kW * 2, kH * 2, {}));
     // Box in compose-grid px normalized by the compose dims; spine stays viewport px (compose-independent).
     EXPECT_FLOAT_EQ(h[0], static_cast<float>(in.box.x) / (kW * 2));
     EXPECT_FLOAT_EQ(h[4], 20.0f);  EXPECT_FLOAT_EQ(h[5], 20.0f);
@@ -426,13 +429,13 @@ TEST(RegionGather, RecordParamPaddingAndPlacement) {
     const RegionBatchInstance in = regionBatchInstance(ShapePoints::circle({80, 72}, 10), 1, kW, kH);
     const std::array<std::byte, 4> params{std::byte{0x11}, std::byte{0x22}, std::byte{0x33}, std::byte{0x44}};
     const std::vector<std::byte> rec = gatherRecordBytes(in, kW, kH, params);
-    EXPECT_EQ(rec.size(), 48u + 16u);  // 4 param bytes pad up to one float4 (16 B)
-    // The param bytes land verbatim at offset 48; the pad tail is zero.
-    EXPECT_EQ(rec[48], std::byte{0x11});
-    EXPECT_EQ(rec[49], std::byte{0x22});
-    EXPECT_EQ(rec[50], std::byte{0x33});
-    EXPECT_EQ(rec[51], std::byte{0x44});
-    for (std::size_t i = 52; i < 64; ++i) EXPECT_EQ(rec[i], std::byte{0});
+    EXPECT_EQ(rec.size(), 64u + 16u);  // 4 param bytes pad up to one float4 (16 B)
+    // The param bytes land verbatim at offset 64; the pad tail is zero.
+    EXPECT_EQ(rec[64], std::byte{0x11});
+    EXPECT_EQ(rec[65], std::byte{0x22});
+    EXPECT_EQ(rec[66], std::byte{0x33});
+    EXPECT_EQ(rec[67], std::byte{0x44});
+    for (std::size_t i = 68; i < 80; ++i) EXPECT_EQ(rec[i], std::byte{0});
 }
 
 }  // namespace

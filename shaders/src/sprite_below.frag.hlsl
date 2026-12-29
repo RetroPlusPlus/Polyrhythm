@@ -350,7 +350,11 @@ float4 main(float2 spriteUV : TEXCOORD0,
         }
 #endif
         float4 src = float4(params.xyz, gate.x);                            // ColorFill: the fill; gate.x = region alpha
-        if (kind == 6u) src = float4(applyGleam(c, sceneUv.x, sceneUv.y, params), gate.x);
+        // A region at RegionMeasure::Shape (kSpriteFxMeasureShape) measures its box carried onto the scene: its frame
+        // rides gate.w and the inverse rows' last lanes, and a Gleam sweeps across it.
+        float2 frameUv = sceneUv;
+        if ((fl & 16u) != 0u) frameUv = (sceneUv - float2(gate.w, iv0.w)) / float2(iv1.w, iv2.w);
+        if (kind == 6u) src = float4(applyGleam(c, frameUv.x, frameUv.y, params), gate.x);
         else if (kind == 7u) src = float4(applySaturation(c, params.x), gate.x);
         else if (kind == 8u)   // Bloom — this step's own halo graded in as the region's source color
             src = float4(params.z != 0.0f ? c + params.z * sampleEmissionField(readPx, params.w).rgb : c,

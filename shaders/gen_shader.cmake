@@ -58,7 +58,7 @@ string(REPLACE "." "_" NS "${STEM}")
 
 # BATCHED / GATHER / SPRITE (optional, mutually exclusive): a SECOND compiled variant of a custom shader
 # beside the normal one, with a different generated entry point. BATCHED is the instanced-additive region
-# variant (the quad's 3 varyings + the replicated gate, returning the delta against a zero source; for
+# variant (the quad's 4 varyings + the replicated gate, returning the delta against a zero source; for
 # `// @retropp:additive` shaders). GATHER is the union-shape fullscreen variant that collapses N
 # same-stage REPLACE regions into one pass (the shader's own cbuffer rewritten to statics fed from a
 # storage buffer's per-region records; for every custom shader EXCEPT additive- or no-gather-declared ones).
@@ -118,7 +118,10 @@ endif()
 # the crisp default) the wrapper hands the shader the center of the viewport cell its fragment falls in
 # and records the fragment's true uv for sampleSource()'s displacement quantization — so an unmodified
 # custom shader evaluates exactly like the composeScale = 1 rasterization. On the Output grid the wrapper
-# passes the true uv through — smooth output-resolution evaluation, wholesale.
+# passes the true uv through — smooth output-resolution evaluation, wholesale. Before either, the wrapper enters
+# the frame the stage measures (retroppEnterFrame) and hands the shader the fragment's uv in that frame: the
+# written image itself, or the box of a region at RegionMeasure::Shape — the engine cbuffer's uFrame on a
+# fullscreen pass, the region's own record on a batched or gather pass.
 set(_compile_src "${SRC}")
 # HISTORY_CONSUMER (the SPRITE, SPRITE_BELOW and EMISSION_RECT variants of a `// @retropp:history` stage, and both
 # HISTORY_RECT variants): the variant defines RETROPP_SPRITE_CUSTOM_HISTORY ahead of its base text, so the base's
@@ -157,7 +160,7 @@ float4 sampleHistory(float2 uv) {
     float3 m0    = uHistoryRects.Load(int3(2, row, 0)).xyz;
     float3 m1    = uHistoryRects.Load(int3(3, row, 0)).xyz;
     float3 m2    = uHistoryRects.Load(int3(4, row, 0)).xyz;
-    float3 q     = float3(uv, 1.0f);
+    float3 q     = float3(retroppFromFrame(uv), 1.0f);
     float  w     = dot(m2, q);
     if (w <= 0.0f) return retroppNothingRetained(uv);
     float2 p  = float2(dot(m0, q), dot(m1, q)) / w;
@@ -287,7 +290,7 @@ float4 sampleEmission(float2 uv) {
     float3 m0 = float3(b.y * d.z - b.z * d.y, a.z * d.y - a.y * d.z, a.y * b.z - a.z * b.y);
     float3 m1 = float3(b.z * d.x - b.x * d.z, a.x * d.z - a.z * d.x, a.z * b.x - a.x * b.z);
     float3 m2 = float3(b.x * d.y - b.y * d.x, a.y * d.x - a.x * d.y, a.x * b.y - a.y * b.x);
-    float3 q  = float3(uv, 1.0f);
+    float3 q  = float3(retroppFromFrame(uv), 1.0f);
     float  w  = dot(m2, q);
     float2 vp = float2(dot(m0, q), dot(m1, q)) / w;
     return sampleEmissionField(vp * uComposeScale, retroppEmissionIndex);
@@ -332,8 +335,9 @@ float4 retroppHistoryRect(float2 uv, int ri, int paramsRi, float3 inv0, float3 i
     float4 rpHead = uFxStore.Load(int3(0, ri, 0));                       // kind, flags, blend, pointCount
     retroppSpriteEdgeStretch = (((uint)rpHead.y & 4u) != 0u) ? 1u : 0u;  // the step's edge (Stretch)
 ${_sprite_emission_wrap}${_history_consumer_wrap}    retroppLoadSpriteParams(paramsRi);
-    retroppTrueUv = uv;
-    retroppEvalUv = uv;
+    retroppEnterRecordFrame(ri);
+    retroppTrueUv = retroppToFrame(uv);
+    retroppEvalUv = retroppTrueUv;
 ${_history_rect_eval}}
 ")
         file(READ "${HISTORY_RECT_BASE}" _sprite_base_text)
@@ -350,9 +354,10 @@ float4 retroppSpriteCustom(float4 c, float2 uv, int ri, int paramsRi${_sprite_wr
     float4 rpHead = uFxStore.Load(int3(0, ri, 0));                       // kind, flags, blend, pointCount
     retroppSpriteEdgeStretch = (((uint)rpHead.y & 4u) != 0u) ? 1u : 0u;  // the step's edge (Stretch)
 ${_sprite_emission_wrap}${_history_consumer_wrap}    retroppLoadSpriteParams(paramsRi);
-    retroppTrueUv = uv;
-    retroppEvalUv = uv;
-    return retroppCustomMain(uv);
+    retroppEnterRecordFrame(ri);
+    retroppTrueUv = retroppToFrame(uv);
+    retroppEvalUv = retroppTrueUv;
+    return retroppCustomMain(retroppEvalUv);
 }
 ")
         file(READ "${SPRITE_BASE}" _sprite_base_text)
@@ -443,7 +448,7 @@ static float  retroppEmissionIndex;
 static float  retroppEmissionEngaged;
 float4 sampleEmission(float2 uv) {
     return retroppEmissionEngaged != 0.0f
-        ? sampleEmissionField(uv * float2(uViewportW, uViewportH) * uComposeScale, retroppEmissionIndex)
+        ? sampleEmissionField(retroppFromFrame(uv) * retroppSceneDim * uComposeScale, retroppEmissionIndex)
         : float4(0.0f, 0.0f, 0.0f, 0.0f);
 }
 ")
@@ -482,11 +487,10 @@ ${_sb_body_text}
 float4 ${_sb_wrap_name}(float2 sceneUv, float2 viewportDim, int ri, int paramsRi) {
     float4 rpHead = uFxStore.Load(int3(0, ri, 0));                       // kind, flags, blend, pointCount
     uEdgeClamp = (((uint)rpHead.y & 4u) != 0u) ? 1u : 0u;               // the step's edge (Blank / Stretch)
-    uViewportW = viewportDim.x;
-    uViewportH = viewportDim.y;
+    retroppEnterRecordFrame(ri, viewportDim);                           // the scene, or the region's box in it
 ${_sb_emission_wrap}${_history_consumer_wrap}    retroppLoadSpriteParams(paramsRi);
-    retroppTrueUv = sceneUv;
-    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(sceneUv) : sceneUv;
+    retroppTrueUv = retroppToFrame(sceneUv);
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(retroppTrueUv) : retroppTrueUv;
 ${_sb_wrap_eval}}
 ")
     if(DEFINED HISTORY_RECT_BELOW)
@@ -577,12 +581,11 @@ ${_er_body_text}
 float4 retroppEmissionRect(float2 sceneUv, float2 viewportDim, int ri) {
     float4 rpHead = uFxStore.Load(int3(0, ri, 0));                       // kind, flags, blend, pointCount
     uEdgeClamp = (((uint)rpHead.y & 4u) != 0u) ? 1u : 0u;               // the step's edge (Blank / Stretch)
-    uViewportW = viewportDim.x;
-    uViewportH = viewportDim.y;
+    retroppEnterRecordFrame(ri, viewportDim);                           // the scene, or the region's box in it
 ${_history_consumer_wrap}\
     retroppLoadSpriteParams((((uint)rpHead.y & 8u) != 0u) ? ri + 1 : ri);   // kSpriteFxParamsFollow: the carrier
-    retroppTrueUv = sceneUv;
-    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(sceneUv) : sceneUv;
+    retroppTrueUv = retroppToFrame(sceneUv);
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(retroppTrueUv) : retroppTrueUv;
     return emission(retroppEvalUv);
 }
 ")
@@ -709,18 +712,18 @@ struct RetroppHistoryTargets {
         endif()
         math(EXPR _gtotal "((${_goffset} + 15) / 16) * 16")
         math(EXPR _gparamf4 "${_gtotal} / 16")
-        math(EXPR _gstride "3 + ${_gparamf4}")
+        math(EXPR _gstride "4 + ${_gparamf4}")
 
         # Replace the shader's own cbuffer (its whole `cbuffer … { … };` block, trailing `;` consumed) with
         # the file-scope statics.
         string(REGEX REPLACE "cbuffer[^{]*{[^}]*}[ \t\r\n]*;?" "${_statics}" _body_text "${_body_text}")
 
         # The loader body: fill each static from the winning record's param float4s (params start at the
-        # record's float4 index 3, after the 3-float4 header). Empty for a parameterless shader (no `pb`).
+        # record's float4 index 4, after the 4-float4 header). Empty for a parameterless shader (no `pb`).
         if(_loader STREQUAL "")
             set(_loader_body "")
         else()
-            set(_loader_body "    uint pb = rec * kGatherStride + 3u;\n${_loader}")
+            set(_loader_body "    uint pb = rec * kGatherStride + 4u;\n${_loader}")
         endif()
 
         # The record buffer is the fragment's storage buffer, numbered after its sampled and storage textures:
@@ -749,16 +752,22 @@ float retroppGatherPointSegmentDistance(float2 p, float2 a, float2 b) {
 }
 void retroppLoadParams(uint rec) {
 ${_loader_body}}
+// Enter the frame record `rec` measures (its header's fourth float4) and evaluate the fragment at `uv` in it.
+void retroppEnterRecordFrame(uint rec, float2 uv) {
+    retroppEnterFrame(loadRec(rec * kGatherStride + 3u));
+    retroppTrueUv = retroppToFrame(uv);
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(retroppTrueUv) : retroppTrueUv;
+}
 ")
         # The gather entry point: mirrors region_select.frag's n≤2 gate + the CRISP snap of the test point.
-        # Header float4s per record: 0 = uv bbox (quick-reject), 1 = spine (viewport px), 2.x = radius. LAST
-        # containing region wins. No hit → sample the source directly at the true uv (byte-exact
-        # passthrough — the region_select.frag source-side precedent, bypassing the quantizing sampleSource).
+        # Header float4s per record: 0 = uv bbox (quick-reject), 1 = spine (viewport px), 2.x = radius, 3 = the
+        # measure box (the frame the region's stage measures, in the image's uv). LAST containing region wins.
+        # No hit → sample the source directly at the image uv (byte-exact passthrough — the region_select.frag
+        # source-side precedent, bypassing the quantizing sampleSource). The gate reads the image: its uv and
+        # the compose view's size.
         set(_gather_trampoline "
 float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
-    retroppTrueUv = uv;
-    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
-    float2 fragPx = uv * float2(uViewportW, uViewportH);
+    float2 fragPx = uv * float2(uComposeViewW, uComposeViewH);
     if (uSnap != 0u) fragPx = floor(fragPx) + 0.5f;
     int winner = -1;
     for (uint i = 0u; i < uRegionCount; ++i) {
@@ -769,7 +778,8 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
         float rad = loadRec(base + 2u).x;
         if (retroppGatherPointSegmentDistance(fragPx, spine.xy, spine.zw) - rad <= 0.0f) winner = int(i);
     }
-    if (winner < 0) return SourceTexture.Sample(SourceSampler, retroppTrueUv);
+    if (winner < 0) return SourceTexture.Sample(SourceSampler, uv);
+    retroppEnterRecordFrame(uint(winner), uv);
     retroppLoadParams(uint(winner));
     return retroppCustomMain(retroppEvalUv);
 }
@@ -779,12 +789,11 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
             # (discard; the caller copies the source into the destination first) and, inside one, writes what
             # sequential scissored per-region passes leave there: the color from the last record whose SHAPE
             # contains the point (the source passthrough when none does), and the retained value from the last
-            # record whose BOX contains it — the box is regionScissorRect, the area a per-region pass shades.
+            # record whose BOX contains it — the box is regionScissorRect, the area a per-region pass shades. Each
+            # is evaluated in the frame its own record measures.
             set(_gather_trampoline "${_history_targets}
 RetroppHistoryTargets main(float2 uv : TEXCOORD0) {
-    retroppTrueUv = uv;
-    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
-    float2 fragPx = uv * float2(uViewportW, uViewportH);
+    float2 fragPx = uv * float2(uComposeViewW, uComposeViewH);
     if (uSnap != 0u) fragPx = floor(fragPx) + 0.5f;
     int winner = -1;
     int boxWinner = -1;
@@ -801,8 +810,9 @@ RetroppHistoryTargets main(float2 uv : TEXCOORD0) {
     RetroppHistoryTargets o;
     float4 body = float4(0.0f, 0.0f, 0.0f, 0.0f);
     if (winner < 0) {
-        o.color = SourceTexture.Sample(SourceSampler, retroppTrueUv);
+        o.color = SourceTexture.Sample(SourceSampler, uv);
     } else {
+        retroppEnterRecordFrame(uint(winner), uv);
         retroppLoadParams(uint(winner));
         body    = retroppCustomMain(retroppEvalUv);
         o.color = body;
@@ -810,6 +820,7 @@ RetroppHistoryTargets main(float2 uv : TEXCOORD0) {
     if (boxWinner == winner) {
         o.retained = ${_history_retained_local};
     } else {
+        retroppEnterRecordFrame(uint(boxWinner), uv);
         retroppLoadParams(uint(boxWinner));
         o.retained = ${_history_retained_body};
     }
@@ -823,10 +834,10 @@ RetroppHistoryTargets main(float2 uv : TEXCOORD0) {
              "${_history_prefix}${_preamble_text}\n${_body_text}\n${_gather_decls}\n${_gather_trampoline}")
     else()
         if(DEFINED BATCHED)
-            # The batched entry point: the instanced quad hands three varyings (the frame-global uv, the
-            # region's SDF spine, and its radius). It replicates the region gate exactly for the n≤2 shapes
-            # (point-segment distance ≤ radius; a circle has p1 == p0) — discarding outside — then returns the
-            # shader body evaluated at the snapped cell center. With a zero source bound, sampleSource() returns
+            # The batched entry point: the instanced quad hands four varyings (the frame-global uv, the
+            # region's SDF spine, its radius, and the frame it measures). It replicates the region gate exactly
+            # for the n≤2 shapes (point-segment distance ≤ radius; a circle has p1 == p0) — discarding outside —
+            # then enters the region's frame and returns the shader body evaluated at the snapped cell center. With a zero source bound, sampleSource() returns
             # 0 everywhere, so the body returns exactly its source-independent additive term D(uv); hardware
             # additive blending accumulates D onto the destination. The snap mirrors region_select.frag.
             set(_trampoline "
@@ -838,12 +849,14 @@ float retroppPointSegmentDistance(float2 p, float2 a, float2 b) {
     float2 q = a + ab * t;
     return length(p - q);
 }
-float4 main(float2 uv : TEXCOORD0, float4 spine : TEXCOORD1, float2 rad : TEXCOORD2) : SV_Target0 {
-    retroppTrueUv = uv;
-    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
-    float2 fragPx = uv * float2(uViewportW, uViewportH);
+float4 main(float2 uv : TEXCOORD0, float4 spine : TEXCOORD1, float2 rad : TEXCOORD2,
+            nointerpolation float4 measure : TEXCOORD3) : SV_Target0 {
+    float2 fragPx = uv * float2(uComposeViewW, uComposeViewH);
     if (uSnap != 0u) fragPx = floor(fragPx) + 0.5f;
     if (retroppPointSegmentDistance(fragPx, spine.xy, spine.zw) - rad.x > 0.0f) discard;
+    retroppEnterFrame(measure);
+    retroppTrueUv = retroppToFrame(uv);
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(retroppTrueUv) : retroppTrueUv;
     return retroppCustomMain(retroppEvalUv);
 }
 ")
@@ -861,11 +874,13 @@ float retroppPointSegmentDistance(float2 p, float2 a, float2 b) {
     return length(p - q);
 }
 ${_history_targets}
-RetroppHistoryTargets main(float2 uv : TEXCOORD0, float4 spine : TEXCOORD1, float2 rad : TEXCOORD2) {
-    retroppTrueUv = uv;
-    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
-    float2 fragPx = uv * float2(uViewportW, uViewportH);
+RetroppHistoryTargets main(float2 uv : TEXCOORD0, float4 spine : TEXCOORD1, float2 rad : TEXCOORD2,
+                           nointerpolation float4 measure : TEXCOORD3) {
+    float2 fragPx = uv * float2(uComposeViewW, uComposeViewH);
     if (uSnap != 0u) fragPx = floor(fragPx) + 0.5f;
+    retroppEnterFrame(measure);
+    retroppTrueUv = retroppToFrame(uv);
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(retroppTrueUv) : retroppTrueUv;
     float4 body = retroppCustomMain(retroppEvalUv);
     bool inside = retroppPointSegmentDistance(fragPx, spine.xy, spine.zw) - rad.x <= 0.0f;
     RetroppHistoryTargets o;
@@ -887,8 +902,9 @@ RetroppHistoryTargets main(float2 uv : TEXCOORD0, float4 spine : TEXCOORD1, floa
             # compiles; it may reference sampleEmission(), so a returns-nothing stub is supplied.
             set(_trampoline "
 float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
-    retroppTrueUv = uv;
-    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
+    retroppEnterFrame(uFrame);
+    retroppTrueUv = retroppToFrame(uv);
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(retroppTrueUv) : retroppTrueUv;
     return emission(retroppEvalUv);
 }
 ")
@@ -906,8 +922,9 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
             endif()
             set(_trampoline "${_history_targets}
 RetroppHistoryTargets main(float2 uv : TEXCOORD0) {
-    retroppTrueUv = uv;
-    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
+    retroppEnterFrame(uFrame);
+    retroppTrueUv = retroppToFrame(uv);
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(retroppTrueUv) : retroppTrueUv;
     float4 body = retroppCustomMain(retroppEvalUv);
     RetroppHistoryTargets o;
     o.color    = body;
@@ -918,8 +935,9 @@ ${_history_retained_assign}    o.coverage = 1.0f;
         else()
             set(_trampoline "
 float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
-    retroppTrueUv = uv;
-    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(uv) : uv;
+    retroppEnterFrame(uFrame);
+    retroppTrueUv = retroppToFrame(uv);
+    retroppEvalUv = (uSnap != 0u) ? retroppSnapToCellCenter(retroppTrueUv) : retroppTrueUv;
     return retroppCustomMain(retroppEvalUv);
 }
 ")

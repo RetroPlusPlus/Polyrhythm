@@ -21,40 +21,77 @@
 // the viewport-resolution rasterization exactly, nearest-upscaled, with no change to the shader itself.
 // On the Output grid (uSnap == 0) main() receives the fragment's true uv and sampleSource() samples the
 // requested coordinate directly — smooth output-resolution evaluation, wholesale.
+//
+// What a stage measures: `uv` runs 0 to 1 across the frame the stage runs in, and uViewportW / uViewportH are that
+// frame's size in viewport pixels — the picture, the canvas under Canvas::Output, or the box of the region the
+// stage runs in when that region measures its shape (RegionMeasure::Shape). sampleSource(), sampleHistory(),
+// sampleEmission() and paramRowAtUv() take the same uv, so a stage reads the frame it measures.
 
 // Engine-filled (b0): values the engine controls for every effect. uEdgeClamp is the edge mode for
 // sampleSource (0 = Blank, the default; 1 = Stretch/clamp). uRowTableY / uRowTableRows locate this
 // effect's per-row data table in the shared data store (see RowDataTexture below); uRowTableRows == 0
 // means the effect carries no table. uSnap selects the evaluation grid (1 = Viewport/crisp, 0 = Output/
-// smooth); uViewportW/uViewportH are the logical viewport dimensions the snap math needs. On a stage that declares
-// `// @retropp:history` the seventh lane is uHistorySpan, the game time since the previous frame in ticks, which
-// historySpan() returns; on any other stage it is padding.
+// smooth); uComposeViewW/uComposeViewH are the size, in viewport pixels, of the image the pass writes (the picture,
+// or the canvas). On a stage that declares `// @retropp:history` the seventh lane is uHistorySpan, the game time
+// since the previous frame in ticks, which historySpan() returns; on any other stage it is padding. uFrame is the
+// frame the stage measures, as an origin and size in that image's uv: (0, 0, 1, 1) is the image itself, and a
+// region at RegionMeasure::Shape hands its box. (A batched or gather pass carries each region's frame in its
+// records instead, and leaves uFrame at the image.)
 cbuffer RetroppEngineEffect : register(b0, space3) {
-    uint  uEdgeClamp;
-    uint  uRowTableY;
-    uint  uRowTableRows;
-    uint  uSnap;
-    float uViewportW;
-    float uViewportH;
+    uint   uEdgeClamp;
+    uint   uRowTableY;
+    uint   uRowTableRows;
+    uint   uSnap;
+    float  uComposeViewW;
+    float  uComposeViewH;
 #ifdef RETROPP_HISTORY
-    float uHistorySpan;
+    float  uHistorySpan;
 #else
-    float uEnginePad0;
+    float  uEnginePad0;
 #endif
-    float uEnginePad1;
+    float  uEnginePad1;
+    float4 uFrame;
 };
 
 // Per-fragment evaluation context, set by the generated entry point before the shader's main() runs.
-// retroppTrueUv is the fragment's actual uv; retroppEvalUv is what main() received (the viewport-cell
-// center on the Viewport grid, the true uv on the Output grid). sampleSource() reads both to quantize a
-// requested displacement relative to the evaluation point.
+// retroppTrueUv is the fragment's actual uv in the frame the stage measures; retroppEvalUv is what main() received
+// (the viewport-cell center on the Viewport grid, the true uv on the Output grid). sampleSource() reads both to
+// quantize a requested displacement relative to the evaluation point. retroppFrame is the frame itself, and
+// uViewportW / uViewportH its size in viewport pixels.
 static float2 retroppTrueUv;
 static float2 retroppEvalUv;
+static float4 retroppFrame;
+static float  uViewportW;
+static float  uViewportH;
 
-// The center of the viewport cell `uv` falls in: (floor(uv·dim) + 0.5) / dim per axis — the exact point
-// the composeScale = 1 fragment evaluates at, so per-cell math matches the viewport-resolution
-// rasterization. A non-positive dimension leaves that axis unchanged. CPU mirror: snapUvToCellCenter
-// (postprocess.h).
+// Enter the frame a stage measures (an origin and size in the written image's uv): its size in viewport pixels is
+// the image's times the frame's share of it, whole pixels by construction (round only drops the division's float
+// residue — at (0, 0, 1, 1) it is the image's size exactly).
+void retroppEnterFrame(float4 frame) {
+    retroppFrame = frame;
+    uViewportW   = round(uComposeViewW * frame.z);
+    uViewportH   = round(uComposeViewH * frame.w);
+}
+
+// The written image's uv as the frame's uv, and back. Both are the identity at (0, 0, 1, 1), exactly. CPU mirror:
+// toMeasureFrame / fromMeasureFrame (postprocess.h).
+float2 retroppToFrame(float2 uv)   { return (uv - retroppFrame.xy) / retroppFrame.zw; }
+float2 retroppFromFrame(float2 uv) { return retroppFrame.xy + uv * retroppFrame.zw; }
+
+// A frame uv read from `width` × `height` texels: the image's uv, kept to the centers of the frame's own edge texels
+// so a read at the frame's edge never takes the texel beyond it (a nearest read at the frame's outer boundary
+// would). At (0, 0, 1, 1) the kept read is the texel a clamped read of the whole image takes.
+float2 retroppFrameReadUv(float2 uv, float width, float height) {
+    const float2 size = float2(width, height);
+    const float2 lo   = (round(retroppFrame.xy * size) + 0.5f) / size;
+    const float2 hi   = (round((retroppFrame.xy + retroppFrame.zw) * size) - 0.5f) / size;
+    return clamp(retroppFromFrame(uv), lo, hi);
+}
+
+// The center of the viewport cell `uv` falls in, on the frame's grid: (floor(uv·dim) + 0.5) / dim per axis — the
+// exact point the composeScale = 1 fragment evaluates at, so per-cell math matches the viewport-resolution
+// rasterization (a frame's origin is whole viewport pixels, so its cells are the image's). A non-positive
+// dimension leaves that axis unchanged. CPU mirror: snapUvToCellCenter (postprocess.h).
 float2 retroppSnapToCellCenter(float2 uv) {
     float2 c = uv;
     if (uViewportW > 0.0f) c.x = (floor(uv.x * uViewportW) + 0.5f) / uViewportW;
@@ -65,9 +102,9 @@ float2 retroppSnapToCellCenter(float2 uv) {
 Texture2D<float4> SourceTexture : register(t0, space2);
 SamplerState      SourceSampler : register(s0, space2);
 
-// Sample the composited source with the EFFECT's edge policy. Blank (default) → transparent outside the
-// frame; Stretch (uEdgeClamp == 1) → clamp (CLAMP_TO_EDGE smears the border). The shader never decides
-// this — the layer/effect does.
+// Sample the composited source with the EFFECT's edge policy, against the frame the stage measures. Blank
+// (default) → transparent outside the frame; Stretch (uEdgeClamp == 1) → clamp into it (the frame's border texel
+// repeats). The shader never decides this — the layer/effect does.
 //
 // On the Viewport grid (uSnap) the displacement the shader asked for — the requested coordinate relative
 // to the evaluation point main() received — is quantized to whole viewport pixels with round-half-up
@@ -94,14 +131,16 @@ float4 sampleSource(float2 uv) {
     if (uEdgeClamp == 0u && (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f)) {
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-    return SourceTexture.Sample(SourceSampler, uv);  // in-bounds, OR Stretch → CLAMP_TO_EDGE
+    float width = 1.0f, height = 1.0f;
+    SourceTexture.GetDimensions(width, height);
+    return SourceTexture.Sample(SourceSampler, retroppFrameReadUv(uv, width, height));  // in the frame, or Stretch
 }
 
 // Emission consumer (an `// @retropp:emission`-declared stage): the engine prepares this stage's blurred
 // emission field and binds it as a SAMPLED texture at t1/s1 (the second sampler, after SourceTexture at
 // t0/s0), so the shader's main() may read it through sampleEmission(). The rect / scratch translation is
 // hidden here exactly as sampleSource() hides edge policy and crisp quantization — the shader writes a uv
-// (its own sampling space) and never learns there is a translation. The declaration is compiled by
+// (its own sampling space — the frame it measures) and never learns there is a translation. The declaration is compiled by
 // prepending `#define RETROPP_EMISSION`; undeclared stages take the #else branch below, which is
 // byte-identical to the historical single-sampler layout (RowDataTexture at t1), so their bytecode never
 // moves. The emission blur runs before this fragment ever executes — a stage obtains its blur by DECLARING
@@ -112,7 +151,7 @@ SamplerState      EmissionSampler : register(s1, space2);
 // The blurred emission the engine prepared for this stage, at `uv` in the shader's own sampling space
 // (the screen uv at a fullscreen site). saturate() clamps a stray sample to the field's edge — the field
 // covers the viewport, so an out-of-range read has no defined content of its own.
-float4 sampleEmission(float2 uv) { return EmissionTexture.Sample(EmissionSampler, saturate(uv)); }
+float4 sampleEmission(float2 uv) { return EmissionTexture.Sample(EmissionSampler, saturate(retroppFromFrame(uv))); }
 // The row-data store follows the two sampled textures (t0, t1) at the first storage slot, t2, for these
 // variants only — the SDL_GPU convention: sampled textures first, then storage textures, numbered
 // sequentially.
@@ -143,8 +182,8 @@ Texture2D<float>  HistoryCoverage : register(t3, space2);
 
 // What this stage retained at `uv` on the previous frame, in the sampling space sampleSource() takes: the
 // requested displacement is quantized on the Viewport grid and the edge rule applied exactly as sampleSource()
-// does (Blank → transparent outside [0,1]; Stretch → the coordinate clamped into [0,1]), then the nearest texel
-// of the retained image is read at its own size. By default the stage retains its own output; a
+// does (Blank → transparent outside the frame; Stretch → the coordinate clamped into it), then the nearest texel
+// of the retained image under that point of the frame is read at its own size. By default the stage retains its own output; a
 // `float4 history(float2 uv)` body beside main() retains what that body returns. Where the stage retained
 // nothing — the first frame it runs at its site, a pixel it did not write on the previous frame — the answer is
 // sampleSource()'s at the same coordinate. On an `// @retropp:additive` stage that answer is zero, the source
@@ -162,13 +201,18 @@ float4 sampleHistory(float2 uv) {
     uv = saturate(uv);
     uint width = 1u, height = 1u;
     HistoryTexture.GetDimensions(width, height);
-    const int2 last  = int2(int(width) - 1, int(height) - 1);
-    const int2 texel = clamp(int2(floor(uv * float2(float(width), float(height)))), int2(0, 0), last);
+    const float2 kept  = retroppFrameReadUv(uv, float(width), float(height));
+    const int2   last  = int2(int(width) - 1, int(height) - 1);
+    const int2   texel = clamp(int2(floor(kept * float2(float(width), float(height)))), int2(0, 0), last);
     if (HistoryCoverage.Load(int3(texel, 0)) > 0.0f) return HistoryTexture.Load(int3(texel, 0));
 #ifdef RETROPP_ADDITIVE
     return float4(0.0f, 0.0f, 0.0f, 0.0f);
 #else
-    return SourceTexture.Sample(SourceSampler, uv);
+    // Nothing retained here: the source at the same point of the frame, kept to the source's own texels (the
+    // retained image bound before a first frame is a stand-in, whose size says nothing about the source's).
+    float sourceW = 1.0f, sourceH = 1.0f;
+    SourceTexture.GetDimensions(sourceW, sourceH);
+    return SourceTexture.Sample(SourceSampler, retroppFrameReadUv(uv, sourceW, sourceH));
 #endif
 }
 
@@ -187,8 +231,9 @@ float4 paramRow(uint i) {
     return RowDataTexture.Load(int3(0, uRowTableY + i, 0));
 }
 
-// The table row under this fragment's scanline — maps uv.y in [0,1) to a row in [0, uRowTableRows). The
-// per-scanline case (a per-line scroll / warp / color). Returns 0 when the effect has no table.
+// The table row under this fragment's scanline — maps uv.y in [0,1) to a row in [0, uRowTableRows), so the rows
+// run across the frame the stage measures. The per-scanline case (a per-line scroll / warp / color). Returns 0
+// when the effect has no table.
 float4 paramRowAtUv(float2 uv) {
     if (uRowTableRows == 0u) return float4(0, 0, 0, 0);
     uint i = min((uint)(uv.y * (float)uRowTableRows), uRowTableRows - 1u);
