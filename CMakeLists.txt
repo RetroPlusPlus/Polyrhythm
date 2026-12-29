@@ -3190,17 +3190,17 @@ if(RETROPP_BUILD_EXAMPLES)
     # viewport_resize_test.cpp prove the change.
     retropp_add_example(viewport_resize)
 
-    # ── Canvas demo — the frame reaching the window's edges: the Game Boy Color picture placed by the rule, a dim
-    # field to the glass's edges, and in the room beside the picture a D-pad and two buttons, placed from
-    # renderer.canvasBounds() and hit-tested by every finger and by the mouse in the picture's pixels; three lines
-    # read the canvas's bounds, the picture's rect and the placement. C switches the canvas, P the placement, W the
-    # desktop window's shape. Dev-run only; the cases in canvas_test.cpp prove it.
+    # ── Canvas demo — the frame reaching the window's edges: the Game Boy Color picture placed by the rule, and in
+    # the room beside it, black, the Game Boy preset's controls, placed from renderer.canvasBounds() and pressed by
+    # every finger and by the mouse in the picture's pixels; four lines read the canvas's bounds, the picture's rect,
+    # the placement and the orientation. SELECT or C switches the canvas, START or P the placement, O the
+    # orientation, W the desktop window's shape. Dev-run only; the cases in canvas_test.cpp prove it.
     retropp_add_example(canvas)
 
-    # ── Region-measure demo — what a region's effects measure: under Canvas::Output a panel look (its own stage,
-    # shaders/panel.frag.hlsl) in a region over the Game Boy Color picture, and a sweeping Gleam in a region in the
-    # room. M switches both between RegionMeasure::Frame (they measure the canvas) and RegionMeasure::Shape (each
-    # measures its own box), C the canvas; the arrows steer a square. Dev-run only; the cases in
+    # ── Region-measure demo — what a region's effects measure: a panel look (its own stage,
+    # shaders/panel.frag.hlsl) in a region over a quarter of the Game Boy Color picture, and a sweeping Gleam in a
+    # region over a band of it. M switches both between RegionMeasure::Frame (they measure the picture) and
+    # RegionMeasure::Shape (each measures its own box); the arrows steer a square. Dev-run only; the cases in
     # region_measure_test.cpp prove it.
     retropp_add_example(region_measure)
 

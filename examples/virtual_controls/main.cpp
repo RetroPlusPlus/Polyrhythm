@@ -283,13 +283,11 @@ int main() {
     const std::array<Rgba8, 2> textColors{{{0, 0, 0}, {236, 238, 250}}};
     const std::array<Rgba8, 2> dimColors{{{0, 0, 0}, {70, 76, 104}}};
     const std::array<Rgba8, 2> litColors{{{0, 0, 0}, {255, 210, 90}}};
-    const std::array<Rgba8, 2> roomColors{{{0, 0, 0}, {18, 20, 32}}};
     const std::array<Rgba8, 2> fieldColors{{{0, 0, 0}, {34, 40, 62}}};
     const std::array<Rgba8, 3> heroColors{{{0, 0, 0}, {255, 200, 80}, {120, 70, 20}}};
     const PaletteId textPal  = renderer.uploadPalette(std::span<const Rgba8>(textColors));
     const PaletteId dimPal   = renderer.uploadPalette(std::span<const Rgba8>(dimColors));
     const PaletteId litPal   = renderer.uploadPalette(std::span<const Rgba8>(litColors));
-    const PaletteId roomPal  = renderer.uploadPalette(std::span<const Rgba8>(roomColors));
     const PaletteId fieldPal = renderer.uploadPalette(std::span<const Rgba8>(fieldColors));
     const PaletteId heroPal  = renderer.uploadPalette(std::span<const Rgba8>(heroColors));
 
@@ -400,7 +398,6 @@ int main() {
         }
     });
 
-    std::vector<TileCell> roomCells;
     std::vector<TileCell> fieldCells;
     std::vector<Sprite>   sprites;
     std::vector<Sprite>   textSprites;
@@ -408,11 +405,7 @@ int main() {
     loop.renderLoop([&] {
         frame.layers.clear();
 
-        // The room: one solid tile repeating over every pixel of the canvas; the field over the picture alone.
-        roomCells.assign(1, TileCell{.atlas = art, .tile = kArtSolid, .palette = roomPal});
-        frame.layers.push_back(DrawLayer{
-            .key = "room", .z = 0, .size = picture,
-            .content = TileContent{.widthInTiles = 1, .heightInTiles = 1, .cells = std::span<const TileCell>(roomCells)}});
+        // The field over the picture.
         const int cols = picture.width / kTile;
         const int rows = picture.height / kTile;
         fieldCells.assign(static_cast<std::size_t>(cols * rows),

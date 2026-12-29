@@ -266,16 +266,14 @@ enum class BlendMode : std::uint8_t {
 
 // Effect-region geometry is authored in Points (declared above) in VIEWPORT PIXELS — the screen
 // space an effect composites in. (A region carried by a Sprite instead reads its shape in the
-// sprite's QUAD space — see Sprite::regions.) The viewport's pixels extend past the picture over the
-// canvas (output.h: Canvas::Output): a shape placed beyond the picture confines there. The shape is where a
-// region's effects write; what they measure — the frame, or the shape's own box — is Region::measure.
+// sprite's QUAD space — see Sprite::regions.) The shape is where a region's effects write; what they measure — the
+// frame, or the shape's own box — is Region::measure.
 
 // The shape an effect is confined to. A polygon of ordered VIEWPORT-PIXEL vertices, inflated by
 // `radius` (a signed-distance rounding), warped by `transform`. The points ARE the position — there
 // is no separate origin. Containment is an SDF, not a rasterized polygon, so one type covers every
 // shape (see regionContains / sdPolygon in postprocess.h):
-//   empty                → NO region: the effect covers the whole viewport (the default; the whole canvas
-//                          under Canvas::Output).
+//   empty                → NO region: the effect covers the whole viewport (the default).
 //   1 point + radius     → a CIRCLE (distance-to-point ≤ radius).
 //   2 points + radius    → a CAPSULE / stadium (distance-to-segment ≤ radius).
 //   ≥ 3 points, radius 0 → a sharp polygon (triangle / quad / N-gon; arbitrary CONCAVE outlines OK).
@@ -652,17 +650,17 @@ struct ScreenSpaceEffect {
 // is a no-op region.
 //
 // The region also decides what its effects MEASURE. At RegionMeasure::Frame (the default) they measure the
-// frame they run in — the picture, or the canvas under Canvas::Output — exactly as a whole-reach effect does.
-// At RegionMeasure::Shape every effect inside the region, custom and built-in alike, measures the shape's own
-// bounding box (regionMeasureBox, postprocess.h): a custom stage's `uv` runs 0 to 1 across the box and its size
-// uniforms read the box's size, and Gleam's sweep and RowDisplacement's frequency run across the box. So a
-// stage written for the picture keeps its look in a region over the picture under Canvas::Output:
-//   frame.regions.push_back(Region{.key = {"look"}, .shape = ShapePoints::rectangle({0, 0}, 160, 144),
+// frame they run in, the picture, exactly as a whole-reach effect does. At RegionMeasure::Shape every effect inside
+// the region, custom and built-in alike, measures the shape's own bounding box (regionMeasureBox, postprocess.h): a
+// custom stage's `uv` runs 0 to 1 across the box and its size uniforms read the box's size, and Gleam's sweep and
+// RowDisplacement's frequency run across the box. So a stage written for a whole frame runs across a region's own
+// box: a panel in one quarter of the picture lit corner to corner:
+//   frame.regions.push_back(Region{.key = {"panel"}, .shape = ShapePoints::rectangle({80, 72}, 80, 72),
 //                                  .effects = {look}, .measure = RegionMeasure::Shape});
 // A sprite's region measures its box in the sprite's quad; an inverted or empty shape has no box and measures
 // the frame.
 enum class RegionMeasure : std::uint8_t {
-    Frame,  // the effects measure the frame they run in (the picture, or the canvas under Canvas::Output)
+    Frame,  // the effects measure the frame they run in (the picture)
     Shape,  // the effects measure the region's shape's bounding box
 };
 
@@ -729,8 +727,7 @@ struct FrozenSpriteMask;
 
 // One placed sprite. `x`/`y` place the sprite's ORIGIN in the LAYER's coordinate space (before scroll —
 // the vertex shader subtracts the layer scroll, so a sprite on a world-scroll layer tracks the
-// background, and a HUD layer at scroll {0,0} stays fixed); a position beyond the picture draws in the
-// canvas beside it (output.h: Canvas::Output). `origin` and `pivot` both default to {0,0} —
+// background, and a HUD layer at scroll {0,0} stays fixed). `origin` and `pivot` both default to {0,0} —
 // the quad's top-left — so a sprite that sets neither places by its top-left corner. `tile` is the top-left atlas cell
 // (8px grid); the sprite reads a size.width × size.height pixel rectangle from the atlas at that
 // cell's pixel origin (so a 16×16 sprite spans a 2×2 cell block laid out contiguously). `atlas` names

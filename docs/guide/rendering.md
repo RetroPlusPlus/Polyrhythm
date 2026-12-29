@@ -35,7 +35,7 @@
 
 ## The model
 
-The renderer draws every frame into an **offscreen internal viewport** at its internal resolution (160×144 by default), then **draws it into the window where the placement puts it**, the leftover bars — or, with the canvas reaching the output ([The canvas](#the-canvas)), the whole window drawn in the picture's pixels — at the largest whole multiple that fits by default on the desktop (`ScaleMode::Integer`), or at the largest scale that fits, whole or not, with the console's pixel aspect (`ScaleMode::Fractional`, the default on Android). Game content is authored once at the small native resolution; the renderer fills whatever window it's given. This two-stage path (render small → fill window) is what keeps every viewport pixel a solid block at any window size. The presentation *size* — how big that window is — is the window-scale concern owned by the platform (`EngineConfig::enhancements.windowScale` + `window().size()`, see [platform-and-windowing.md](platform-and-windowing.md)); the renderer's output knobs are the **fill**, the **pixel aspect**, the **placement**, the **canvas** and the **sampling** (nearest/bilinear), below. Post-process display filters (CRT and friends) are a later stage (planned — see the Coverage table in the [guide index](README.md)).
+The renderer draws every frame into an **offscreen internal viewport** at its internal resolution (160×144 by default), then **draws it into the window where the placement puts it**, the leftover bars — or, with the canvas reaching the output ([The canvas](#the-canvas)), the room beside the picture holding the virtual controls — at the largest whole multiple that fits by default on the desktop (`ScaleMode::Integer`), or at the largest scale that fits, whole or not, with the console's pixel aspect (`ScaleMode::Fractional`, the default on Android). Game content is authored once at the small native resolution; the renderer fills whatever window it's given. This two-stage path (render small → fill window) is what keeps every viewport pixel a solid block at any window size. The presentation *size* — how big that window is — is the window-scale concern owned by the platform (`EngineConfig::enhancements.windowScale` + `window().size()`, see [platform-and-windowing.md](platform-and-windowing.md)); the renderer's output knobs are the **fill**, the **pixel aspect**, the **placement**, the **canvas** and the **sampling** (nearest/bilinear), below. Post-process display filters (CRT and friends) are a later stage (planned — see the Coverage table in the [guide index](README.md)).
 
 The renderer is constructed from a live device + window (handed out by `SdlPlatform`) — drawing is
 the renderer's job, the platform owns the window/device/input.
@@ -202,7 +202,7 @@ void    Renderer::picturePlacement(PicturePlacement) noexcept;   // runtime-dyna
 IntRect Renderer::canvasBounds() const noexcept;                 // the output in viewport pixels
 ```
 
-With `Canvas::Output` the frame reaches the output's edges. The canvas is the whole output in the picture's pixels with the picture at the origin: `{0, 0, 160, 144}` is a Game Boy Color picture, a negative position lies left of or above it, and a position past the viewport's size lies right of or below it. One compositing path draws every layer, sprite, region and effect wherever it is placed in the canvas, in the same pixels as the picture — an 8×8 sprite beside the picture is the size of an 8×8 tile inside it. The undrawn canvas is black. `Canvas::Picture`, the default, is the picture alone, the rest of the output bars, exactly as a renderer draws with no canvas set.
+With `Canvas::Output` the frame reaches the output's edges. The canvas is the whole output in the picture's pixels with the picture at the origin: `{0, 0, 160, 144}` is a Game Boy Color picture, a negative position lies left of or above it, and a position past the viewport's size lies right of or below it. The frame is the picture under either canvas: every layer, sprite, region and effect writes and measures the picture, and what a layer places past the picture's edge is cut at the edge. The room beside the picture holds the engine's virtual controls ([input.md § Virtual controls](input.md#virtual-controls)), drawn in the same pixels as the picture — an 8×8 button beside the picture is the size of an 8×8 tile inside it — over the finished picture or beside it; the rest of the canvas is black. `Canvas::Picture`, the default, is the picture alone, the rest of the output bars, exactly as a renderer draws with no canvas set.
 
 ```cpp
 EngineConfig config{
@@ -217,12 +217,19 @@ EngineConfig::setActive(config);
 renderer.canvas(Canvas::Output);                               // or switch it live
 renderer.picturePlacement(PicturePlacement::at({0, 96}));     // the picture's corner at these output pixels
 
+VirtualControlPreset gb = presets::gameBoy({.up = Up, .down = Down, .left = Left, .right = Right, .a = A, .b = B});
+map.add(gb.bindings);
+platform.virtualControls(gb.layout);
+
 loop.simTick([&](const InputState& in) {
-    const IntRect c = renderer.canvasBounds();   // the output in viewport pixels; the picture is {0, 0, 160, 144}
-    hud.place(c.x, c.y);                         // the glass's top-left corner, wherever it is this frame
-    pad.place(c.x + 8, c.y + c.height - 56);     // bottom-left: below the picture in portrait, left of it in landscape
-    for (const Touch& t : in.touches()) if (pad.hit(t.pos)) pad.press();   // t.pos in the same pixels
+    gb.layout.update(in, renderer);   // placed in the canvas: beside the picture when wide, below it when tall
+    for (const Touch& t : in.touches()) if (!t.onScreen) beside(t.pos);   // a finger in the room, in canvas pixels
     if (in.cursorOnScreen()) aim(in.cursor());   // over the picture
+});
+loop.renderLoop([&] {
+    frame.layers = {background(), objects()};   // each the picture's size at the origin
+    gb.layout.draw(frame, renderer);            // the one layer the room shows
+    renderer.renderFrame(frame);                // an object past the picture's edge is cut there
 });
 ```
 
@@ -230,15 +237,13 @@ loop.simTick([&](const InputState& in) {
 
 **The placement.** The fill decides how big the picture is; `picturePlacement` decides where it lands in the output (`placePicture`), under either canvas, and never changes its size. `PicturePlacement::Auto`, the default, centers the picture on an output wider than tall, and puts it at the top, centered across, on an output taller than wide or square — so a portrait phone shows a Game Boy picture at the top with the room below it. `Center` and `Top` hold one of the two whatever the output's shape. `PicturePlacement::at({x, y})` puts the picture's top-left corner at exactly those output pixels, counted from the output area's corner — the drawable's on the desktop, the safe area's on Android — and a picture placed partly off the output draws where it says. `config.enhancements.picturePlacement` seeds `Renderer::defaultPicturePlacement` through `setActive()`.
 
-**Effects.** A whole-frame `postEffect`, a frame `Region` with an empty shape, a layer's whole-reach `effects` and a `// @retropp:history` stage cover the canvas, and a measure normalized to the frame — a `Gleam`'s sweep, a `RowDisplacement`'s cycles across its axis, a custom shader's `sampleSource` coordinates and its `paramTable` rows — runs across the canvas. A region's shape and a `Ripple`'s or `Swirl`'s `center` are viewport pixels, so a shape placed beyond the picture confines there. To keep a whole-frame effect to the picture, put it in a `Region` shaped over the picture, and let it measure the picture too: `Region{…, .shape = ShapePoints::rectangle({0, 0}, 160, 144), .measure = RegionMeasure::Shape}` for a Game Boy Color picture — the stage's `uv` runs across the picture and its size uniforms read the picture's, so a stage written for the picture is unchanged by the canvas ([draw-state.md](draw-state.md#confining-an-effect-to-a-shape-region)).
-
 **Input.** Under `Canvas::Output` the platform maps the cursor and every finger to its canvas position: `in.cursor()` and `Touch::pos` read negative left of or above the picture, and `cursorOnScreen()` and `Touch::onScreen` are true over the picture alone ([input.md](input.md)). Under `Canvas::Picture` a position beside the picture is clamped to the picture's nearest edge.
 
-**Capture.** Under `Canvas::Output`, `captureOutput` returns the canvas: the room drawn, the picture where the placement puts it, the undrawn canvas black. `captureViewport` composes the viewport alone under either canvas.
+**Capture.** Under `Canvas::Output`, `captureOutput` returns the canvas: the picture where the placement puts it, the virtual controls drawn, the rest black. `captureViewport` composes the viewport alone under either canvas.
 
 **Orientation.** On Android the screen turns as the device does; each rotation lands as a resize, and the next frame's canvas and placement follow the screen's new shape. `WindowConfig::orientations` holds a game to one kind from startup, and `window().orientations(kind)` changes the kind during play ([platform-and-windowing.md § The window on Android: the screen](platform-and-windowing.md#the-window-on-android-the-screen)).
 
-**Switching.** `config.enhancements.canvas` seeds `Renderer::defaultCanvas` through `setActive()`; `renderer.canvas(…)` switches it from the next frame, which composes into targets of the new size and releases every `// @retropp:history` stage's retained image, as a change of viewport does. `examples/canvas` shows it: a D-pad and two buttons in the room beside a Game Boy Color picture, placed from `canvasBounds()` each tick and driven by a finger or the mouse; `C` switches the canvas, `P` steps the placement and `O` steps the orientation. The engine's virtual controls are placed in the canvas by this rule — [input.md § Virtual controls](input.md#virtual-controls).
+**Switching.** `config.enhancements.canvas` seeds `Renderer::defaultCanvas` through `setActive()`; `renderer.canvas(…)` switches it from the next frame. `examples/canvas` shows it: the Game Boy preset's controls in the room beside a Game Boy Color picture, driven by a finger or the mouse; `C` or SELECT switches the canvas, `P` or START steps the placement and `O` steps the orientation. The engine's virtual controls are placed in the canvas by this rule — [input.md § Virtual controls](input.md#virtual-controls).
 
 ## Pixel aspect: `PixelAspect`
 
@@ -322,7 +327,7 @@ fans into `Renderer::defaultEvaluationGrid`), then flip it live from a settings 
 void renderFrame(const FrameDrawState& frame);
 ```
 
-Call this once per render callback. The game hands a whole `FrameDrawState` (the Z-sorted layer stack — see [draw-state.md](draw-state.md)); the renderer composites the layers back-to-front into the offscreen viewport — applying any **per-layer screen-space effects** (`DrawLayer::effects`, `Layer` / `Below` scope) as it goes — then runs the **frame-level post-process chain** (`postEffects`, below) and the frame's shape-confined `regions`, and draws the frame into the swapchain under the [scale mode](#filling-the-window-scalemode) — the picture where the placement puts it, the leftover bars, or the whole canvas ([The canvas](#the-canvas)) — and presents. There is **no mid-frame state-change API** — a frame is computed whole and submitted whole, every frame. A frame with no per-layer effects composites in a single pass — the per-layer path is paid for only where used.
+Call this once per render callback. The game hands a whole `FrameDrawState` (the Z-sorted layer stack — see [draw-state.md](draw-state.md)); the renderer composites the layers back-to-front into the offscreen viewport — applying any **per-layer screen-space effects** (`DrawLayer::effects`, `Layer` / `Below` scope) as it goes — then runs the **frame-level post-process chain** (`postEffects`, below) and the frame's shape-confined `regions`, and draws the frame into the swapchain under the [scale mode](#filling-the-window-scalemode) — the picture where the placement puts it, the leftover bars, or the canvas with the virtual controls in the room ([The canvas](#the-canvas)) — and presents. There is **no mid-frame state-change API** — a frame is computed whole and submitted whole, every frame. A frame with no per-layer effects composites in a single pass — the per-layer path is paid for only where used.
 
 **Ordering.** Layers stack by `DrawLayer::z` (unique within the frame, ascending, back-to-front).
 *Within* one sprite layer, sprites stack by `Sprite::z` — non-unique, ascending, equal values keeping
@@ -366,7 +371,7 @@ A compose-only renderer needs a GPU **device** but no display, so it runs on a h
 call **blocks** until the download lands (a fence wait); it is a capture, not part of the per-frame
 loop, so keep it off the hot path.
 
-`captureOutput` returns what a window of `output` pixels would show: the frame composed as `captureViewport` composes it — the submission as given, not eased — at the compose scale a window of that size would use, then drawn into an offscreen target of that size under the current scale mode, pixel aspect, placement and sampling, the bars opaque black; under `Canvas::Output` the result is the canvas, the room drawn and the undrawn rest black. The result is `output.width × output.height` pixels, row-major, top row first; a non-positive size returns none. Reach for it for a screenshot at the window's size, or to see what a fill makes of a size no window is open at. It works on a windowless renderer and blocks the same way.
+`captureOutput` returns what a window of `output` pixels would show: the frame composed as `captureViewport` composes it — the submission as given, not eased — at the compose scale a window of that size would use, then drawn into an offscreen target of that size under the current scale mode, pixel aspect, placement and sampling, the bars opaque black; under `Canvas::Output` the result is the canvas, the picture placed, the virtual controls drawn and the rest black. The result is `output.width × output.height` pixels, row-major, top row first; a non-positive size returns none. Reach for it for a screenshot at the window's size, or to see what a fill makes of a size no window is open at. It works on a windowless renderer and blocks the same way.
 
 ```cpp
 renderer.scaleMode(ScaleMode::Fractional);
@@ -375,14 +380,7 @@ std::vector<Rgba8> shot = renderer.captureOutput(frame, PixelSize{1920, 1080}); 
 
 ## Post-process effects: `postEffects`
 
-After compositing, the renderer runs `FrameDrawState::postEffects` — a list of screen-space effects
-applied to the **whole composited viewport** — the whole canvas under `Canvas::Output` ([The canvas](#the-canvas)) — before the blit. Each effect is one full-viewport pass;
-the renderer ping-pongs two internal scratch targets so any number of effects chain in submission
-order. An **empty list is the faithful path** — the blit samples the composited viewport
-directly. To **confine** an effect to a shape, put it in a `Region` (which owns the shape and the
-effect) on `FrameDrawState::regions` or `DrawLayer::regions` — the renderer gates it with an extra
-select pass that leaves the rest of the image untouched; see
-[draw-state.md](draw-state.md#confining-an-effect-to-a-shape-region).
+After compositing, the renderer runs `FrameDrawState::postEffects` — a list of screen-space effects applied to the **whole composited viewport** before the blit. Each effect is one full-viewport pass; the renderer ping-pongs two internal scratch targets so any number of effects chain in submission order. An **empty list is the faithful path** — the blit samples the composited viewport directly. To **confine** an effect to a shape, put it in a `Region` (which owns the shape and the effect) on `FrameDrawState::regions` or `DrawLayer::regions` — the renderer gates it with an extra select pass that leaves the rest of the image untouched; see [draw-state.md](draw-state.md#confining-an-effect-to-a-shape-region).
 
 By default these effects and their region gates evaluate on the **viewport grid** (crisp — the result is
 pixel-identical to the viewport-resolution rasterization, nearest-upscaled); switch to per-output-pixel
@@ -528,7 +526,7 @@ It composes with the built-ins in submission order, at either attachment point (
 `DrawLayer::effects`), and is region-gateable — wherever a built-in works, a custom shader does too.
 
 **The fragment contract.** The game supplies a *fragment only* — the platform's shared fullscreen-triangle
-`postprocess.vert` is the vertex stage. The `uv` your `main()` receives runs 0 to 1 across the frame the stage measures — the picture, the canvas under `Canvas::Output`, or the box of a region at `RegionMeasure::Shape` — and `uViewportW` / `uViewportH` are that frame's size in viewport pixels. The platform supplies **`sampleSource(uv)`** (the
+`postprocess.vert` is the vertex stage. The `uv` your `main()` receives runs 0 to 1 across the frame the stage measures — the picture, or the box of a region at `RegionMeasure::Shape` — and `uViewportW` / `uViewportH` are that frame's size in viewport pixels. The platform supplies **`sampleSource(uv)`** (the
 composited image, or the prior chain pass, at that point of the frame) plus a platform cbuffer (`b0`, `space3`). Your shader adds its own
 parameter cbuffer at **`b1`, `space3`**, which the build reflects into the effect's inline fields and fills
 per frame from them. **Always sample through `sampleSource()`** — it obeys the effect's **edge policy**

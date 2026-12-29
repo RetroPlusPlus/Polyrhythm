@@ -62,8 +62,8 @@ inline constexpr ViewportResolution ViewportResolution::SnesHiResInterlaced{512,
 inline constexpr ViewportResolution ViewportResolution::Genesis{320, 224};
 inline constexpr ViewportResolution ViewportResolution::MasterSystem{256, 192};
 
-// The compose grid a renderer rasterizes content onto: the viewport — or, under Canvas::Output (output.h), the
-// canvas's extent — scaled by an integer factor.
+// The compose grid a renderer rasterizes content onto: the viewport — or the canvas the virtual controls compose
+// onto (output.h: Canvas::Output) — scaled by an integer factor.
 // This is the raster resolution of the offscreen targets and content placement — distinct from the
 // viewport's normalization role, where effects and regions measure against the viewport dimensions.
 // A factor of 1 makes the compose grid identical to the viewport.

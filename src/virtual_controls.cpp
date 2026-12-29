@@ -715,6 +715,8 @@ void VirtualControls::draw(FrameDrawState& frame, Renderer& renderer) {
                                      .size    = state_.picture,
                                      .alpha   = look.alpha,
                                      .content = SpriteContent{.sprites = std::span<const Sprite>(raster_.sprites)}});
+    // The renderer is told which layer is the controls', so under Canvas::Output it composes this one over the canvas.
+    renderer.controlsLayer_ = frame.layers.back().key.value;
 }
 
 // ── The presets ──────────────────────────────────────────────────────────────────────────────────────────

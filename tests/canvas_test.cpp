@@ -1,5 +1,5 @@
-// The canvas: the frame reaching the output's edges, the picture placed in it, a position beyond the picture read
-// in the same pixels.
+// The canvas: the frame reaching the output's edges, the picture placed in it, the virtual controls drawn in the room
+// beside it, a position beyond the picture read in the same pixels.
 //
 // CanvasGeometry pins the pure helpers (geometry.h): canvasBoundsOf covers every output pixel, flooring the near
 // side and ceiling the far one; placePicture centers a wide output and tops a tall or square one, and Center, Top
@@ -7,10 +7,11 @@
 // clamps; the output channel carries the canvas beside the rect; the config seeds the renderer's defaults.
 //
 // CanvasDevice reads frames back through Renderer::captureOutput on a windowless renderer: under Canvas::Output a
-// sprite and a frame region beyond the picture draw at their output pixels, the picture's own pixels are those of
-// Canvas::Picture, the placement moves the picture and keeps its size, and under the fractional fill the canvas
-// covers the output's partial edge columns. Device-backed — a GPU device, no display — like the other capture
-// cases; the one skip is Windows on ARM.
+// sprite past the picture's edge is cut there and a frame region beyond the picture draws nothing; the room is black
+// under every kind of drawing but the virtual controls, which draw over the picture's effects; a frame without the
+// controls is the Canvas::Picture frame pixel for pixel; a game layer keyed as the controls' stays in the picture; the
+// placement moves the picture and keeps its size; and a history stage keeps its image across a canvas switch.
+// Device-backed — a GPU device, no display — like the other capture cases; the one skip is Windows on ARM.
 //
 // CanvasSdl drives an input-only SdlPlatform on SDL's dummy video driver: under Canvas::Output a finger and the
 // cursor beside the picture read their canvas position, and under Canvas::Picture the same finger is clamped to
@@ -19,18 +20,22 @@
 //
 // CanvasAndroid asserts the screen's answers — the canvas covering the safe area, a wide picture at the top of a
 // portrait screen, a declared orientation turning the screen, a kind set during play turning it and Any letting it
-// follow the device — which exist on Android alone; on the desktop the window is not the screen, and these cases
-// skip. Android has one window: each case makes its own platform and destroys it before the next.
+// follow the device, and a history stage keeping its image when a windowed frame switches the canvas — which exist
+// on Android alone; on the desktop the window is not the screen, and these cases skip. Android has one window: each case makes its own platform and destroys it before the next.
 #include <gtest/gtest.h>
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -39,11 +44,14 @@
 #include "retropp/engine_config.h"
 #include "retropp/frame_timing.h"
 #include "retropp/geometry.h"
+#include "retropp/input.h"
 #include "retropp/output.h"
 #include "retropp/output_rect.h"
 #include "retropp/renderer.h"
 #include "retropp/sdl_platform.h"
+#include "retropp/shader_registry.h"
 #include "retropp/viewport.h"
+#include "retropp/virtual_controls.h"
 #include "src/sdl_platform_testing.h"
 
 namespace retropp {
@@ -190,6 +198,12 @@ constexpr Rgba8 kBlack{0, 0, 0, 255};
 constexpr Rgba8 kSpriteColor{200, 60, 60, 255};
 constexpr Rgba8 kRegionColor{40, 200, 90, 255};
 constexpr Rgba8 kBackground{30, 40, 120, 255};
+// The history probe's two colors and its blend at persistence 0.5, through float16 (custom_history_test.cpp).
+constexpr Rgba8 kHistoryA{240, 0, 0, 255};
+constexpr Rgba8 kHistoryB{0, 0, 240, 255};
+constexpr Rgba8 kHistoryHalf{120, 0, 120, 255};     // B over A
+constexpr Rgba8 kHistoryQuarter{60, 0, 180, 255};   // B over B over A
+constexpr Rgba8 kHistoryEighth{30, 0, 210, 255};    // B over B over B over A
 
 class CanvasDevice : public ::testing::Test {
 protected:
@@ -234,17 +248,18 @@ protected:
     void TearDown() override { publishFrameTiming(FrameTiming{}); }
 };
 
-// A solid sheet: an 8×8 atlas of index 1, and a palette whose index 1 is kSpriteColor and index 2 kBackground.
+// A solid sheet: an 8×16 atlas whose tile 0 is index 1 and tile 1 index 2, and a palette whose index 1 is `sprite`
+// and index 2 `background`.
 struct Art {
     AtlasId   atlas{};
     PaletteId palette{};
 };
 
-Art uploadArt(Renderer& r) {
+Art uploadArt(Renderer& r, Rgba8 sprite = kSpriteColor, Rgba8 background = kBackground) {
     std::array<std::uint8_t, 8 * 16> idx{};
     for (std::size_t i = 0; i < idx.size(); ++i) idx[i] = i < 64 ? 1 : 2;  // tile 0 the sprite's, tile 1 the field's
     const AtlasId              atlas = r.uploadAtlas(idx.data(), 8, 16).atlasId;
-    const std::array<Rgba8, 3> pal{{{0, 0, 0, 255}, kSpriteColor, kBackground}};
+    const std::array<Rgba8, 3> pal{{{0, 0, 0, 255}, sprite, background}};
     return {atlas, r.uploadPalette(std::span<const Rgba8>(pal))};
 }
 
@@ -299,19 +314,69 @@ DrawLayer field(std::vector<TileCell>& cells, const Art& art) {
 }
 
 // A sprite layer of `sprites`.
-DrawLayer actors(const std::vector<Sprite>& sprites) {
-    return DrawLayer{.key = "actors", .z = 10, .size = kGbc,
+DrawLayer actors(const std::vector<Sprite>& sprites, const char* key = "actors") {
+    return DrawLayer{.key = key, .z = 10, .size = kGbc,
                      .content = SpriteContent{.sprites = std::span<const Sprite>(sprites)}};
 }
 
-TEST_F(CanvasDevice, UnderOutputASpriteBeyondThePictureDraws) {
+// A frame region filling `shape` with `color`.
+Region fill(const char* key, ShapePoints shape, Rgba8 color) {
+    return Region{.key     = key,
+                  .shape   = std::move(shape),
+                  .effects = {ScreenSpaceEffect{.kind = ScreenSpaceEffectKind::ColorFill, .fill = color}}};
+}
+
+// The history probe at persistence 0.5, for a frame's postEffects.
+ScreenSpaceEffect historyStage(PostProcessStageId id) {
+    ScreenSpaceEffect e{.kind = ScreenSpaceEffectKind::Custom, .customShader = id};
+    e.persistence = 0.5f;
+    return e;
+}
+
+// A game's actions for the Game Boy preset.
+enum class Pad : std::uint8_t { Up, Down, Left, Right, A, B, Select, Start };
+
+VirtualControls gameBoyPad() {
+    return presets::gameBoy({.up     = Pad::Up,
+                             .down   = Pad::Down,
+                             .left   = Pad::Left,
+                             .right  = Pad::Right,
+                             .a      = Pad::A,
+                             .b      = Pad::B,
+                             .select = Pad::Select,
+                             .start  = Pad::Start})
+        .layout;
+}
+
+// A tick whose active device is a touchscreen with no finger on it: the controls are shown.
+InputState touchTick() {
+    InputSample sample;
+    sample.players[0].device = ActiveDevice{.kind = DeviceKind::Touch};
+    InputState in;
+    in.sampleTick(sample, std::array<ActionSet, kMaxPlayers>{});
+    return in;
+}
+
+// The center of the sprite keyed `key` in `frame`, in canvas pixels.
+std::optional<Vec2i> spriteCenter(const FrameDrawState& frame, const std::string& key) {
+    for (const DrawLayer& layer : frame.layers) {
+        const auto* content = std::get_if<SpriteContent>(&layer.content);
+        if (content == nullptr) continue;
+        for (const Sprite& s : content->sprites) {
+            if (s.key.value == key) return Vec2i{s.x + s.size.width / 2, s.y + s.size.height / 2};
+        }
+    }
+    return std::nullopt;
+}
+
+TEST_F(CanvasDevice, UnderOutputASpriteBeyondThePictureIsCutAtItsEdge) {
     Renderer  r{device_, nullptr};
     const Art art = uploadArt(r);
-    // Inside the picture a sprite at 20,20, so the picture's pixels have something to compare; beyond it, left of
-    // the picture, a sprite at canvas -40,8.
+    // Inside the picture a sprite at 20,20, so the picture's pixels have something to compare; across its left edge
+    // a sprite at canvas -4,8, its right four columns inside.
     const std::vector<Sprite> sprites{
         Sprite{.key = "inside", .x = 20, .y = 20, .atlas = art.atlas, .tile = 0, .palette = art.palette},
-        Sprite{.key = "beside", .x = -40, .y = 8, .atlas = art.atlas, .tile = 0, .palette = art.palette},
+        Sprite{.key = "across", .x = -4, .y = 8, .atlas = art.atlas, .tile = 0, .palette = art.palette},
     };
     FrameDrawState frame;
     frame.layers = {actors(sprites)};
@@ -320,12 +385,12 @@ TEST_F(CanvasDevice, UnderOutputASpriteBeyondThePictureDraws) {
 
     r.canvas(Canvas::Output);
     const std::vector<Rgba8> covered = r.captureOutput(frame, out);
-    EXPECT_TRUE(filled(covered, out, IntRect{80, 16, 16, 16}, kSpriteColor)) << "the sprite beside the picture";
-    EXPECT_TRUE(isColor(at(covered, out, 79, 16), kBlack)) << "the undrawn canvas";
+    EXPECT_TRUE(filled(covered, out, IntRect{160, 16, 8, 16}, kSpriteColor)) << "the sprite's columns inside";
+    EXPECT_TRUE(isColor(at(covered, out, 159, 16), kBlack)) << "the column left of the picture";
+    EXPECT_TRUE(filled(covered, out, IntRect{0, 0, 160, 288}, kBlack)) << "the room left of the picture";
 
     r.canvas(Canvas::Picture);
     const std::vector<Rgba8> alone = r.captureOutput(frame, out);
-    EXPECT_TRUE(filled(alone, out, IntRect{80, 16, 16, 16}, kBlack)) << "the bar where the sprite would be";
     EXPECT_TRUE(identical(covered, alone, out, picture)) << "the picture's pixels";
     EXPECT_TRUE(filled(alone, out, IntRect{200, 40, 16, 16}, kSpriteColor)) << "the sprite inside the picture";
 }
@@ -355,22 +420,19 @@ TEST_F(CanvasDevice, ThePicturesPixelsAreIdenticalUnderBothCanvases) {
     }
 }
 
-TEST_F(CanvasDevice, AFrameRegionReachesTheRoom) {
+TEST_F(CanvasDevice, AFrameRegionBeyondThePictureDrawsNothing) {
     Renderer       r{device_, nullptr};
     FrameDrawState frame;
-    // A ColorFill over canvas x [-60, -20), y [10, 30): left of the picture.
-    frame.regions = {Region{.key     = "room",
-                            .shape   = ShapePoints::rectangle(Point{-60.0f, 10.0f}, 40.0f, 20.0f),
-                            .effects = {ScreenSpaceEffect{.kind = ScreenSpaceEffectKind::ColorFill,
-                                                          .fill = kRegionColor}}}};
+    // A ColorFill over canvas x [-60, -20), y [10, 30), left of the picture, and one over x [0, 40) inside it.
+    frame.regions = {fill("beside", ShapePoints::rectangle(Point{-60.0f, 10.0f}, 40.0f, 20.0f), kRegionColor),
+                     fill("inside", ShapePoints::rectangle(Point{0.0f, 10.0f}, 40.0f, 20.0f), kRegionColor)};
     constexpr PixelSize out{640, 288};
     r.canvas(Canvas::Output);
     const std::vector<Rgba8> covered = r.captureOutput(frame, out);
-    // Canvas x -60 is output x 160 - 120 = 40; the region spans output x [40, 120), y [20, 60).
-    EXPECT_TRUE(filled(covered, out, IntRect{42, 22, 76, 36}, kRegionColor));
-    EXPECT_TRUE(isColor(at(covered, out, 30, 40), kBlack));
-    r.canvas(Canvas::Picture);
-    EXPECT_TRUE(filled(r.captureOutput(frame, out), out, IntRect{42, 22, 76, 36}, kBlack));
+    // Canvas x -60 is output x 160 - 120 = 40: the region beside spans output x [40, 120), y [20, 60), the one inside
+    // x [160, 240).
+    EXPECT_TRUE(filled(covered, out, IntRect{40, 20, 80, 40}, kBlack)) << "the region beside the picture";
+    EXPECT_TRUE(filled(covered, out, IntRect{160, 20, 80, 40}, kRegionColor)) << "the region inside the picture";
 }
 
 TEST_F(CanvasDevice, PlacementMovesThePictureNotItsScale) {
@@ -398,21 +460,158 @@ TEST_F(CanvasDevice, PlacementMovesThePictureNotItsScale) {
     }
 }
 
-TEST_F(CanvasDevice, UnderFractionalThePartialEdgeIsCovered) {
+TEST_F(CanvasDevice, UnderOutputTheRoomIsBlackButForTheControls) {
     Renderer              r{device_, nullptr};
     const Art             art = uploadArt(r);
     std::vector<TileCell> cells;
-    FrameDrawState        frame;
-    frame.layers = {field(cells, art)};
+    // A tile layer, a sprite left of the picture, a frame region right of it and a whole-frame ColorFill.
+    const std::vector<Sprite> sprites{
+        Sprite{.key = "beside", .x = -40, .y = 8, .atlas = art.atlas, .tile = 0, .palette = art.palette},
+    };
+    FrameDrawState frame;
+    frame.layers      = {field(cells, art), actors(sprites)};
+    frame.regions     = {fill("beside", ShapePoints::rectangle(Point{170.0f, 10.0f}, 20.0f, 20.0f), kSpriteColor)};
+    frame.postEffects = {ScreenSpaceEffect{.kind = ScreenSpaceEffectKind::ColorFill, .fill = kRegionColor}};
     constexpr PixelSize out{650, 320};
     r.scaleMode(ScaleMode::Fractional);
+    // The picture's rect in the output, as the fill and the placement give it.
+    const IntRect fit     = fractionalScaleToFitRect(out, kGbc, PixelAspect::Square);
+    const IntRect picture = placePicture(out, PixelSize{fit.width, fit.height}, PicturePlacement::Auto);
+    // The output pixel at the middle of canvas pixel (vx, vy).
+    const auto outputAt = [&](const std::vector<Rgba8>& px, int vx, int vy) {
+        const double x = picture.x + (vx + 0.5) * picture.width / kGbc.width;
+        const double y = picture.y + (vy + 0.5) * picture.height / kGbc.height;
+        return at(px, out, static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y)));
+    };
+    const auto roomIsBlack = [&](const std::vector<Rgba8>& px) {
+        for (int y = 0; y < out.height; ++y) {
+            for (int x = 0; x < out.width; ++x) {
+                const bool inside = x >= picture.x && x < picture.x + picture.width && y >= picture.y &&
+                                    y < picture.y + picture.height;
+                if (!inside && !same(at(px, out, x, y), kBlack)) {
+                    return ::testing::AssertionFailure() << "output pixel " << x << "," << y << ": "
+                                                         << isColor(at(px, out, x, y), kBlack).message();
+                }
+            }
+        }
+        return ::testing::AssertionSuccess();
+    };
+
+    r.canvas(Canvas::Picture);
+    const std::vector<Rgba8> alone = r.captureOutput(frame, out);
+    r.canvas(Canvas::Output);
+    const std::vector<Rgba8> bare = r.captureOutput(frame, out);
+    EXPECT_TRUE(roomIsBlack(bare)) << "the frame alone";
+
+    // The Game Boy preset's A alone, placed in the room left of the picture, at an opaque look.
+    VirtualControls pad = gameBoyPad();
+    pad.look.alpha      = 1.0f;
+    VirtualButton a     = std::get<VirtualButton>(*pad.find("a"));
+    a.landscape = ControlPlace{.anchor = ControlAnchor::Left, .to = AnchorTo::Picture, .offset = Vec2i{-40, 0}};
+    a.portrait  = a.landscape;
+    pad.controls = {a};
+    pad.update(touchTick(), r);
+    FrameDrawState withControls = frame;
+    pad.draw(withControls, r);
+    const std::optional<Vec2i> center = spriteCenter(withControls, "virtual-controls/a");
+    ASSERT_TRUE(center.has_value());
+    ASSERT_EQ(*center, (Vec2i{-40, 72}));
+    const std::vector<Rgba8> drawn = r.captureOutput(withControls, out);
+    // A's body is read left of its label.
+    EXPECT_TRUE(isColor(outputAt(drawn, -48, 72), pad.look.base)) << "A's body in the room";
+    EXPECT_TRUE(isColor(outputAt(drawn, -60, 72), kBlack)) << "the room beside A";
+    EXPECT_TRUE(identical(drawn, alone, out, picture)) << "the picture's pixels";
+    EXPECT_TRUE(identical(bare, alone, out, picture)) << "the picture's pixels, without the controls";
+}
+
+TEST_F(CanvasDevice, AControlDrawsOverThePicturesEffects) {
+    Renderer        r{device_, nullptr};
+    VirtualControls pad;
+    pad.look.alpha = 1.0f;
+    pad.controls   = {VirtualButton{.key       = "button",
+                                    .shape     = Disc{},
+                                    .landscape = {.anchor = ControlAnchor::Center, .to = AnchorTo::Picture},
+                                    .portrait  = {.anchor = ControlAnchor::Center, .to = AnchorTo::Picture}}};
+    pad.update(touchTick(), r);
+    // A whole-frame ColorFill under the controls; each capture is of a frame they were drawn into.
+    const auto drawn = [&] {
+        FrameDrawState frame;
+        frame.postEffects = {ScreenSpaceEffect{.kind = ScreenSpaceEffectKind::ColorFill, .fill = kRegionColor}};
+        pad.draw(frame, r);
+        return frame;
+    };
+    constexpr PixelSize out{640, 288};  // 2×, the picture at x 160; the button's center at canvas 80,72
+    r.canvas(Canvas::Output);
+    EXPECT_TRUE(isColor(at(r.captureOutput(drawn(), out), out, 321, 145), pad.look.base)) << "Canvas::Output";
+    r.canvas(Canvas::Picture);
+    EXPECT_TRUE(isColor(at(r.captureOutput(drawn(), out), out, 321, 145), kRegionColor)) << "Canvas::Picture";
+}
+
+TEST_F(CanvasDevice, WithNoControlsAnOutputFrameEqualsThePictureFrame) {
+    Renderer              r{device_, nullptr};
+    const Art             art = uploadArt(r);
+    std::vector<TileCell> cells;
+    const std::vector<Sprite> sprites{
+        Sprite{.key = "inside", .x = 20, .y = 20, .atlas = art.atlas, .tile = 0, .palette = art.palette},
+        Sprite{.key = "across", .x = 156, .y = 60, .atlas = art.atlas, .tile = 0, .palette = art.palette},
+        Sprite{.key = "below", .x = 40, .y = 150, .atlas = art.atlas, .tile = 0, .palette = art.palette},
+    };
+    FrameDrawState frame;
+    frame.layers      = {field(cells, art), actors(sprites)};
+    frame.regions     = {fill("band", ShapePoints::rectangle(Point{-20.0f, 100.0f}, 200.0f, 20.0f), kRegionColor)};
+    frame.postEffects = {ScreenSpaceEffect{.kind = ScreenSpaceEffectKind::ColorSaturation, .saturation = 128}};
+    constexpr PixelSize out{320, 616};
+    constexpr IntRect   whole{0, 0, 320, 616};
+    for (const PicturePlacement placement : {PicturePlacement::Auto, PicturePlacement::at(Vec2i{0, 100})}) {
+        r.picturePlacement(placement);
+        r.canvas(Canvas::Picture);
+        const std::vector<Rgba8> alone = r.captureOutput(frame, out);
+        r.canvas(Canvas::Output);
+        EXPECT_TRUE(identical(r.captureOutput(frame, out), alone, out, whole));
+    }
+}
+
+TEST_F(CanvasDevice, AGameLayerKeyedLikeTheControlsStaysInThePicture) {
+    Renderer  r{device_, nullptr};
+    const Art art = uploadArt(r);
+    const std::vector<Sprite> sprites{
+        Sprite{.key = "beside", .x = -40, .y = 8, .atlas = art.atlas, .tile = 0, .palette = art.palette},
+        Sprite{.key = "inside", .x = 20, .y = 20, .atlas = art.atlas, .tile = 0, .palette = art.palette},
+    };
+    FrameDrawState frame;
+    frame.layers = {actors(sprites, "virtual-controls")};
+    constexpr PixelSize out{640, 288};  // 2×, the picture at x 160
     r.canvas(Canvas::Output);
     const std::vector<Rgba8> px = r.captureOutput(frame, out);
-    for (int y = 0; y < out.height; ++y) {
-        for (const int x : {0, out.width - 1}) {
-            EXPECT_FALSE(same(at(px, out, x, y), kBlack)) << "output pixel " << x << "," << y << " is undrawn";
-        }
-    }
+    EXPECT_TRUE(filled(px, out, IntRect{80, 16, 16, 16}, kBlack)) << "where the sprite beside the picture would land";
+    EXPECT_TRUE(filled(px, out, IntRect{200, 40, 16, 16}, kSpriteColor)) << "the sprite inside the picture";
+}
+
+TEST_F(CanvasDevice, AHistoryStageKeepsItsImageAcrossACanvasSwitch) {
+    Renderer r{device_, nullptr};
+    r.automaticInterpolation(false);  // the compose at scale 1, every frame and capture on one grid
+    const PostProcessStageId id    = r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl");
+    const ScreenSpaceEffect  stage = historyStage(id);
+    // A field of B with a sprite of A that moves from 20,20 to 60,20 after the first frame.
+    const Art             art = uploadArt(r, kHistoryA, kHistoryB);
+    std::vector<TileCell> cells;
+    std::vector<Sprite>   sprites{Sprite{.key = "mover", .x = 20, .y = 20, .atlas = art.atlas, .tile = 0,
+                                         .palette = art.palette}};
+    FrameDrawState frame;
+    frame.layers      = {field(cells, art), actors(sprites)};
+    frame.postEffects = {stage};
+    constexpr PixelSize out{640, 288};  // 2×, the picture at x 160; canvas 24,24 at output 209,49
+    r.canvas(Canvas::Picture);
+    r.renderFrame(frame);
+    sprites[0].x = 60;
+    r.renderFrame(frame);
+    EXPECT_TRUE(isColor(at(r.captureOutput(frame, out), out, 209, 49), kHistoryHalf)) << "the trail under Picture";
+    r.canvas(Canvas::Output);
+    r.renderFrame(frame);
+    EXPECT_TRUE(isColor(at(r.captureOutput(frame, out), out, 209, 49), kHistoryQuarter)) << "the trail under Output";
+    r.canvas(Canvas::Picture);
+    r.renderFrame(frame);
+    EXPECT_TRUE(isColor(at(r.captureOutput(frame, out), out, 209, 49), kHistoryEighth)) << "the trail on";
 }
 
 // ── CanvasSdl — an SdlPlatform on SDL's dummy video driver ───────────────────────────────────────────
@@ -657,6 +856,32 @@ TEST(CanvasAndroid, ALiveKindTurnsTheScreenAndALiveAnyLetsItFollow) {
     platform->window().orientations(Orientations::Portrait);
     const PixelSize held = settledSize(*platform);
     EXPECT_GT(held.height, held.width) << "after Portrait the window read " << shape();
+}
+
+TEST(CanvasAndroid, AHistoryStageKeepsItsImageAcrossACanvasSwitch) {
+#if !defined(__ANDROID__)
+    GTEST_SKIP() << kNotTheScreen;
+#endif
+    Screen screen{EngineConfig{.viewport = ViewportResolution::GameBoyColor}};
+    ASSERT_TRUE(screen.isSettled());
+    Renderer& r = screen.renderer();
+    r.automaticInterpolation(false);  // the compose at scale 1, every frame and capture on one grid
+    const ScreenSpaceEffect stage = historyStage(r.registerPostProcessStage("tests/shaders/history_probe.frag.hlsl"));
+    const Art               artA  = uploadArt(r, kHistoryA, kHistoryA);
+    const Art               artB  = uploadArt(r, kHistoryB, kHistoryB);
+    std::vector<TileCell>   cellsA, cellsB;
+    FrameDrawState          frameA, frameB;
+    frameA.layers      = {field(cellsA, artA)};
+    frameA.postEffects = {stage};
+    frameB.layers      = {field(cellsB, artB)};
+    frameB.postEffects = {stage};
+    r.canvas(Canvas::Picture);
+    r.renderFrame(frameA);
+    r.renderFrame(frameB);
+    r.canvas(Canvas::Output);
+    r.renderFrame(frameB);
+    const std::vector<Rgba8> px = r.captureViewport(frameB);
+    EXPECT_TRUE(isColor(at(px, kGbc, 40, 40), kHistoryQuarter)) << "B over the frame the switch kept";
 }
 
 }  // namespace

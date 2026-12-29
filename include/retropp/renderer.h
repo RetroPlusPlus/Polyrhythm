@@ -412,8 +412,8 @@ public:
     // submission as given, no interpolation — at the compose scale the window path would use for a drawable of
     // this size, then drawn into an offscreen target of this size under the current scale mode, pixel aspect,
     // placement and sampling, the bars opaque black, and downloaded as packed Rgba8: output.width × output.height
-    // pixels, row-major, top row first. Under Canvas::Output the result is the canvas: the room drawn, the picture
-    // where the placement puts it, the undrawn canvas black. Works on any renderer, a windowless one included.
+    // pixels, row-major, top row first. Under Canvas::Output the result is the canvas: the picture where the
+    // placement puts it, the virtual controls drawn, the rest black. Works on any renderer, a windowless one included.
     // Blocks until the download lands; a capture, not part of the per-frame loop. A non-positive size returns no
     // pixels.
     [[nodiscard]] std::vector<Rgba8> captureOutput(const FrameDrawState& frame, PixelSize output);
@@ -467,10 +467,9 @@ public:
     [[nodiscard]] PixelAspect pixelAspect() const noexcept { return pixelAspect_; }
 
     // What the frame covers, runtime-dynamic. A renderer starts at defaultCanvas (seeded from
-    // config.enhancements.canvas by EngineConfig::setActive()). Under Canvas::Output the compose targets are the
-    // canvas's size and every layer, sprite, region and effect draws wherever it is placed in it; Canvas::Picture
-    // is the picture alone. A change takes effect at the next frame, which recreates the compose targets at the new
-    // size and releases every `// @retropp:history` stage's retained image, as a change of viewport does.
+    // config.enhancements.canvas by EngineConfig::setActive()). Under Canvas::Output the picture is placed in the
+    // output and the virtual controls' layer is composed over the canvas, above the picture; Canvas::Picture is the
+    // picture alone. A change takes effect at the next frame.
     void canvas(Canvas canvas) noexcept { canvas_ = canvas; }
     [[nodiscard]] Canvas canvas() const noexcept { return canvas_; }
 
@@ -740,13 +739,24 @@ private:
     // (interpolatedLayerScroll / interpolatedSpritePos) at `timing` — the sub-pixel position on the
     // output-resolution grid; the frame's integer fields are the fallback for an id with no history.
     // Off (captureViewport, interpolation disabled) places at the frame's integer positions.
-    // `capture` (captureViewport and captureOutput pass true) leaves every custom-stage history as it is: a
-    // history stage's pass reads its site's retained image, or the 1×1 stand-ins where the site has none, and the
-    // last frame's historySpan(), and writes textures released with `scratch`, so no slot is made, written or
-    // advanced and the span stays as the last frame measured it.
+    // `kind` is what the compose is for:
+    //   Frame   — renderFrame's: it counts in composePasses, advances every custom-stage history and retains what
+    //             each history stage writes, and releases each cached tilemap, sprite buffer and raster whose
+    //             layer the frame no longer carries.
+    //   Capture — captureViewport's and captureOutput's: it counts in composePasses and leaves every custom-stage
+    //             history as it is — a history stage's pass reads its site's retained image, or the 1×1 stand-ins
+    //             where the site has none, and the last frame's historySpan(), and writes textures released with
+    //             `scratch`, so no slot is made, written or advanced and the span stays as the last frame measured
+    //             it. It releases cached layers as Frame does.
+    //   Overlay — the virtual controls' layer over the canvas (overlayControls): as Capture, except that target_
+    //             already holds the picture copied into the canvas, so the first draw loads it rather than clearing
+    //             it; it counts in nothing and releases no cached layer.
+    // `lifted` names a layer of the frame that this compose leaves out: every walk of the draw order skips it, and
+    // its cached sprite buffer, tilemap and raster are kept.
+    enum class ComposeKind : std::uint8_t { Frame, Capture, Overlay };
     SDL_GPUTexture* composeViewport(SDL_GPUCommandBuffer* cmd, const FrameDrawState& frame,
-                                    FrameScratch& scratch,
-                                    const FrameTiming& timing, bool interpolate, bool capture = false);
+                                    FrameScratch& scratch, const FrameTiming& timing, bool interpolate,
+                                    ComposeKind kind, std::string_view lifted = {});
 
     // The compose scale for a drawable of `drawable` pixels, clamped to [1, kMaxComposeScale], when
     // interpolation is on: under ScaleMode::Integer the drawable's integer-scale-to-fit factor
@@ -761,11 +771,10 @@ private:
     [[nodiscard]] int resolveComposeScale(PixelSize drawable, ViewportResolution viewport) const;
 
     // Point composeScale_/composeW_/composeH_ at `scale` and (re)create the four offscreen targets
-    // (target_/post0_/post1_/layerScratch_) at the compose grid composeView_ × `scale`. A no-op when `scale`
+    // (target_/post0_/post1_/layerScratch_) at the compose grid, the viewport × `scale`. A no-op when `scale`
     // already matches composeScale_, the grid's dimensions already match composeW_ × composeH_ and the targets
-    // exist — guarded so a steady window at a steady viewport never reallocates, while a window resize, a
-    // viewport put in force through viewport(ViewportResolution) or a canvas of another size does. Called from the
-    // ctor (scale 1), from
+    // exist — guarded so a steady window at a steady viewport never reallocates, while a window resize or a
+    // viewport put in force through viewport(ViewportResolution) does. Called from the ctor (scale 1), from
     // renderFrame and captureOutput after resolveComposeScale, and from captureViewport (at the scale it is
     // given).
     void resizeComposeTargets(int scale);
@@ -921,14 +930,14 @@ private:
     SDL_Window*              window_;
     // The size in force: the constructor's until a size set through viewport(ViewportResolution) is due.
     ViewportResolution       viewport_;
-    // What a compose bakes against: the picture (viewport_) under Canvas::Picture; under Canvas::Output the
-    // canvas's extent in viewport pixels, the picture's origin at canvasOffset_ inside it. The compose grid, every
-    // clip-space and normalized measure, and every target size read it in place of viewport_; useCanvas sets both.
+    // What a compose bakes against: the picture (viewport_) under either canvas, set by useCanvas; for the virtual
+    // controls' pass over the canvas (overlayControls) the canvas's extent in viewport pixels, the picture's origin
+    // at canvasOffset_ inside it. The compose grid, every clip-space and normalized measure, and every target size
+    // read it in place of viewport_.
     ViewportResolution       composeView_ = viewport_;
     Vec2i                    canvasOffset_{};
-    // The compose grid content is rasterized onto: the canvas × composeScale_ — the viewport under
-    // Canvas::Picture (composeView_ above). Held distinct from the
-    // viewport's normalization role — effects and regions measure against the viewport (invViewportW/H,
+    // The compose grid content is rasterized onto: the viewport × composeScale_ (composeView_ above). Held distinct
+    // from the viewport's normalization role — effects and regions measure against the viewport (invViewportW/H,
     // region radii), while offscreen-target sizing and content placement use the compose grid. At
     // composeScale_ == 1 the two coincide. Resolved per frame from the window drawable size when
     // interpolation is on (so sub-pixel motion has a finer grid to land on) — the integer fit's scale under
@@ -1335,34 +1344,65 @@ private:
     IntRect heldDest_{};
 
     // ── The canvas (Canvas::Output) ─────────────────────────────────────────────────────────────────────
-    // What the last compose covered and the canvas's bounds then: a change of either releases every history
-    // stage's retained image, which belongs to the canvas it was drawn on, and forces a recompose.
+    // What the last frame covered and the canvas's bounds then: a change of either forces a recompose.
     Canvas  composedCanvas_ = Canvas::Picture;
     IntRect composedBounds_{};
     // The canvas bounds the last presented frame published beside its rect, for canvasBounds(); unset before the
     // first frame drawn under Canvas::Output, and by a frame drawn under Canvas::Picture.
     std::optional<IntRect> publishedCanvas_;
-    // The frame as the compose reads it under Canvas::Output with the picture away from the canvas's corner: every
-    // position in viewport pixels moved by canvasOffset_ (onCanvas). Kept across frames so a steady frame reuses
-    // its storage; `canvasSprites_` owns the sprite copies the moved layers' spans name.
-    FrameDrawState                   canvasFrame_;
-    std::vector<std::vector<Sprite>> canvasSprites_;
+    // The key of the layer VirtualControls::draw appended to the frame being built, so the compose can lift it out of
+    // the picture and draw it over the canvas; empty when the frame carries none. renderFrame and captureOutput clear
+    // it once they have drawn.
+    friend class VirtualControls;
+    std::string controlsLayer_;
+    // The virtual controls' layer as the overlay compose reads it: the one layer, its scroll moved by canvasOffset_
+    // (onCanvas). Kept across frames so a steady frame reuses its storage.
+    FrameDrawState canvasFrame_;
+    // The canvas the virtual controls compose onto under Canvas::Output: four targets as the compose's own
+    // (target_/post0_/post1_/layerScratch_), at the canvas's bounds × the compose scale, swapped into the compose's
+    // places for the overlay compose and back. `bounds` and `scale` are what they were last sized for; `composed` is
+    // the texture holding the last overlay's image.
+    struct CanvasTargets {
+        SDL_GPUTexture* target       = nullptr;
+        SDL_GPUTexture* post0        = nullptr;
+        SDL_GPUTexture* post1        = nullptr;
+        SDL_GPUTexture* layerScratch = nullptr;
+        int             width        = 0;
+        int             height       = 0;
+        IntRect         bounds{};
+        int             scale        = 0;
+        SDL_GPUTexture* composed     = nullptr;
+    };
+    CanvasTargets canvasTargets_;
 
-    // The canvas a frame composes onto: `bounds` (viewport pixels, the picture at the origin) sets composeView_ to
-    // its size and canvasOffset_ to the picture's origin in it; under Canvas::Picture the bounds are the viewport's
-    // own rect. Outside a capture, a change from the last compose under Canvas::Output releases the histories and
-    // the retained compose; a capture changes neither and leaves the last compose's canvas as the one compared.
+    // The canvas a frame is drawn for: composeView_ is the picture and canvasOffset_ zero for the frame's compose.
+    // `bounds` is the canvas's rect in viewport pixels, the picture at the origin; under Canvas::Picture the
+    // viewport's own rect. Outside a capture, a change of the canvas or its bounds from the last frame drops the
+    // retained compose, and leaving Canvas::Output releases the canvas targets; a capture changes neither and leaves
+    // the last frame's canvas as the one compared.
     void useCanvas(Canvas canvas, IntRect bounds, bool capture = false);
-    // `frame` as the compose reads it on the canvas: the frame itself when canvasOffset_ is {0, 0}; otherwise a
-    // copy in canvasFrame_ with every layer's scroll, every layer and region transform, every region shape, and
-    // every center a Ripple or Swirl reads in viewport pixels moved by canvasOffset_.
-    [[nodiscard]] const FrameDrawState& onCanvas(const FrameDrawState& frame);
+    // The virtual controls' layer as the overlay compose reads it, in canvasFrame_: `layer` alone, its scroll moved
+    // by canvasOffset_, so everything in it lands at its place in the canvas.
+    [[nodiscard]] const FrameDrawState& onCanvas(const DrawLayer& layer, const FrameDrawState& frame);
+    // The index of the frame's layer keyed controlsLayer_, when controlsLayer_ is set and the frame carries it.
+    [[nodiscard]] std::optional<std::size_t> liftedLayer(const FrameDrawState& frame) const noexcept;
+    // Size the canvas targets for `bounds` at `scale`: recreated when the size they cover changes or one is missing,
+    // dropping the retained compose; `bounds` and `scale` recorded on every call.
+    void resizeCanvasTargets(IntRect bounds, int scale);
+    void releaseCanvasTargets();
+    // Compose the virtual controls' `layer` over the canvas of `bounds` (viewport pixels, the picture at the origin):
+    // the canvas targets cleared to black, the finished `picture` copied into them at the picture's offset, and the
+    // layer composed over it at the canvas's offset (ComposeKind::Overlay). Returns the texture holding the image,
+    // which canvasTargets_.composed names.
+    SDL_GPUTexture* overlayControls(SDL_GPUCommandBuffer* cmd, const DrawLayer& layer, IntRect bounds,
+                                    SDL_GPUTexture* picture, const FrameDrawState& frame, FrameScratch& scratch,
+                                    const FrameTiming& timing, bool interpolate);
     // The canvas bounds for an output area of `output` pixels with the picture of `picture` drawn at `rect` in it.
     [[nodiscard]] static IntRect canvasIn(PixelSize output, IntRect rect, ViewportResolution picture) noexcept;
-    // Draw the canvas compose (composeW_ × composeH_) so the picture's pixels land at `picture` on a target of
-    // `target` pixels: the canvas drawn at the picture's scale with its origin canvasOffset_ before the picture's,
-    // clipped to `clip`. The fractional filter's scales are the picture's own, so every picture pixel lands where
-    // drawBlit puts it under Canvas::Picture.
+    // Draw the canvas set's composed image (canvasTargets_) so the picture's pixels land at `picture` on a target of
+    // `target` pixels: the canvas drawn at the picture's scale with its origin the picture's offset in it before the
+    // picture's, clipped to `clip`. The fractional filter's scales are the picture's own, so every picture pixel
+    // lands where drawBlit puts it under Canvas::Picture.
     void drawCanvasBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* source,
                         BlitPipelines pipelines, IntRect picture, IntRect clip, PixelSize target);
     // The timing the last compose that was not a capture rendered at, and the game time between the compose
