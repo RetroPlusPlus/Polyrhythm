@@ -691,14 +691,16 @@ A tick without the call shows the cursor or releases the pointer, so leaving the
 ## Put touch controls on a phone's screen <a id="virtual-controls"></a>
 
 ```cpp
-VirtualControls pad = presets::gameBoy({.up = Action::Up, .down = Action::Down, .left = Action::Left, .right = Action::Right,
-                                        .a = Action::A, .b = Action::B, .select = Action::Select, .start = Action::Start});
-platform.virtualControls(pad);                                   // a finger on a control drives its action
-loop.simTick([&](const InputState& in) { pad.update(in, renderer); /* read the actions as from any source */ });
-loop.renderLoop([&] { pad.draw(frame, renderer); renderer.renderFrame(frame); });
+VirtualControlPreset gb = presets::gameBoy({.up = Action::Up, .down = Action::Down, .left = Action::Left, .right = Action::Right,
+                                            .a = Action::A, .b = Action::B, .select = Action::Select, .start = Action::Start});
+map.add(gb.bindings);                                            // the controls' rows beside the game's keys and pad buttons
+platform.actions(map);
+platform.virtualControls(gb.layout);                             // a finger on a control drives every row that names it
+loop.simTick([&](const InputState& in) { gb.layout.update(in, renderer); /* read the actions as from any source */ });
+loop.renderLoop([&] { gb.layout.draw(frame, renderer); renderer.renderFrame(frame); });
 ```
 
-The preset places the controls below the picture on a tall screen and beside it on a wide one, and they show while a finger is the active device. See [input.md § Virtual controls](input.md#virtual-controls).
+The preset places the controls below the picture on a tall screen and beside it on a wide one, and they show while a finger is the active device. A control stands in any number of rows: `map.bind(Action::Confirm, VirtualControl{"a"})` beside the preset's row for A. See [input.md § Virtual controls](input.md#virtual-controls).
 
 ## Run a routine as original hardware code <a id="run-a-routine"></a>
 

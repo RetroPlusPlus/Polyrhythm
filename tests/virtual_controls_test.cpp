@@ -1,5 +1,5 @@
 // The virtual controls: touch areas as buttons, a D-pad and a stick, placed in the canvas by the arrangement its shape
-// selects, driving their actions from the fingers on them and drawn as one sprite layer.
+// selects, read by the rows of the map that name them and drawn as one sprite layer.
 //
 // VirtualControlsPlacement pins where a control sits: the nine anchors as points of the canvas or of the picture, the
 // offset from them, the landscape place on a wide canvas and the portrait place on a tall or square one, the scale
@@ -12,10 +12,13 @@
 // the label glyphs; the D-pad's arms with their arrows; a control drawn at its scaled size.
 //
 // VirtualControlsSdl drives an input-only SdlPlatform on SDL's dummy video driver with the canvas published through the
-// output channel: a finger on a control holds its action and a finger beside them holds nothing; the D-pad's diagonals
-// and vector; a finger sliding from one button onto another; the stick's finger kept past the rim and its vector
-// through the platform's stick response; a control's finger driving no gesture while it stays in touches() and is the
-// pointer; the mouse under each visibility; the keyboard's slot; the arrangement following the published canvas.
+// output channel and the preset's rows in the map: a finger on a control holds the action its row names and a finger
+// beside them holds nothing; the D-pad's diagonals and vector; a finger sliding from one button onto another; the
+// stick's finger kept past the rim and its vector through the platform's stick response; a control's finger driving no
+// gesture while it stays in touches() and is the pointer; the mouse under each visibility; the keyboard's slot; the
+// arrangement following the published canvas; a control named in two rows holding both actions, and one row unbound;
+// a key or a part no control has holding nothing; a stick direction against its row's threshold; the preset's rows as
+// the rows a hand writes; a direction tagged as a component contributing on its axis.
 //
 // VirtualControlsDraw reads the layer draw() appends and the pixels it puts on the output through a windowless
 // Renderer, whose canvas is the picture's own rect. Device-backed — a GPU device, no display — like the other capture
@@ -63,8 +66,11 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// A game's actions, for the presets to bind.
-enum class Pad : std::uint8_t { Up, Down, Left, Right, A, B, Select, Start, Move, Tap, Jump, Fire };
+// A game's actions, for the presets and the rows to bind.
+enum class Pad : std::uint8_t {
+    Up, Down, Left, Right, A, B, Select, Start, Move, Tap, Jump, Fire,
+    RotateClockwise, Confirm, SoftDrop, MenuDown, Climb,
+};
 
 constexpr PixelSize kGbc{160, 144};
 constexpr PixelSize kSnes{256, 224};
@@ -73,7 +79,7 @@ constexpr PixelSize kSnes{256, 224};
 constexpr IntRect kPortrait{0, 0, 160, 296};
 constexpr IntRect kLandscape{-90, 0, 340, 144};
 
-VirtualControls gameBoyPad() {
+VirtualControlPreset gameBoyPad() {
     return presets::gameBoy({.up     = Pad::Up,
                              .down   = Pad::Down,
                              .left   = Pad::Left,
@@ -84,11 +90,11 @@ VirtualControls gameBoyPad() {
                              .start  = Pad::Start});
 }
 
-VirtualControls stickPad() { return presets::stick({.move = Pad::Move, .a = Pad::Jump, .b = Pad::Fire}); }
+VirtualControlPreset stickPad() { return presets::stick({.move = Pad::Move, .a = Pad::Jump, .b = Pad::Fire}); }
 
 // The center of the control keyed `key` on `canvas`.
 Vec2i centerOf(const VirtualControls& pad, const char* key, IntRect canvas, PixelSize picture = kGbc) {
-    const VirtualControl* control = pad.find(key);
+    const AnyVirtualControl* control = pad.find(key);
     if (control == nullptr) {
         ADD_FAILURE() << "no control keyed " << key;
         return Vec2i{};
@@ -133,9 +139,9 @@ TEST(VirtualControlsPlacement, AWideCanvasTakesLandscapeATallOrSquareOnePortrait
     EXPECT_TRUE(detail::arrangementFor(kLandscape));
     EXPECT_FALSE(detail::arrangementFor(kPortrait));
     EXPECT_FALSE(detail::arrangementFor(IntRect{0, 0, 200, 200}));
-    const VirtualControl button = VirtualButton{.key       = "a",
-                                                .landscape = {.anchor = ControlAnchor::Right},
-                                                .portrait  = {.anchor = ControlAnchor::Bottom}};
+    const AnyVirtualControl button = VirtualButton{.key       = "a",
+                                                   .landscape = {.anchor = ControlAnchor::Right},
+                                                   .portrait  = {.anchor = ControlAnchor::Bottom}};
     EXPECT_EQ(detail::placeOf(button, detail::arrangementFor(kLandscape)).anchor, ControlAnchor::Right);
     EXPECT_EQ(detail::placeOf(button, detail::arrangementFor(IntRect{0, 0, 200, 200})).anchor, ControlAnchor::Bottom);
 }
@@ -149,7 +155,7 @@ TEST(VirtualControlsPlacement, ScaleGrowsTheControlAboutItsCenter) {
 }
 
 TEST(VirtualControlsPlacement, TheGameBoyPresetSitsBelowAPortraitPictureAndBesideALandscapeOne) {
-    const VirtualControls pad = gameBoyPad();
+    const VirtualControls pad = gameBoyPad().layout;
     const Vec2i portraitPad   = centerOf(pad, "dpad", kPortrait);
     EXPECT_GT(portraitPad.y - 26, kGbc.height) << "the D-pad's disc below the picture";
     EXPECT_GT(centerOf(pad, "a", kPortrait).y - 13, kGbc.height);
@@ -167,7 +173,7 @@ TEST(VirtualControlsPlacement, TheGameBoyPresetSitsBelowAPortraitPictureAndBesid
 }
 
 TEST(VirtualControlsPlacement, TheSnesShouldersHangUnderThePictureInPortraitAndAtTheTopInLandscape) {
-    const VirtualControls pad = presets::snes({.l = Pad::A, .r = Pad::B});
+    const VirtualControls pad = presets::snes({.l = Pad::A, .r = Pad::B}).layout;
     constexpr IntRect portrait{0, 0, 256, 493};
     constexpr IntRect landscape{-135, 0, 527, 224};
     EXPECT_EQ(centerOf(pad, "l", portrait, kSnes), (Vec2i{54, 238}));
@@ -218,7 +224,7 @@ TEST(VirtualControlsShapes, TheDpadsEightSectorsAndItsDeadCenter) {
     EXPECT_TRUE(is(detail::dpadDirections(Vec2i{4, 4}, 26), false, false, false, false)) << "the dead center";
 
     // Outside the disc a finger that came down elsewhere drives nothing; the finger that came down on it does.
-    const VirtualControls pad = gameBoyPad();
+    const VirtualControls pad = gameBoyPad().layout;
     const Vec2i           c   = centerOf(pad, "dpad", kLandscape);
     const std::array<detail::FingerAt, 1> beside{{{.pos = plus(c, 40, 0), .id = 1, .down = true}}};
     EXPECT_FALSE(detail::sampleControls(pad, kLandscape, kGbc, beside, StickResponse{})[0].held);
@@ -227,7 +233,7 @@ TEST(VirtualControlsShapes, TheDpadsEightSectorsAndItsDeadCenter) {
 }
 
 TEST(VirtualControlsShapes, TheSticksVectorIsTheOffsetOverTheRadiusClamped) {
-    const VirtualControls pad = stickPad();
+    const VirtualControls pad = stickPad().layout;
     const Vec2i           c   = centerOf(pad, "stick", kLandscape);
     const StickResponse   identity{.deadZone = {.size = 0.0f}};
     const std::array<detail::FingerAt, 1> half{{{.pos = plus(c, 14, 0), .id = 1, .down = true, .control = 0}}};
@@ -355,15 +361,20 @@ void pushMouseButton(SdlPlatform& platform, bool down) {
     ASSERT_TRUE(SDL_PushEvent(&event)) << SDL_GetError();
 }
 
-// The platform with `pad` handed over and `canvas` published as the canvas the renderer drew.
-std::unique_ptr<SdlPlatform> padPlatform(const VirtualControls& pad, IntRect canvas = kLandscape) {
+// The platform with the preset's layout handed over, its bindings and `rows` as the map, and `canvas` published as the
+// canvas the renderer drew.
+std::unique_ptr<SdlPlatform> padPlatform(const VirtualControlPreset& preset, IntRect canvas = kLandscape,
+                                         const ActionMap& rows = {}) {
     std::unique_ptr<SdlPlatform> platform = inputOnlyPlatform();
     EXPECT_EQ(SDL_GetWindowPixelDensity(platform->sdlWindow()), 1.0f) << "the dummy driver's window";
     const PixelSize window = windowPoints(*platform);
     EXPECT_GE(window.width, kPictureRect.x + kLandscape.x + kLandscape.width + 1) << "the canvas fits the window";
     EXPECT_GE(window.height, kPortrait.height + 1) << "the canvas fits the window";
     publishOutputRect(kPictureRect, kGbc, Canvas::Output, canvas);
-    platform->virtualControls(pad);
+    ActionMap map = preset.bindings;
+    map.add(rows);
+    platform->actions(map);
+    platform->virtualControls(preset.layout);
     return platform;
 }
 
@@ -371,10 +382,17 @@ bool held(const SdlPlatform& platform, Pad action, int slot = 0) {
     return platform.input().players[static_cast<std::size_t>(slot)].held.test(actionId(action));
 }
 
+// The set holding exactly `actions`.
+ActionSet only(std::initializer_list<Pad> actions) {
+    ActionSet set;
+    for (const Pad a : actions) set.set(actionId(a), true);
+    return set;
+}
+
 TEST(VirtualControlsSdl, AFingerOnAButtonHoldsItsAction) {
-    const VirtualControls        pad      = gameBoyPad();
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad);
-    const Vec2i                  a        = centerOf(pad, "a", kLandscape);
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb);
+    const Vec2i                  a        = centerOf(gb.layout, "a", kLandscape);
     pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, a);
     platform->pumpEvents();
     EXPECT_TRUE(held(*platform, Pad::A));
@@ -393,45 +411,45 @@ TEST(VirtualControlsSdl, AFingerOffEveryControlHoldsNothing) {
 }
 
 TEST(VirtualControlsSdl, ADiagonalOnTheDpadHoldsTwoDirections) {
-    const VirtualControls        pad      = gameBoyPad();
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad);
-    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, plus(centerOf(pad, "dpad", kLandscape), 10, -10));
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb);
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, plus(centerOf(gb.layout, "dpad", kLandscape), 10, -10));
     platform->pumpEvents();
     EXPECT_TRUE(held(*platform, Pad::Up));
     EXPECT_TRUE(held(*platform, Pad::Right));
     EXPECT_FALSE(held(*platform, Pad::Down));
     EXPECT_FALSE(held(*platform, Pad::Left));
-    EXPECT_FLOAT_EQ(platform->input().players[0].values[actionId(Pad::Up)].y, -1.0f);
+    EXPECT_FLOAT_EQ(platform->input().players[0].values[actionId(Pad::Up)].x, 1.0f) << "an untagged row adds 1 on x";
     EXPECT_FLOAT_EQ(platform->input().players[0].values[actionId(Pad::Right)].x, 1.0f);
 }
 
 TEST(VirtualControlsSdl, TheDpadContributesItsVectorAction) {
-    VirtualControls pad                          = gameBoyPad();
-    std::get<VirtualDpad>(*pad.find("dpad")).vector = Pad::Move;
-    std::unique_ptr<SdlPlatform> platform        = padPlatform(pad);
-    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, plus(centerOf(pad, "dpad", kLandscape), 10, -10));
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform =
+        padPlatform(gb, kLandscape, ActionMap{{Pad::Move, {VirtualControl{"dpad", ControlPart::Vector}}}});
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, plus(centerOf(gb.layout, "dpad", kLandscape), 10, -10));
     platform->pumpEvents();
     EXPECT_TRUE(held(*platform, Pad::Move));
     EXPECT_EQ(platform->input().players[0].values[actionId(Pad::Move)], (Vec2{1.0f, -1.0f}));
 }
 
 TEST(VirtualControlsSdl, SlidingOffAButtonReleasesItAndOntoOnePressesIt) {
-    const VirtualControls        pad      = gameBoyPad();
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad);
-    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, centerOf(pad, "a", kLandscape));
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb);
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, centerOf(gb.layout, "a", kLandscape));
     platform->pumpEvents();
     ASSERT_TRUE(held(*platform, Pad::A));
-    pushFinger(*platform, SDL_EVENT_FINGER_MOTION, 10, centerOf(pad, "b", kLandscape));
+    pushFinger(*platform, SDL_EVENT_FINGER_MOTION, 10, centerOf(gb.layout, "b", kLandscape));
     platform->pumpEvents();
     EXPECT_TRUE(held(*platform, Pad::B));
     EXPECT_FALSE(held(*platform, Pad::A));
 }
 
 TEST(VirtualControlsSdl, TheSticksFingerKeepsItPastTheRimAndItsVectorGoesThroughTheResponse) {
-    VirtualControls pad                             = stickPad();
-    std::get<VirtualStick>(*pad.find("stick")).right = Pad::Right;
-    std::unique_ptr<SdlPlatform> platform           = padPlatform(pad);
-    const Vec2i                  c                  = centerOf(pad, "stick", kLandscape);
+    const VirtualControlPreset   pad      = stickPad();
+    std::unique_ptr<SdlPlatform> platform =
+        padPlatform(pad, kLandscape, ActionMap{{Pad::Right, {VirtualControl{"stick", ControlPart::Right}}}});
+    const Vec2i c = centerOf(pad.layout, "stick", kLandscape);
     pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, c);
     platform->pumpEvents();
     pushFinger(*platform, SDL_EVENT_FINGER_MOTION, 10, plus(c, 3 * 28, 0));
@@ -450,10 +468,9 @@ TEST(VirtualControlsSdl, TheSticksFingerKeepsItPastTheRimAndItsVectorGoesThrough
 }
 
 TEST(VirtualControlsSdl, AFingerOnAControlDrivesNoGesture) {
-    const VirtualControls        pad      = gameBoyPad();
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad);
-    platform->actions(ActionMap{{Pad::Tap, {Gesture::Tap}}});
-    const Vec2i a = centerOf(pad, "a", kLandscape);
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb, kLandscape, ActionMap{{Pad::Tap, {Gesture::Tap}}});
+    const Vec2i                  a        = centerOf(gb.layout, "a", kLandscape);
     pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, a);
     platform->pumpEvents();
     EXPECT_TRUE(held(*platform, Pad::A));
@@ -470,9 +487,9 @@ TEST(VirtualControlsSdl, AFingerOnAControlDrivesNoGesture) {
 }
 
 TEST(VirtualControlsSdl, AFingerOnAControlIsStillInTouchesAndIsThePointer) {
-    const VirtualControls        pad      = gameBoyPad();
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad);
-    const Vec2i                  a        = centerOf(pad, "a", kLandscape);
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb);
+    const Vec2i                  a        = centerOf(gb.layout, "a", kLandscape);
     pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, a);
     platform->pumpEvents();
     const AnalogInput& analog = platform->input().players[0].analog;
@@ -490,21 +507,21 @@ void pointAt(SdlPlatform& platform, Vec2i at) {
 }
 
 TEST(VirtualControlsSdl, UnderWhileTouchAMouseClickPressesNothing) {
-    const VirtualControls        pad      = gameBoyPad();
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad);
-    pointAt(*platform, centerOf(pad, "a", kLandscape));
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb);
+    pointAt(*platform, centerOf(gb.layout, "a", kLandscape));
     pushMouseButton(*platform, true);
     platform->pumpEvents();
-    ASSERT_EQ(platform->input().players[0].analog.cursor, centerOf(pad, "a", kLandscape)) << "the pointer on A";
+    ASSERT_EQ(platform->input().players[0].analog.cursor, centerOf(gb.layout, "a", kLandscape)) << "the pointer on A";
     EXPECT_EQ(platform->input().players[0].held, ActionSet{});
     EXPECT_EQ(platform->input().players[0].device.kind, DeviceKind::KeyboardMouse);
 }
 
 TEST(VirtualControlsSdl, UnderAlwaysThePointerWithTheLeftButtonPresses) {
-    VirtualControls pad = gameBoyPad();
-    pad.visibility      = ControlVisibility::Always;
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad);
-    pointAt(*platform, centerOf(pad, "a", kLandscape));
+    VirtualControlPreset gb = gameBoyPad();
+    gb.layout.visibility    = ControlVisibility::Always;
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb);
+    pointAt(*platform, centerOf(gb.layout, "a", kLandscape));
     pushMouseButton(*platform, true);
     platform->pumpEvents();
     EXPECT_TRUE(held(*platform, Pad::A));
@@ -514,27 +531,26 @@ TEST(VirtualControlsSdl, UnderAlwaysThePointerWithTheLeftButtonPresses) {
 }
 
 TEST(VirtualControlsSdl, UnderNeverNothingIsLive) {
-    VirtualControls pad = gameBoyPad();
-    pad.visibility      = ControlVisibility::Never;
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad);
-    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, centerOf(pad, "a", kLandscape));
+    VirtualControlPreset gb = gameBoyPad();
+    gb.layout.visibility    = ControlVisibility::Never;
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb);
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, centerOf(gb.layout, "a", kLandscape));
     platform->pumpEvents();
     EXPECT_EQ(platform->input().players[0].held, ActionSet{});
 }
 
 TEST(VirtualControlsSdl, TheControlsBelongToTheKeyboardsSlot) {
-    const VirtualControls        pad      = gameBoyPad();
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad);
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb);
     platform->assignKeyboard(1);
-    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, centerOf(pad, "a", kLandscape));
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, centerOf(gb.layout, "a", kLandscape));
     platform->pumpEvents();
     EXPECT_TRUE(held(*platform, Pad::A, 1));
     EXPECT_FALSE(held(*platform, Pad::A, 0));
 }
 
 TEST(VirtualControlsSdl, TheArrangementFollowsThePublishedCanvas) {
-    const VirtualControls        pad      = gameBoyPad();
-    std::unique_ptr<SdlPlatform> platform = padPlatform(pad, kPortrait);
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gameBoyPad(), kPortrait);
     // The D-pad's two centers, as the preset places them: BottomLeft + (42, -72) on the tall canvas, Left + (42, 0) on
     // the wide one.
     const Vec2i tall{42, 224};
@@ -556,6 +572,143 @@ TEST(VirtualControlsSdl, TheArrangementFollowsThePublishedCanvas) {
     pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 12, plus(wide, 0, -10));
     platform->pumpEvents();
     EXPECT_TRUE(held(*platform, Pad::Up)) << "the landscape D-pad";
+}
+
+// The Game Boy preset as a falling-block game binds it — A rotates, the D-pad's down drops — with a menu's rows beside
+// the preset's: A confirms and the D-pad's down moves down the menu.
+VirtualControlPreset fallingBlockPad() {
+    return presets::gameBoy({.up     = Pad::Up,
+                             .down   = Pad::SoftDrop,
+                             .left   = Pad::Left,
+                             .right  = Pad::Right,
+                             .a      = Pad::RotateClockwise,
+                             .b      = Pad::B,
+                             .select = Pad::Select,
+                             .start  = Pad::Start});
+}
+
+ActionMap menuRows() {
+    ActionMap rows;
+    rows.bind(Pad::Confirm, VirtualControl{"a"});
+    rows.bind(Pad::MenuDown, VirtualControl{"dpad", ControlPart::Down});
+    return rows;
+}
+
+TEST(VirtualControlsSdl, AControlNamedInTwoRowsHoldsBothActions) {
+    const VirtualControlPreset   gb       = fallingBlockPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb, kLandscape, menuRows());
+    const Vec2i                  dpad     = centerOf(gb.layout, "dpad", kLandscape);
+    const auto press = [&](SDL_FingerID id, Vec2i at) {
+        pushFinger(*platform, SDL_EVENT_FINGER_DOWN, id, at);
+        platform->pumpEvents();
+        const PlayerSample sample = platform->input().players[0];
+        pushFinger(*platform, SDL_EVENT_FINGER_UP, id, at);
+        platform->pumpEvents();
+        return sample;
+    };
+
+    const PlayerSample onA = press(10, centerOf(gb.layout, "a", kLandscape));
+    EXPECT_EQ(onA.held, only({Pad::RotateClockwise, Pad::Confirm}));
+    EXPECT_FLOAT_EQ(onA.values[actionId(Pad::RotateClockwise)].x, 1.0f);
+    EXPECT_FLOAT_EQ(onA.values[actionId(Pad::Confirm)].x, 1.0f);
+    EXPECT_EQ(press(11, plus(dpad, 0, 12)).held, only({Pad::SoftDrop, Pad::MenuDown})) << "below the D-pad's center";
+    EXPECT_EQ(press(12, plus(dpad, 0, -12)).held, only({Pad::Up})) << "above it";
+    EXPECT_EQ(press(13, centerOf(gb.layout, "start", kLandscape)).held, only({Pad::Start}));
+    EXPECT_EQ(press(14, centerOf(gb.layout, "select", kLandscape)).held, only({Pad::Select}));
+}
+
+TEST(VirtualControlsSdl, UnbindingAVirtualControlRowReleasesItAndLeavesTheOthers) {
+    const VirtualControlPreset   gb       = fallingBlockPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(gb, kLandscape, menuRows());
+    ActionMap                    map      = gb.bindings;
+    map.add(menuRows());
+    map.bind(Pad::Confirm, VirtualControl{"start"});
+    map.unbind(Pad::Confirm, VirtualControl{"a"});
+    platform->actions(map);
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, centerOf(gb.layout, "a", kLandscape));
+    platform->pumpEvents();
+    EXPECT_EQ(platform->input().players[0].held, only({Pad::RotateClockwise}));
+    pushFinger(*platform, SDL_EVENT_FINGER_UP, 10, centerOf(gb.layout, "a", kLandscape));
+    platform->pumpEvents();
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 11, centerOf(gb.layout, "start", kLandscape));
+    platform->pumpEvents();
+    EXPECT_EQ(platform->input().players[0].held, only({Pad::Start, Pad::Confirm})) << "Confirm's other row stays";
+}
+
+TEST(VirtualControlsSdl, AKeyNoControlCarriesHoldsNothing) {
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(
+        gb, kLandscape,
+        ActionMap{{Pad::Tap, {VirtualControl{"zz"}}},
+                  {Pad::Fire, {VirtualControl{"ab"}}},  // a key beginning with A's
+                  {Pad::Jump, {VirtualControl{"a", ControlPart::Up}}}});
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, centerOf(gb.layout, "a", kLandscape));
+    platform->pumpEvents();
+    EXPECT_EQ(platform->input().players[0].held, only({Pad::A})) << "the finger is on A";
+    EXPECT_EQ(platform->input().players[0].values[actionId(Pad::Tap)], (Vec2{0.0f, 0.0f}));
+    EXPECT_EQ(platform->input().players[0].values[actionId(Pad::Fire)], (Vec2{0.0f, 0.0f}));
+    EXPECT_EQ(platform->input().players[0].values[actionId(Pad::Jump)], (Vec2{0.0f, 0.0f}));
+}
+
+TEST(VirtualControlsSdl, AStickDirectionHonorsTheRowsThreshold) {
+    const VirtualControlPreset   pad      = stickPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(
+        pad, kLandscape,
+        ActionMap{{Pad::Up, {VirtualControl{"stick", ControlPart::Up}}},
+                  {Pad::Climb, {withThreshold(VirtualControl{"stick", ControlPart::Up}, 0.9f)}}});
+    platform->analogResponse(AnalogResponse{.leftStick = {.deadZone = {.size = 0.0f}}});
+    const Vec2i c = centerOf(pad.layout, "stick", kLandscape);
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, c);
+    platform->pumpEvents();
+    pushFinger(*platform, SDL_EVENT_FINGER_MOTION, 10, plus(c, 0, -17));  // 17 / 28, about 0.6 up
+    platform->pumpEvents();
+    EXPECT_TRUE(held(*platform, Pad::Up)) << "the default threshold, 0.5";
+    EXPECT_FALSE(held(*platform, Pad::Climb)) << "the row's own, 0.9";
+    pushFinger(*platform, SDL_EVENT_FINGER_MOTION, 10, plus(c, 0, -26));  // 26 / 28, about 0.93 up
+    platform->pumpEvents();
+    EXPECT_TRUE(held(*platform, Pad::Up));
+    EXPECT_TRUE(held(*platform, Pad::Climb));
+}
+
+// How many of `rows` are (action, source).
+std::size_t countOf(std::span<const ActionBinding> rows, ActionId action, const Source& source) {
+    return static_cast<std::size_t>(std::count_if(rows.begin(), rows.end(), [&](const ActionBinding& row) {
+        return row.action == action && row.source == source;
+    }));
+}
+
+TEST(VirtualControlsSdl, ThePresetsRowsAreTheRowsAHandWrites) {
+    const ActionMap preset = gameBoyPad().bindings;
+    const ActionMap hand{
+        {Pad::Up, {VirtualControl{"dpad", ControlPart::Up}}},
+        {Pad::Down, {VirtualControl{"dpad", ControlPart::Down}}},
+        {Pad::Left, {VirtualControl{"dpad", ControlPart::Left}}},
+        {Pad::Right, {VirtualControl{"dpad", ControlPart::Right}}},
+        {Pad::A, {VirtualControl{"a"}}},
+        {Pad::B, {VirtualControl{"b"}}},
+        {Pad::Select, {VirtualControl{"select"}}},
+        {Pad::Start, {VirtualControl{"start"}}},
+    };
+    ASSERT_EQ(preset.rows().size(), hand.rows().size());
+    for (const ActionBinding& row : hand.rows()) {
+        EXPECT_EQ(countOf(preset.rows(), row.action, row.source), countOf(hand.rows(), row.action, row.source))
+            << "the row for action " << static_cast<int>(row.action) << " on " << row.source.control;
+    }
+
+    const ActionMap one = presets::gameBoy({.a = Pad::A}).bindings;
+    ASSERT_EQ(one.rows().size(), 1u) << "an action left unnamed binds no row";
+    EXPECT_EQ(one.rows()[0].action, actionId(Pad::A));
+    EXPECT_EQ(one.rows()[0].source, Source{VirtualControl{"a"}});
+}
+
+TEST(VirtualControlsSdl, ADirectionTaggedAsAComponentContributesOnItsAxis) {
+    const VirtualControlPreset   gb       = gameBoyPad();
+    std::unique_ptr<SdlPlatform> platform = padPlatform(
+        gb, kLandscape, ActionMap{{Pad::Move, {asComponent(VirtualControl{"dpad", ControlPart::Up}, Dir::Up)}}});
+    pushFinger(*platform, SDL_EVENT_FINGER_DOWN, 10, plus(centerOf(gb.layout, "dpad", kLandscape), 0, -12));
+    platform->pumpEvents();
+    EXPECT_TRUE(held(*platform, Pad::Move));
+    EXPECT_EQ(platform->input().players[0].values[actionId(Pad::Move)], (Vec2{0.0f, -1.0f}));
 }
 
 // ── VirtualControlsDraw ─────────────────────────────────────────────────────────────────────────────────────
@@ -640,7 +793,7 @@ Vec2i spriteCenter(const Sprite& s) { return Vec2i{s.x + s.size.width / 2, s.y +
 TEST_F(VirtualControlsDraw, TheLayerCarriesEachControlAtItsPlacedCenter) {
     Renderer r{device_, nullptr};
     r.canvas(Canvas::Output);
-    VirtualControls pad = gameBoyPad();
+    VirtualControls pad = gameBoyPad().layout;
     pad.update(tick(DeviceKind::Touch), r);
     ASSERT_TRUE(pad.shown());
     FrameDrawState frame;
@@ -670,7 +823,7 @@ TEST_F(VirtualControlsDraw, TheLayerCarriesEachControlAtItsPlacedCenter) {
 TEST_F(VirtualControlsDraw, AHeldControlTakesTheHeldPalette) {
     Renderer r{device_, nullptr};
     r.canvas(Canvas::Output);
-    VirtualControls pad = gameBoyPad();
+    VirtualControls pad = gameBoyPad().layout;
     const Vec2i     a   = centerOf(pad, "a", kPictureCanvas);
     const Vec2i     up  = plus(centerOf(pad, "dpad", kPictureCanvas), 0, -10);
     pad.update(tick(DeviceKind::Touch, {Touch{.id = 1, .pos = a, .began = true},
@@ -690,7 +843,7 @@ TEST_F(VirtualControlsDraw, AHeldControlTakesTheHeldPalette) {
 
 TEST_F(VirtualControlsDraw, UnderWhileTouchWithAKeyboardDeviceNothingIsDrawn) {
     Renderer r{device_, nullptr};
-    VirtualControls pad = gameBoyPad();
+    VirtualControls pad = gameBoyPad().layout;
     pad.update(tick(DeviceKind::KeyboardMouse), r);
     EXPECT_FALSE(pad.shown());
     FrameDrawState frame;
@@ -705,7 +858,7 @@ TEST_F(VirtualControlsDraw, ADevelopersArtReplacesTheEnginesDrawing) {
     const AtlasId              sheet = r.uploadAtlas(idx.data(), 16, 16).atlasId;
     const std::array<Rgba8, 2> colors{{{0, 0, 0, 255}, {200, 60, 60, 255}}};
     const PaletteId            pal   = r.uploadPalette(std::span<const Rgba8>(colors));
-    VirtualControls pad = gameBoyPad();
+    VirtualControls pad = gameBoyPad().layout;
     std::get<VirtualButton>(*pad.find("a")).art =
         ControlArt{.atlas = sheet, .tile = 0, .size = AssetDimensions{16, 16}, .palette = pal, .heldPalette = pal};
     pad.update(tick(DeviceKind::Touch), r);
@@ -740,7 +893,7 @@ TEST_F(VirtualControlsDraw, TheDrawnPixelAtAButtonsCenterIsTheBaseColor) {
     const PaletteId            pal = r.uploadPalette(std::span<const Rgba8>(colors));
     std::vector<TileCell>      cells(20 * 18, TileCell{.atlas = sheet, .tile = 0, .palette = pal});
 
-    VirtualControls pad = gameBoyPad();
+    VirtualControls pad = gameBoyPad().layout;
     const auto capture  = [&](const InputState& in) {
         pad.update(in, r);
         FrameDrawState frame;
@@ -796,7 +949,7 @@ TEST(VirtualControlsAndroid, ThePresetFollowsTheScreensShape) {
     auto     platform = std::make_unique<SdlPlatform>(config);
     auto     renderer = std::make_unique<Renderer>(platform->device(), platform->sdlWindow(), config.viewport);
     renderer->canvas(Canvas::Output);
-    const VirtualControls pad = gameBoyPad();
+    const VirtualControls pad = gameBoyPad().layout;
     platform->virtualControls(pad);
     // Pumps every 10 ms, drawing a frame each time, for 2 s or until `done` holds.
     const auto pumpUntil = [&](auto done) {

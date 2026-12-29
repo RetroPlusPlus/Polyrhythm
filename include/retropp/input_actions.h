@@ -4,6 +4,8 @@
 #include <initializer_list>
 #include <optional>
 #include <span>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL_gamepad.h>
@@ -21,7 +23,8 @@ namespace retropp {
 // editing your copy and resubmitting it wholesale; the platform keeps only a replaceable copy of the
 // last submission. There is no platform-side registry, no stored configuration, and no filtering —
 // every row a game writes is live. A touch gesture is a source like any other: a row binds
-// `Gesture::Tap` as it binds a key.
+// `Gesture::Tap` as it binds a key. An on-screen control is one too: a row binds `VirtualControl{"a"}`
+// as it binds a key, and a control stands in as many rows as name it.
 
 // The digital pad vocabulary, device-class not device-instance: a binding targets "a pad's south
 // button", so swapping controllers mid-game just works. Three naming layers over the same buttons:
@@ -124,6 +127,20 @@ enum class Gesture : std::uint8_t {
                    //   withThreshold overrides it)
 };
 
+// The part of an on-screen control a row reads. A button has Press alone; a D-pad its four directions and Vector,
+// the unit direction of the held sector; a stick Vector, its processed deflection, and its four directions, each
+// held while the deflection's component on that axis reaches the row's threshold. A part a control does not have
+// never holds.
+enum class ControlPart : std::uint8_t { Press, Up, Down, Left, Right, Vector };
+
+// A virtual control (virtual_controls.h) as a source: the control's key and the part of it the row reads.
+// {Action::Confirm, {SDL_SCANCODE_RETURN, PadButton::FaceSouth, VirtualControl{"a"}}} — one row per action, as many rows
+// as name the control.
+struct VirtualControl {
+    std::string control;  // the control's key
+    ControlPart part = ControlPart::Press;
+};
+
 // How a digital source contributes to a vector-valued action: ±1 on the tagged axis while down.
 // Set by the directional presets (and available directly via asComponent). Up is -y, matching the
 // stick convention (SDL: down is positive).
@@ -135,12 +152,12 @@ inline constexpr float kStickDirThreshold = 0.50f;
 
 // One physical source. Implicitly constructible from each payload type, so the braced row form
 // reads as a plain list:
-// {Action::Fire, {SDL_SCANCODE_X, PadButton::FaceLabelA, MouseButton::Left, Gesture::Tap}}.
+// {Action::Fire, {SDL_SCANCODE_X, PadButton::FaceLabelA, MouseButton::Left, Gesture::Tap, VirtualControl{"a"}}}.
 // `family` qualifies a Pad/Stick source to one pad family (see onPad and the suppression rule on
 // ActionMap); `threshold` overrides the per-kind digital threshold (0 = default); `component` tags a
 // digital source's vector contribution.
 struct Source {
-    enum class Kind : std::uint8_t { Key, Pad, Mouse, Stick, Gesture };
+    enum class Kind : std::uint8_t { Key, Pad, Mouse, Stick, Gesture, VirtualControl };
 
     Kind         kind;
     SDL_Scancode key   = SDL_SCANCODE_UNKNOWN;
@@ -148,6 +165,8 @@ struct Source {
     MouseButton  mouse = MouseButton::Left;
     PadStick     stick = PadStick::Left;
     Gesture      gesture = Gesture::Tap;
+    std::string  control{};                   // a virtual control's key
+    ControlPart  part = ControlPart::Press;   // the part of the control the row reads
 
     std::optional<ControllerType> family{};   // empty = applies on every pad family
     float threshold = 0.0f;                   // 0 = the per-kind default
@@ -158,6 +177,8 @@ struct Source {
     constexpr Source(MouseButton m) noexcept : kind(Kind::Mouse), mouse(m) {}
     constexpr Source(PadStick s) noexcept : kind(Kind::Stick), stick(s) {}
     constexpr Source(Gesture g) noexcept : kind(Kind::Gesture), gesture(g) {}
+    constexpr Source(VirtualControl c) noexcept
+        : kind(Kind::VirtualControl), control(std::move(c.control)), part(c.part) {}
 
     friend constexpr bool operator==(const Source&, const Source&) noexcept = default;
 };

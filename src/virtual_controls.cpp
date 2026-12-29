@@ -12,7 +12,7 @@
 
 #include "control_glyphs.h"
 #include "control_sampling.h"
-#include "retropp/input_actions.h"  // kStickDirThreshold
+#include "retropp/input_actions.h"  // kStickDirThreshold, ActionMap, VirtualControl
 #include "retropp/transform.h"
 
 namespace retropp {
@@ -46,25 +46,6 @@ struct PillReach {
 
 [[nodiscard]] float lengthOf(Vec2 v) noexcept { return std::hypot(v.x, v.y); }
 
-// An action a control is bound to: a default-made ActionRef is none.
-[[nodiscard]] bool bound(ActionRef action) noexcept { return action.id < kMaxActions; }
-
-// The controls' own directions, in the order of the D-pad's arms.
-enum class Way : std::uint8_t { Up, Down, Left, Right };
-
-// One down level: the action set and 1 added on the direction's axis (up is −y).
-void press(ActionRef action, Way way, ActionSet& held, std::array<Vec2, kMaxActions>& values) noexcept {
-    if (!bound(action)) return;
-    held.set(action.id, true);
-    Vec2& v = values[action.id];
-    switch (way) {
-        case Way::Up: v.y -= 1.0f; break;
-        case Way::Down: v.y += 1.0f; break;
-        case Way::Left: v.x -= 1.0f; break;
-        case Way::Right: v.x += 1.0f; break;
-    }
-}
-
 [[nodiscard]] ControlPixels blank(int width, int height) {
     return ControlPixels{.width   = width,
                          .height  = height,
@@ -76,9 +57,13 @@ void put(ControlPixels& px, int x, int y, std::uint8_t index) noexcept {
     px.indices[static_cast<std::size_t>(y) * static_cast<std::size_t>(px.width) + static_cast<std::size_t>(x)] = index;
 }
 
+[[nodiscard]] const ObjectKey& keyOf(const AnyVirtualControl& control) noexcept {
+    return std::visit([](const auto& c) -> const ObjectKey& { return c.key; }, control);
+}
+
 }  // namespace
 
-const ControlPlace& placeOf(const VirtualControl& control, bool landscape) noexcept {
+const ControlPlace& placeOf(const AnyVirtualControl& control, bool landscape) noexcept {
     return std::visit([&](const auto& c) -> const ControlPlace& { return landscape ? c.landscape : c.portrait; },
                       control);
 }
@@ -149,7 +134,7 @@ bool shapeContains(const ControlShape& shape, float scale, Vec2i center, Vec2i a
         shape);
 }
 
-bool controlContains(const VirtualControl& control, float scale, Vec2i center, Vec2i at) noexcept {
+bool controlContains(const AnyVirtualControl& control, float scale, Vec2i center, Vec2i at) noexcept {
     return std::visit(
         [&](const auto& c) -> bool {
             using C = std::decay_t<decltype(c)>;
@@ -165,8 +150,8 @@ bool controlContains(const VirtualControl& control, float scale, Vec2i center, V
 std::optional<std::size_t> controlAt(const VirtualControls& controls, IntRect canvas, PixelSize picture, Vec2i at) {
     const bool landscape = arrangementFor(canvas);
     for (std::size_t i = 0; i < controls.controls.size(); ++i) {
-        const VirtualControl& control = controls.controls[i];
-        const ControlPlace&   place   = placeOf(control, landscape);
+        const AnyVirtualControl& control = controls.controls[i];
+        const ControlPlace&      place   = placeOf(control, landscape);
         if (controlContains(control, place.scale, placeControl(place, canvas, picture), at)) return i;
     }
     return std::nullopt;
@@ -198,10 +183,10 @@ ControlReadings sampleControls(const VirtualControls& controls, IntRect canvas, 
     ControlReadings readings(controls.controls.size());
     const bool      landscape = arrangementFor(canvas);
     for (std::size_t i = 0; i < controls.controls.size(); ++i) {
-        const VirtualControl& control = controls.controls[i];
-        const ControlPlace&   place   = placeOf(control, landscape);
-        const Vec2i           center  = placeControl(place, canvas, picture);
-        ControlReading&       out     = readings[i];
+        const AnyVirtualControl& control = controls.controls[i];
+        const ControlPlace&      place   = placeOf(control, landscape);
+        const Vec2i              center  = placeControl(place, canvas, picture);
+        ControlReading&          out     = readings[i];
         // The finger that came down on this control and is still down.
         const auto downFinger = [&]() -> const FingerAt* {
             for (const FingerAt& f : fingers) {
@@ -259,37 +244,35 @@ ControlReadings sampleControls(const VirtualControls& controls, IntRect canvas, 
     return readings;
 }
 
-void contributeControls(const VirtualControls& controls, const ControlReadings& readings, ActionSet& held,
-                        std::array<Vec2, kMaxActions>& values) noexcept {
+PartReading readPart(const VirtualControls& controls, const ControlReadings& readings, std::string_view key,
+                     ControlPart part) noexcept {
     const std::size_t count = std::min(controls.controls.size(), readings.size());
     for (std::size_t i = 0; i < count; ++i) {
+        if (keyOf(controls.controls[i]).value != key) continue;
         const ControlReading& r = readings[i];
-        std::visit(
-            [&](const auto& c) {
+        return std::visit(
+            [&](const auto& c) -> PartReading {
                 using C = std::decay_t<decltype(c)>;
                 if constexpr (std::is_same_v<C, VirtualButton>) {
-                    if (!r.held || !bound(c.action)) return;
-                    held.set(c.action.id, true);
-                    values[c.action.id].x += 1.0f;
+                    if (part != ControlPart::Press) return PartReading{};
+                    return PartReading{.held = r.held, .value = r.held ? Vec2{1.0f, 0.0f} : Vec2{}};
                 } else {
-                    if (r.up) press(c.up, Way::Up, held, values);
-                    if (r.down) press(c.down, Way::Down, held, values);
-                    if (r.left) press(c.left, Way::Left, held, values);
-                    if (r.right) press(c.right, Way::Right, held, values);
-                    if (!r.held || !bound(c.vector)) return;
-                    if constexpr (std::is_same_v<C, VirtualDpad>) {
-                        held.set(c.vector.id, true);
-                        values[c.vector.id].x += r.direction.x;
-                        values[c.vector.id].y += r.direction.y;
-                    } else {
-                        values[c.vector.id].x += r.vector.x;
-                        values[c.vector.id].y += r.vector.y;
-                        if (lengthOf(r.vector) >= kStickDirThreshold) held.set(c.vector.id, true);
+                    // A D-pad's value is its unit direction, a stick's its deflection, for each of its parts.
+                    const Vec2 value = std::is_same_v<C, VirtualDpad> ? r.direction : r.vector;
+                    switch (part) {
+                        case ControlPart::Press: return PartReading{};
+                        case ControlPart::Up: return PartReading{.held = r.up, .value = value};
+                        case ControlPart::Down: return PartReading{.held = r.down, .value = value};
+                        case ControlPart::Left: return PartReading{.held = r.left, .value = value};
+                        case ControlPart::Right: return PartReading{.held = r.right, .value = value};
+                        case ControlPart::Vector: return PartReading{.held = r.held, .value = value};
                     }
+                    return PartReading{};
                 }
             },
             controls.controls[i]);
     }
+    return PartReading{};
 }
 
 ControlPixels rasterDisc(int radius, float rimWidth) {
@@ -412,8 +395,8 @@ public:
                 const StickResponse& stick) override {
         readings_ = sampleControls(controls_, canvas, picture, fingers, stick);
     }
-    void contribute(ActionSet& held, std::array<Vec2, kMaxActions>& values) const noexcept override {
-        contributeControls(controls_, readings_, held, values);
+    [[nodiscard]] PartReading reading(std::string_view key, ControlPart part) const noexcept override {
+        return readPart(controls_, readings_, key, part);
     }
 
 private:
@@ -438,10 +421,6 @@ const VirtualControls& controlsOf(const std::unique_ptr<ControlSampler>& slot) n
 
 namespace {
 
-[[nodiscard]] const ObjectKey& keyOf(const VirtualControl& control) noexcept {
-    return std::visit([](const auto& c) -> const ObjectKey& { return c.key; }, control);
-}
-
 // The id the cursor takes among the fingers under ControlVisibility::Always: no finger's.
 constexpr TouchId kCursorId = ~TouchId{0};
 
@@ -457,7 +436,7 @@ void appendColor(std::vector<std::uint8_t>& bytes, Rgba8 c) {
 
 // Each control's pieces, in the order they are drawn into the atlas and from it: a button's body; a D-pad's disc
 // and its arms up, down, left, right; a stick's base and knob.
-[[nodiscard]] std::vector<detail::ControlPixels> piecesOf(const VirtualControl& control, float scale) {
+[[nodiscard]] std::vector<detail::ControlPixels> piecesOf(const AnyVirtualControl& control, float scale) {
     return std::visit(
         [&](const auto& c) {
             using C = std::decay_t<decltype(c)>;
@@ -481,16 +460,16 @@ void appendColor(std::vector<std::uint8_t>& bytes, Rgba8 c) {
 
 }  // namespace
 
-VirtualControl* VirtualControls::find(std::string_view key) noexcept {
-    for (VirtualControl& control : controls) {
-        if (keyOf(control).value == key) return &control;
+AnyVirtualControl* VirtualControls::find(std::string_view key) noexcept {
+    for (AnyVirtualControl& control : controls) {
+        if (detail::keyOf(control).value == key) return &control;
     }
     return nullptr;
 }
 
-const VirtualControl* VirtualControls::find(std::string_view key) const noexcept {
-    for (const VirtualControl& control : controls) {
-        if (keyOf(control).value == key) return &control;
+const AnyVirtualControl* VirtualControls::find(std::string_view key) const noexcept {
+    for (const AnyVirtualControl& control : controls) {
+        if (detail::keyOf(control).value == key) return &control;
     }
     return nullptr;
 }
@@ -546,7 +525,7 @@ void VirtualControls::draw(FrameDrawState& frame, Renderer& renderer) {
     std::vector<std::uint8_t> signature;
     for (const Rgba8 c : {look.base, look.rim, look.held, look.label}) appendColor(signature, c);
     std::vector<detail::ControlPixels> pieces;
-    for (const VirtualControl& control : controls) {
+    for (const AnyVirtualControl& control : controls) {
         for (detail::ControlPixels& piece : piecesOf(control, detail::placeOf(control, landscape).scale)) {
             appendInt(signature, piece.width);
             appendInt(signature, piece.height);
@@ -621,12 +600,12 @@ void VirtualControls::draw(FrameDrawState& frame, Renderer& renderer) {
     const std::string prefix = "virtual-controls/";
     std::size_t       piece  = 0;
     for (std::size_t i = 0; i < controls.size(); ++i) {
-        const VirtualControl& control = controls[i];
-        const ControlPlace&   place   = detail::placeOf(control, landscape);
-        const Vec2i           center  = detail::placeControl(place, state_.canvas, state_.picture);
-        const float           scale   = place.scale;
-        const Held            held    = i < state_.held.size() ? state_.held[i] : Held{};
-        const std::string     key     = prefix + keyOf(control).value;
+        const AnyVirtualControl& control = controls[i];
+        const ControlPlace&      place   = detail::placeOf(control, landscape);
+        const Vec2i              center  = detail::placeControl(place, state_.canvas, state_.picture);
+        const float              scale   = place.scale;
+        const Held               held    = i < state_.held.size() ? state_.held[i] : Held{};
+        const std::string        key     = prefix + detail::keyOf(control).value;
         // One engine piece, its top-left `corner` from the center.
         const auto engine = [&](std::string spriteKey, std::size_t at, Vec2i corner, std::int32_t z, bool lit) {
             const detail::ControlPixels& px = pieces[at];
@@ -748,126 +727,137 @@ namespace {
     return ControlPlace{.anchor = anchor, .to = to, .offset = Vec2i{x, y}};
 }
 
+// The row binding `action` to the part `part` of the control keyed `key`, when the caller named the action.
+void bindNamed(ActionMap& bindings, ActionRef action, std::string key, ControlPart part = ControlPart::Press) {
+    if (action.id >= kMaxActions) return;
+    bindings.bindId(action.id, VirtualControl{.control = std::move(key), .part = part});
+}
+
+// The rows binding a D-pad keyed "dpad" to the caller's four directions.
+void bindDpad(ActionMap& bindings, ActionRef up, ActionRef down, ActionRef left, ActionRef right) {
+    bindNamed(bindings, up, "dpad", ControlPart::Up);
+    bindNamed(bindings, down, "dpad", ControlPart::Down);
+    bindNamed(bindings, left, "dpad", ControlPart::Left);
+    bindNamed(bindings, right, "dpad", ControlPart::Right);
+}
+
 }  // namespace
 
-VirtualControls gameBoy(const GameBoyActions& actions) {
-    VirtualControls pad;
-    pad.controls = {
+VirtualControlPreset gameBoy(const GameBoyActions& actions) {
+    VirtualControlPreset preset;
+    preset.layout.controls = {
         VirtualDpad{.key       = "dpad",
-                    .up        = actions.up,
-                    .down      = actions.down,
-                    .left      = actions.left,
-                    .right     = actions.right,
                     .radius    = 26,
                     .landscape = at(ControlAnchor::Left, 42, 0),
                     .portrait  = at(ControlAnchor::BottomLeft, 42, -72)},
         VirtualButton{.key       = "a",
-                      .action    = actions.a,
                       .shape     = Disc{13},
                       .label     = "A",
                       .landscape = at(ControlAnchor::Right, -29, -9),
                       .portrait  = at(ControlAnchor::BottomRight, -29, -81)},
         VirtualButton{.key       = "b",
-                      .action    = actions.b,
                       .shape     = Disc{13},
                       .label     = "B",
                       .landscape = at(ControlAnchor::Right, -55, 9),
                       .portrait  = at(ControlAnchor::BottomRight, -55, -63)},
         VirtualButton{.key        = "select",
-                      .action     = actions.select,
                       .shape      = Pill{20, 8},
                       .label      = "SELECT",
                       .labelBelow = true,
                       .landscape  = at(ControlAnchor::BottomLeft, 34, -16),
                       .portrait   = at(ControlAnchor::Bottom, -20, -14)},
         VirtualButton{.key        = "start",
-                      .action     = actions.start,
                       .shape      = Pill{20, 8},
                       .label      = "START",
                       .labelBelow = true,
                       .landscape  = at(ControlAnchor::BottomRight, -34, -16),
                       .portrait   = at(ControlAnchor::Bottom, 20, -14)},
     };
-    return pad;
+    bindDpad(preset.bindings, actions.up, actions.down, actions.left, actions.right);
+    bindNamed(preset.bindings, actions.a, "a");
+    bindNamed(preset.bindings, actions.b, "b");
+    bindNamed(preset.bindings, actions.select, "select");
+    bindNamed(preset.bindings, actions.start, "start");
+    return preset;
 }
 
-VirtualControls snes(const SnesActions& actions) {
+VirtualControlPreset snes(const SnesActions& actions) {
     // The face buttons sit in a diamond about one center: X above, Y left, A right, B below.
-    const auto face = [](ObjectKey key, ActionRef action, const char* label, int dx, int dy) {
+    const auto face = [](ObjectKey key, const char* label, int dx, int dy) {
         return VirtualButton{.key       = std::move(key),
-                             .action    = action,
                              .shape     = Disc{21},
                              .label     = label,
                              .landscape = at(ControlAnchor::Right, -79 + dx, dy),
                              .portrait  = at(ControlAnchor::BottomRight, -79 + dx, -96 + dy)};
     };
-    VirtualControls pad;
-    pad.controls = {
+    VirtualControlPreset preset;
+    preset.layout.controls = {
         VirtualDpad{.key       = "dpad",
-                    .up        = actions.up,
-                    .down      = actions.down,
-                    .left      = actions.left,
-                    .right     = actions.right,
                     .radius    = 42,
                     .landscape = at(ControlAnchor::Left, 68, 0),
                     .portrait  = at(ControlAnchor::BottomLeft, 68, -96)},
-        face("x", actions.x, "X", 0, -32),
-        face("y", actions.y, "Y", -32, 0),
-        face("a", actions.a, "A", 32, 0),
-        face("b", actions.b, "B", 0, 32),
+        face("x", "X", 0, -32),
+        face("y", "Y", -32, 0),
+        face("a", "A", 32, 0),
+        face("b", "B", 0, 32),
         VirtualButton{.key       = "l",
-                      .action    = actions.l,
                       .shape     = Pill{56, 12},
                       .label     = "L",
                       .landscape = at(ControlAnchor::TopLeft, 54, 14),
                       .portrait  = at(ControlAnchor::BottomLeft, 54, 14, AnchorTo::Picture)},
         VirtualButton{.key       = "r",
-                      .action    = actions.r,
                       .shape     = Pill{56, 12},
                       .label     = "R",
                       .landscape = at(ControlAnchor::TopRight, -54, 14),
                       .portrait  = at(ControlAnchor::BottomRight, -54, 14, AnchorTo::Picture)},
         VirtualButton{.key        = "select",
-                      .action     = actions.select,
                       .shape      = Pill{24, 10},
                       .label      = "SELECT",
                       .labelBelow = true,
                       .landscape  = at(ControlAnchor::BottomLeft, 44, -18),
                       .portrait   = at(ControlAnchor::Bottom, -22, -16)},
         VirtualButton{.key        = "start",
-                      .action     = actions.start,
                       .shape      = Pill{24, 10},
                       .label      = "START",
                       .labelBelow = true,
                       .landscape  = at(ControlAnchor::BottomRight, -44, -18),
                       .portrait   = at(ControlAnchor::Bottom, 22, -16)},
     };
-    return pad;
+    bindDpad(preset.bindings, actions.up, actions.down, actions.left, actions.right);
+    bindNamed(preset.bindings, actions.a, "a");
+    bindNamed(preset.bindings, actions.b, "b");
+    bindNamed(preset.bindings, actions.x, "x");
+    bindNamed(preset.bindings, actions.y, "y");
+    bindNamed(preset.bindings, actions.l, "l");
+    bindNamed(preset.bindings, actions.r, "r");
+    bindNamed(preset.bindings, actions.select, "select");
+    bindNamed(preset.bindings, actions.start, "start");
+    return preset;
 }
 
-VirtualControls stick(const StickActions& actions) {
-    VirtualControls pad;
-    pad.controls = {
+VirtualControlPreset stick(const StickActions& actions) {
+    VirtualControlPreset preset;
+    preset.layout.controls = {
         VirtualStick{.key        = "stick",
-                     .vector     = actions.move,
                      .radius     = 28,
                      .knobRadius = 12,
                      .landscape  = at(ControlAnchor::BottomLeft, 44, -52),
                      .portrait   = at(ControlAnchor::BottomLeft, 44, -52)},
         VirtualButton{.key       = "a",
-                      .action    = actions.a,
                       .shape     = Disc{13},
                       .label     = "A",
                       .landscape = at(ControlAnchor::BottomRight, -44 + 15, -52 - 9),
                       .portrait  = at(ControlAnchor::BottomRight, -44 + 15, -52 - 9)},
         VirtualButton{.key       = "b",
-                      .action    = actions.b,
                       .shape     = Disc{13},
                       .label     = "B",
                       .landscape = at(ControlAnchor::BottomRight, -44 - 15, -52 + 9),
                       .portrait  = at(ControlAnchor::BottomRight, -44 - 15, -52 + 9)},
     };
-    return pad;
+    bindNamed(preset.bindings, actions.move, "stick", ControlPart::Vector);
+    bindNamed(preset.bindings, actions.a, "a");
+    bindNamed(preset.bindings, actions.b, "b");
+    return preset;
 }
 
 }  // namespace presets

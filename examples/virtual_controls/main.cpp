@@ -1,11 +1,13 @@
-// The virtual controls: the engine's on-screen buttons, D-pad and stick, placed by preset and driven like any input.
+// The virtual controls: the engine's on-screen buttons, D-pad and stick, placed by preset and bound in the map like
+// any input.
 //
 // A hero square sits in a dark field in the picture. The controls are handed to the platform and drawn by the engine
 // in the canvas, in the room beside the picture when the canvas is wider than tall and below it when it is taller
 // than wide. The D-pad moves the hero, or the stick does at its deflection, so a knob pushed halfway moves it at half
 // speed; A doubles its speed, B puts it back in the middle, and X, Y, L, R, START and SELECT each light their name
-// along the picture's top edge while held. A MODE button — the example's own control beside the preset's — steps
-// the preset: the Game Boy's on the Game Boy Color picture, the SNES pad's on the SNES picture, and a stick with two
+// along the picture's top edge while held. Each control drives the example's actions through the rows its preset
+// binds, merged into the map beside the keyboard's. A MODE button — the example's own control beside the preset's,
+// with a row of its own — steps the preset: the Game Boy's on the Game Boy Color picture, the SNES pad's on the SNES picture, and a stick with two
 // buttons on the Game Boy Color picture. Two lines at the picture's top-left corner read the preset, the controls'
 // scale, the canvas's bounds and whether the controls are shown, and print to the console whenever they change.
 //
@@ -27,6 +29,7 @@
 #include <cstdio>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -181,9 +184,10 @@ const char* presetName(Preset p) {
     return "";
 }
 
-// The preset's controls bound to the example's actions, the MODE button beside them, every control at `scale`.
-VirtualControls controlsFor(Preset preset, float scale, ControlVisibility visibility) {
-    VirtualControls pad;
+// The preset's controls and their rows for the example's actions, the MODE button and its row beside them, every
+// control at `scale`.
+VirtualControlPreset controlsFor(Preset preset, float scale, ControlVisibility visibility) {
+    VirtualControlPreset pad;
     switch (preset) {
         case Preset::GameBoy:
             pad = presets::gameBoy({.up     = Action::Up,
@@ -213,14 +217,14 @@ VirtualControls controlsFor(Preset preset, float scale, ControlVisibility visibi
             pad = presets::stick({.move = Action::Move, .a = Action::A, .b = Action::B});
             break;
     }
-    pad.controls.push_back(VirtualButton{.key       = "mode",
-                                         .action    = Action::Mode,
-                                         .shape     = Pill{36, 12},
-                                         .label     = "MODE",
-                                         .landscape = {.anchor = ControlAnchor::TopRight, .offset = {-24, 32}},
-                                         .portrait  = {.anchor = ControlAnchor::Bottom, .to = AnchorTo::Picture,
-                                                       .offset = {0, 14}}});
-    for (VirtualControl& control : pad.controls) {
+    pad.layout.controls.push_back(VirtualButton{.key       = "mode",
+                                                .shape     = Pill{36, 12},
+                                                .label     = "MODE",
+                                                .landscape = {.anchor = ControlAnchor::TopRight, .offset = {-24, 32}},
+                                                .portrait  = {.anchor = ControlAnchor::Bottom, .to = AnchorTo::Picture,
+                                                              .offset = {0, 14}}});
+    pad.bindings.bind(Action::Mode, VirtualControl{"mode"});
+    for (AnyVirtualControl& control : pad.layout.controls) {
         std::visit(
             [&](auto& c) {
                 c.landscape.scale = scale;
@@ -228,7 +232,7 @@ VirtualControls controlsFor(Preset preset, float scale, ControlVisibility visibi
             },
             control);
     }
-    pad.visibility = visibility;
+    pad.layout.visibility = visibility;
     return pad;
 }
 
@@ -261,14 +265,15 @@ int main() {
     SdlPlatform platform;
     Renderer    renderer{platform.device(), platform.sdlWindow()};
 
-    platform.actions(ActionMap{
+    // The keyboard's rows; the controls' rows are merged in beside them for each preset.
+    const ActionMap keys{
         {Action::Bigger, {SDL_SCANCODE_EQUALS, SDL_SCANCODE_KP_PLUS}},
         {Action::Smaller, {SDL_SCANCODE_MINUS, SDL_SCANCODE_KP_MINUS}},
         {Action::Window, {SDL_SCANCODE_W}},
         {Action::Canvas, {SDL_SCANCODE_C}},
         {Action::Visibility, {SDL_SCANCODE_V}},
         {Action::Quit, {SDL_SCANCODE_ESCAPE}},
-    });
+    };
 
     const std::vector<std::uint8_t> textPx = textAtlas();
     const AtlasId text = renderer.uploadAtlas(textPx.data(), kTile * kTextTiles, kTile, TransparentIndices::GameBoy).atlasId;
@@ -298,8 +303,7 @@ int main() {
 
     Preset          preset = Preset::GameBoy;
     float           scale  = 1.0f;
-    VirtualControls pad    = controlsFor(preset, scale, visibility);
-    platform.virtualControls(pad);
+    VirtualControls pad;
 
     PixelSize picture = ViewportResolution::GameBoyColor.size();
     float     heroX   = static_cast<float>(picture.width - kTile) / 2.0f;
@@ -322,11 +326,16 @@ int main() {
     std::string lines[2];
     std::string printed;
 
-    // Hands the platform the controls for the current preset, scale and visibility.
+    // Hands the platform the controls for the current preset, scale and visibility, and the map with their rows.
     const auto resubmit = [&] {
-        pad = controlsFor(preset, scale, visibility);
+        VirtualControlPreset controls = controlsFor(preset, scale, visibility);
+        ActionMap            map      = keys;
+        map.add(controls.bindings);
+        platform.actions(map);
+        pad = std::move(controls.layout);
         platform.virtualControls(pad);
     };
+    resubmit();
 
     loop.simTick([&](const InputState& in) {
         if (in.justPressed(Action::Quit)) loop.exitRequest();

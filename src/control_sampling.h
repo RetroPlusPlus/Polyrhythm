@@ -1,19 +1,21 @@
 #pragma once
 
-// The virtual controls' pure half: where a control sits, what it contains, what the fingers on it drive, and the
-// indexed pixels of the engine's look. Std-only and SDL-free; the platform's sampling and VirtualControls::update
-// both read the fingers through sampleControls, so what the platform drives and what the look lights agree.
+// The virtual controls' pure half: where a control sits, what it contains, what the fingers on it hold, what a row of
+// the map reads from it, and the indexed pixels of the engine's look. The platform's sampling and VirtualControls::update
+// both read the fingers through sampleControls, so what the rows read and what the look lights agree.
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "retropp/analog_response.h"  // StickResponse
 #include "retropp/geometry.h"
-#include "retropp/input.h"            // ActionSet, kMaxActions, TouchId
+#include "retropp/input.h"            // TouchId
+#include "retropp/input_actions.h"    // ControlPart
 #include "retropp/virtual_controls.h"
 
 namespace retropp::detail {
@@ -25,7 +27,7 @@ namespace retropp::detail {
 [[nodiscard]] constexpr bool arrangementFor(IntRect canvas) noexcept { return canvas.width > canvas.height; }
 
 // The place a control takes in the arrangement `landscape` names.
-[[nodiscard]] const ControlPlace& placeOf(const VirtualControl& control, bool landscape) noexcept;
+[[nodiscard]] const ControlPlace& placeOf(const AnyVirtualControl& control, bool landscape) noexcept;
 
 // The center of a control placed by `place`: the anchor's point of the canvas, or of the picture at
 // {0, 0, picture.width, picture.height}, plus the offset. A middle is the rect's origin plus half its size, the
@@ -53,7 +55,7 @@ namespace retropp::detail {
 
 // Whether canvas pixel `at` lies on `control` placed at `center` at `scale`: a button's shape, a D-pad's disc, a
 // stick's base.
-[[nodiscard]] bool controlContains(const VirtualControl& control, float scale, Vec2i center, Vec2i at) noexcept;
+[[nodiscard]] bool controlContains(const AnyVirtualControl& control, float scale, Vec2i center, Vec2i at) noexcept;
 
 // The first control, in the list's order, that canvas pixel `at` lies on, in the arrangement `canvas` selects.
 [[nodiscard]] std::optional<std::size_t> controlAt(const VirtualControls& controls, IntRect canvas, PixelSize picture,
@@ -101,13 +103,16 @@ struct DpadDirections {
 [[nodiscard]] ControlReadings sampleControls(const VirtualControls& controls, IntRect canvas, PixelSize picture,
                                              std::span<const FingerAt> fingers, const StickResponse& stick);
 
-// The readings into a player's actions, beside the rows of the map: a held button sets its action and adds 1 on x,
-// as a key does; a D-pad direction sets its action and adds 1 on the direction's axis, and `vector` takes the unit
-// direction; a driven stick adds its vector to `vector`, which is held past kStickDirThreshold, and each direction
-// is held, adding 1 on its axis, when the vector's component on that axis reaches kStickDirThreshold. An action
-// bound to no control is left alone.
-void contributeControls(const VirtualControls& controls, const ControlReadings& readings, ActionSet& held,
-                        std::array<Vec2, kMaxActions>& values) noexcept;
+// What one row reads from the controls: whether the part is held, and its value — 1 on x for a held press, the
+// D-pad's unit direction or the stick's processed deflection for a direction or Vector, so a row's threshold reads a
+// direction from it. A key no control carries, or a part the control does not have, reads as not held with a zero
+// value.
+struct PartReading {
+    bool held = false;
+    Vec2 value{};
+};
+[[nodiscard]] PartReading readPart(const VirtualControls& controls, const ControlReadings& readings,
+                                   std::string_view key, ControlPart part) noexcept;
 
 // The live controls as the platform holds them: a copy of the value the game handed over and what the last sample
 // read. The platform reaches it only through these virtual functions, and the one object is made by
@@ -120,11 +125,11 @@ public:
     [[nodiscard]] virtual const VirtualControls& controls() const noexcept = 0;
     // controlAt over the value handed over.
     [[nodiscard]] virtual std::optional<std::size_t> controlAt(IntRect canvas, PixelSize picture, Vec2i at) const = 0;
-    // sampleControls over the value handed over, kept for contribute.
+    // sampleControls over the value handed over, kept for reading.
     virtual void sample(IntRect canvas, PixelSize picture, std::span<const FingerAt> fingers,
                         const StickResponse& stick) = 0;
-    // contributeControls with the last sample's readings.
-    virtual void contribute(ActionSet& held, std::array<Vec2, kMaxActions>& values) const noexcept = 0;
+    // readPart over the last sample's readings.
+    [[nodiscard]] virtual PartReading reading(std::string_view key, ControlPart part) const noexcept = 0;
 };
 
 // ── The look ───────────────────────────────────────────────────────────────────────────────────────────────

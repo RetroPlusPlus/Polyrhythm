@@ -126,7 +126,7 @@ struct GamepadInfo {
 // is. While the game declares textInput for the keyboard's slot, a key that types — a character, or
 // Backspace, which the text carries as '\b' — is text: it drives no action until it is released, and
 // every other key, the mouse and every pad still drive their actions. The virtual controls a game hands over
-// (virtualControls) are sampled beside the map: a finger on a control drives the control's action.
+// (virtualControls) are sources of the map: a finger on a control drives every row that names it.
 //
 // On a touchscreen every finger is on the seam, the first finger is the pointer — the cursor, the left
 // button and the raw delta follow it — and a mouse is never a finger; the gestures a map binds are
@@ -252,10 +252,11 @@ public:
 
     // The live virtual controls (virtual_controls.h), handed here like the action map: each pump the platform places
     // them in the canvas's pixels by the arrangement the canvas's shape selects, tests every finger against them —
-    // and, under ControlVisibility::Always, the pointer with the left button — and drives each pressed control's
-    // action like a row of the map; a finger that came down on a control drives no gesture. With no call there are
-    // no controls, and a program that makes neither call links none of their code. The VirtualControls overload
-    // submits; the argument-free overload reads back what is live. Takes effect at the next pump.
+    // and, under ControlVisibility::Always, the pointer with the left button — and every row of the map that names a
+    // control (VirtualControl, input_actions.h) reads it like any source; a finger that came down on a control drives
+    // no gesture. With no call there are no controls, and a program that makes neither call links none of their code.
+    // The VirtualControls overload submits; the argument-free overload reads back what is live. Takes effect at the
+    // next pump.
     void virtualControls(const VirtualControls& controls) { detail::setControlSampler(controlSampler_, controls); }
     [[nodiscard]] const VirtualControls& virtualControls() const noexcept { return detail::controlsOf(controlSampler_); }
 

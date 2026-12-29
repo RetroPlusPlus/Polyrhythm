@@ -197,6 +197,7 @@ constexpr std::array<const char*, kDigitalCount> kActionNames{
                                                    : "mouse Middle";
         case Source::Kind::Stick: return s.stick == PadStick::Left ? "stick Left" : "stick Right";
         case Source::Kind::Gesture: return std::string{"gesture "} + gestureName(s.gesture);
+        case Source::Kind::VirtualControl: return std::string{"virtual control "} + s.control;
     }
     return "?";
 }
