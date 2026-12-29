@@ -148,7 +148,9 @@ public:
     // the look or a control's shape, size or scale changes; every glyph of the label set is in it from the first draw.
     // The atlas and its three palettes belong to the renderer until a later draw replaces them or the renderer is
     // destroyed. A copy of a VirtualControls draws with an upload of its own, and a VirtualControls assigned a new
-    // value replaces its upload at its next draw.
+    // value replaces its upload at its next draw. Under Canvas::Output the renderer composes this layer over the
+    // canvas, above the picture and its effects; under Canvas::Picture it composes in the picture at `z` as any layer
+    // does. The layer carries sprites alone — no effect, region or transform — and composites Normal.
     void draw(FrameDrawState& frame, Renderer& renderer);
 
     // Whether the last update decided the controls are shown.

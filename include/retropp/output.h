@@ -41,9 +41,10 @@ enum class ScaleMode {
 //   Picture — the frame is the picture: the viewport composed and drawn into its place in the output, the rest of
 //             the output black. The default.
 //   Output  — the frame reaches the output's edges: the canvas is the output in the picture's pixels, the picture
-//             at the origin, and every layer, sprite, region and effect draws wherever it is placed in it; the
-//             undrawn canvas is black. Renderer::canvasBounds() is the canvas's rect in viewport
-//             pixels; PicturePlacement (geometry.h) places the picture in the output.
+//             at the origin. The frame is the picture; the room beside it holds the virtual controls
+//             (virtual_controls.h), drawn in the same pixels over the picture or beside it, and the rest of the
+//             canvas is black. Renderer::canvasBounds() is the canvas's rect in viewport pixels; PicturePlacement
+//             (geometry.h) places the picture in the output.
 //
 // Identity is the named enumerator.
 enum class Canvas {

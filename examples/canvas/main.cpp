@@ -1,28 +1,26 @@
-// The canvas: the frame reaches the window's edges, and the room beside the picture is drawn and touched like the
-// rest of it.
+// The canvas: the frame reaches the window's edges, the picture is placed in it, and the room beside the picture holds
+// the engine's virtual controls.
 //
 // The Game Boy Color picture — a checker field with a square in it — is placed in the window by the rule: centered
 // when the window is wider than tall, at the top when it is taller than wide. With the canvas reaching the output
-// (Canvas::Output) the whole window is drawn in the picture's pixels: a dim field fills it to the glass's edges, and
-// in the room beside the picture sit a D-pad — a cross on a disc — and the two round buttons A and B, placed each
-// tick from renderer.canvasBounds() — left and right of the picture in a wide window, below it in a tall one. Every
-// finger and the mouse with its left button held hit-test them in the same pixels as the picture, negative left of
-// or above it: a press on an arm of the cross steers the square that way, a press on the disc between two arms
-// steers it both ways at once, A holds it at double speed, B puts it back in the middle, and an arm or a button
-// brightens while it is held. Four lines at the canvas's top-left corner read the canvas's bounds, the picture's
-// rect in output pixels, the placement and the orientation, and print to the console whenever they change.
+// (Canvas::Output) the room beside the picture is black, and the Game Boy preset's controls sit in it, placed from
+// renderer.canvasBounds(): the D-pad left of the picture and A and B right of it in a wide window, all of them below it
+// in a tall one, SELECT and START with them. A finger, or the mouse with its left button held, presses them in the
+// same pixels as the picture. The D-pad steers the square, A holds it at double speed, B puts it back in the middle,
+// SELECT switches the canvas and START steps the placement. Four lines at the picture's top-left corner read the
+// canvas's bounds, the picture's rect in output pixels, the placement and the orientation, and print to the console
+// whenever they change.
 //
-// C switches the canvas between the output and the picture alone (Canvas::Picture): under the picture alone the
-// room is bars, the controls are not drawn, and the cursor and a finger read the picture's nearest edge. P steps
-// the placement through Auto, Center, Top and an exact origin at the output's corner. O steps the orientation through
-// Any, Landscape and Portrait with window().orientations(): on Android the window is the screen, and under Any it
-// turns as the device does, while Landscape or Portrait turns it to that kind and holds it; on the desktop the line
-// reads the kind and the window keeps its shape. On the desktop the window opens wide, and W switches it between
-// wide and tall.
+// Under the picture alone (Canvas::Picture) the canvas is the picture: the room is bars and the controls sit over the
+// picture's own edges; SELECT or C switches the canvas back. P steps the placement through Auto, Center, Top and an
+// exact origin at the output's corner. O steps the orientation through Any, Landscape and Portrait with
+// window().orientations(): on Android the window is the screen, and under Any it turns as the device does, while
+// Landscape or Portrait turns it to that kind and holds it; on the desktop the line reads the kind and the window keeps
+// its shape. On the desktop the window opens wide, and W switches it between wide and tall.
 //
-//   D-pad / A / B    the controls (a finger, or the mouse with the left button)
-//   C                the canvas: the output / the picture alone
-//   P                the placement: Auto, Center, Top, at(0, 0)
+//   D-pad / A / B    the square (a finger, or the mouse with the left button)
+//   SELECT / C       the canvas: the output / the picture alone
+//   START / P        the placement: Auto, Center, Top, at(0, 0)
 //   O                the orientation: Any, Landscape, Portrait
 //   W                the window: wide / tall (desktop)
 //   Escape           quit
@@ -32,9 +30,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -53,6 +51,7 @@
 #include "retropp/run_loop.h"
 #include "retropp/sdl_platform.h"
 #include "retropp/viewport.h"
+#include "retropp/virtual_controls.h"
 #include "retropp/windowed_host.h"
 
 namespace {
@@ -153,12 +152,11 @@ std::vector<std::uint8_t> textAtlas() {
     return atlas;
 }
 
-// The art atlas, one 8×8 tile per entry: a solid square, the checker cell of the picture's field, and the solid tile
-// of the dim field. Index 0 is see-through.
+// The art atlas, one 8×8 tile per entry: a solid square and the checker cell of the picture's field. Index 0 is
+// see-through.
 constexpr int kArtSquare  = 0;
 constexpr int kArtChecker = 1;
-constexpr int kArtSolid   = 2;
-constexpr int kArtTiles   = 3;
+constexpr int kArtTiles   = 2;
 
 std::vector<std::uint8_t> artAtlas() {
     const int                 width = kTile * kArtTiles;
@@ -171,67 +169,14 @@ std::vector<std::uint8_t> artAtlas() {
         for (int x = 0; x < kTile; ++x) {
             set(kArtSquare, x, y, (x == 0 || y == 0 || x == 7 || y == 7) ? 2 : 1);
             set(kArtChecker, x, y, ((x / 4) + (y / 4)) % 2 == 0 ? 1 : 2);
-            set(kArtSolid, x, y, 1);
         }
     }
     return atlas;
 }
 
-enum class Action : std::uint8_t { Canvas, Placement, Orientation, Window, Quit };
-
-// The controls, placed each tick in canvas pixels.
-enum class Control : std::uint8_t { Up, Down, Left, Right, A, B };
-constexpr std::size_t kControls = 6;
-
-// The D-pad: a cross of four arms, each kArm long and kArm wide, on a disc of radius kPadDisc; the cross spans
-// 3 × kArm. The buttons: a disc of radius kButton each.
-constexpr int kArm     = 16;
-constexpr int kPadDisc = 26;
-constexpr int kButton  = 13;
-
-struct Layout {
-    Vec2i pad{};  // the center of the cross
-    Vec2i a{};
-    Vec2i b{};
+enum class Action : std::uint8_t {
+    Up, Down, Left, Right, A, B, Select, Start, Canvas, Placement, Orientation, Window, Quit,
 };
-
-// The room beside the picture in `bounds`: left and right of it when the canvas is wider than tall, below it
-// otherwise. A and B sit on a diagonal, A upper right.
-Layout layoutIn(IntRect bounds) {
-    const bool wide  = bounds.width > bounds.height;
-    const int  right = bounds.x + bounds.width;
-    const int  below = bounds.y + bounds.height;
-    Vec2i      pad{};
-    Vec2i      buttons{};
-    if (wide) {
-        pad     = Vec2i{bounds.x / 2, kPicture.height / 2 + 18};
-        buttons = Vec2i{(kPicture.width + right) / 2, kPicture.height / 2 + 18};
-    } else {
-        pad     = Vec2i{kPicture.width / 4, (kPicture.height + below) / 2};
-        buttons = Vec2i{kPicture.width * 3 / 4, (kPicture.height + below) / 2};
-    }
-    return Layout{.pad = pad, .a = Vec2i{buttons.x + 15, buttons.y - 9}, .b = Vec2i{buttons.x - 15, buttons.y + 9}};
-}
-
-// The controls a canvas position presses. On the D-pad, within the cross's span: an arm drives its direction, the
-// disc between two arms drives both, the middle of the cross drives nothing. A button is its disc.
-void press(const Layout& l, Vec2i at, std::array<bool, kControls>& held) {
-    const int dx = at.x - l.pad.x;
-    const int dy = at.y - l.pad.y;
-    if (std::abs(dx) <= kArm * 3 / 2 && std::abs(dy) <= kArm * 3 / 2) {
-        if (dx < -kArm / 2) held[static_cast<std::size_t>(Control::Left)] = true;
-        if (dx > kArm / 2) held[static_cast<std::size_t>(Control::Right)] = true;
-        if (dy < -kArm / 2) held[static_cast<std::size_t>(Control::Up)] = true;
-        if (dy > kArm / 2) held[static_cast<std::size_t>(Control::Down)] = true;
-    }
-    const auto on = [&](Vec2i c) {
-        const int bx = at.x - c.x;
-        const int by = at.y - c.y;
-        return bx * bx + by * by <= kButton * kButton;
-    };
-    if (on(l.a)) held[static_cast<std::size_t>(Control::A)] = true;
-    if (on(l.b)) held[static_cast<std::size_t>(Control::B)] = true;
-}
 
 const char* placementName(PicturePlacement p) {
     switch (p.kind) {
@@ -272,13 +217,30 @@ int main() {
     SdlPlatform platform;
     Renderer    renderer{platform.device(), platform.sdlWindow()};
 
-    platform.actions(ActionMap{
+    // The Game Boy preset's controls, bound to the example's actions beside the keyboard's rows. On Android they are
+    // shown while a finger is the active device; on the desktop on every device, so the mouse presses them.
+    VirtualControlPreset gameBoy = presets::gameBoy({.up     = Action::Up,
+                                                     .down   = Action::Down,
+                                                     .left   = Action::Left,
+                                                     .right  = Action::Right,
+                                                     .a      = Action::A,
+                                                     .b      = Action::B,
+                                                     .select = Action::Select,
+                                                     .start  = Action::Start});
+#if !defined(__ANDROID__)
+    gameBoy.layout.visibility = ControlVisibility::Always;
+#endif
+    ActionMap map{
         {Action::Canvas, {SDL_SCANCODE_C}},
         {Action::Placement, {SDL_SCANCODE_P}},
         {Action::Orientation, {SDL_SCANCODE_O}},
         {Action::Window, {SDL_SCANCODE_W}},
         {Action::Quit, {SDL_SCANCODE_ESCAPE}},
-    });
+    };
+    map.add(gameBoy.bindings);
+    platform.actions(map);
+    VirtualControls pad = std::move(gameBoy.layout);
+    platform.virtualControls(pad);
 
     const std::vector<std::uint8_t> textPx = textAtlas();
     const AtlasId text = renderer.uploadAtlas(textPx.data(), kTile * kTextTiles, kTile, TransparentIndices::GameBoy).atlasId;
@@ -287,21 +249,10 @@ int main() {
 
     const std::array<Rgba8, 2> textColors{{{0, 0, 0}, {236, 238, 250}}};
     const std::array<Rgba8, 3> checkerColors{{{0, 0, 0}, {58, 92, 70}, {84, 128, 98}}};
-    const std::array<Rgba8, 2> roomColors{{{0, 0, 0}, {26, 28, 44}}};
     const std::array<Rgba8, 3> squareColors{{{0, 0, 0}, {255, 200, 80}, {120, 70, 20}}};
     const PaletteId textPal    = renderer.uploadPalette(std::span<const Rgba8>(textColors));
     const PaletteId checkerPal = renderer.uploadPalette(std::span<const Rgba8>(checkerColors));
-    const PaletteId roomPal    = renderer.uploadPalette(std::span<const Rgba8>(roomColors));
     const PaletteId squarePal  = renderer.uploadPalette(std::span<const Rgba8>(squareColors));
-
-    // The controls' colors: the pad's disc, an arm of the cross at rest and held, the arrow cut into each arm, a
-    // button at rest and held.
-    constexpr Rgba8 kDisc{44, 46, 66};
-    constexpr Rgba8 kArmRest{110, 120, 160};
-    constexpr Rgba8 kArmHeld{240, 244, 255};
-    constexpr Rgba8 kArrow{26, 28, 44};
-    constexpr Rgba8 kButtonRest{150, 50, 60};
-    constexpr Rgba8 kButtonHeld{250, 120, 120};
 
 #if !defined(__ANDROID__)
     bool tallWindow = false;
@@ -311,9 +262,7 @@ int main() {
     constexpr std::array<PicturePlacement, 4> kPlacements{PicturePlacement::Auto, PicturePlacement::Center,
                                                           PicturePlacement::Top, PicturePlacement::at(Vec2i{0, 0})};
     std::size_t placement = 0;
-    Layout      layout    = layoutIn(IntRect{0, 0, kPicture.width, kPicture.height});
     IntRect     bounds{};
-    std::array<bool, kControls> held{};
     int         squareX = kPicture.width / 2 - kTile / 2;
     int         squareY = kPicture.height / 2 - kTile / 2;
     constexpr std::array<Orientations, 3> kOrientations{Orientations::Any, Orientations::Landscape,
@@ -324,10 +273,10 @@ int main() {
 
     loop.simTick([&](const InputState& in) {
         if (in.justPressed(Action::Quit)) loop.exitRequest();
-        if (in.justPressed(Action::Canvas)) {
+        if (in.justPressed(Action::Canvas) || in.justPressed(Action::Select)) {
             renderer.canvas(renderer.canvas() == Canvas::Output ? Canvas::Picture : Canvas::Output);
         }
-        if (in.justPressed(Action::Placement)) {
+        if (in.justPressed(Action::Placement) || in.justPressed(Action::Start)) {
             placement = (placement + 1) % kPlacements.size();
             renderer.picturePlacement(kPlacements[placement]);
         }
@@ -343,23 +292,15 @@ int main() {
         }
 #endif
 
-        // The room follows the canvas while it reaches the output; under the picture alone the controls stay where
-        // the room was, outside the picture, and are not drawn.
+        pad.update(in, renderer);
         bounds = renderer.canvasBounds();
-        if (renderer.canvas() == Canvas::Output) layout = layoutIn(bounds);
 
-        held.fill(false);
-        for (const Touch& t : in.touches()) {
-            if (!t.ended && !t.canceled) press(layout, t.pos, held);
-        }
-        if (in.mouseHeld(MouseButton::Left)) press(layout, in.cursor(), held);
-
-        const int step = held[static_cast<std::size_t>(Control::A)] ? 2 : 1;
-        if (held[static_cast<std::size_t>(Control::Left)]) squareX -= step;
-        if (held[static_cast<std::size_t>(Control::Right)]) squareX += step;
-        if (held[static_cast<std::size_t>(Control::Up)]) squareY -= step;
-        if (held[static_cast<std::size_t>(Control::Down)]) squareY += step;
-        if (held[static_cast<std::size_t>(Control::B)]) {
+        const int step = in.isHeld(Action::A) ? 2 : 1;
+        if (in.isHeld(Action::Left)) squareX -= step;
+        if (in.isHeld(Action::Right)) squareX += step;
+        if (in.isHeld(Action::Up)) squareY -= step;
+        if (in.isHeld(Action::Down)) squareY += step;
+        if (in.isHeld(Action::B)) {
             squareX = kPicture.width / 2 - kTile / 2;
             squareY = kPicture.height / 2 - kTile / 2;
         }
@@ -377,22 +318,14 @@ int main() {
         }
     });
 
-    std::vector<TileCell> roomCells;
     std::vector<TileCell> checkerCells;
     std::vector<TileCell> textCells;
     std::vector<Sprite>   sprites;
     FrameDrawState        frame;
     loop.renderLoop([&] {
         frame.layers.clear();
-        frame.regions.clear();
 
-        // The dim field: one solid tile repeating over every pixel of the canvas.
-        roomCells.assign(1, TileCell{.atlas = art, .tile = kArtSolid, .palette = roomPal});
-        frame.layers.push_back(DrawLayer{
-            .key = "room", .z = 0, .size = kPicture.size(),
-            .content = TileContent{.widthInTiles = 1, .heightInTiles = 1, .cells = std::span<const TileCell>(roomCells)}});
-
-        // The picture's field: checker cells over the picture alone.
+        // The picture's field: checker cells over the picture.
         constexpr int cols = kPicture.width / kTile;
         constexpr int rows = kPicture.height / kTile;
         checkerCells.assign(static_cast<std::size_t>(cols * rows),
@@ -405,59 +338,14 @@ int main() {
                                                                 .cells = std::span<const TileCell>(checkerCells),
                                                                 .wrap  = TileWrap::Blank}});
 
-        // The square, and the letter under each button.
-        sprites.clear();
-        sprites.push_back(Sprite{.key = "square", .x = squareX, .y = squareY, .atlas = art, .tile = kArtSquare,
+        // The square.
+        sprites.assign(1, Sprite{.key = "square", .x = squareX, .y = squareY, .atlas = art, .tile = kArtSquare,
                                  .palette = squarePal});
-        const auto letter = [&](const char* key, Vec2i button, char c) {
-            sprites.push_back(Sprite{.key     = key,
-                                     .x       = button.x - kTile / 2,
-                                     .y       = button.y + kButton + 2,
-                                     .atlas   = text,
-                                     .tile    = static_cast<std::uint16_t>(textTile(c)),
-                                     .palette = textPal});
-        };
-        letter("letter-a", layout.a, 'A');
-        letter("letter-b", layout.b, 'B');
         frame.layers.push_back(DrawLayer{.key = "actors", .z = 10, .size = kPicture.size(),
                                          .content = SpriteContent{.sprites = std::span<const Sprite>(sprites)}});
 
-        // The controls, each a filled shape over the room, in the order they stack: the pad's disc, the cross
-        // (its middle and four arms, an arm brighter while held), the arrow cut into each arm, and the two buttons.
-        const auto fill = [&](const char* key, ShapePoints shape, Rgba8 color) {
-            frame.regions.push_back(
-                Region{.key     = key,
-                       .shape   = std::move(shape),
-                       .effects = {ScreenSpaceEffect{.kind = ScreenSpaceEffectKind::ColorFill, .fill = color}}});
-        };
-        const auto pt = [](int x, int y) { return Point{static_cast<float>(x), static_cast<float>(y)}; };
-        const auto armColor = [&](Control c) { return held[static_cast<std::size_t>(c)] ? kArmHeld : kArmRest; };
-        const Vec2i p = layout.pad;
-        const int   h = kArm / 2;
-        fill("pad-disc", ShapePoints::circle(pt(p.x, p.y), static_cast<float>(kPadDisc)), kDisc);
-        fill("pad-middle", ShapePoints::rectangle(pt(p.x - h, p.y - h), kArm, kArm), kArmRest);
-        fill("pad-up", ShapePoints::rectangle(pt(p.x - h, p.y - h - kArm), kArm, kArm), armColor(Control::Up));
-        fill("pad-down", ShapePoints::rectangle(pt(p.x - h, p.y + h), kArm, kArm), armColor(Control::Down));
-        fill("pad-left", ShapePoints::rectangle(pt(p.x - h - kArm, p.y - h), kArm, kArm), armColor(Control::Left));
-        fill("pad-right", ShapePoints::rectangle(pt(p.x + h, p.y - h), kArm, kArm), armColor(Control::Right));
-        // Each arrow points along its arm: its tip 4 pixels in from the arm's end, its base 5 pixels either side of
-        // the arm's axis, 6 pixels back from the tip.
-        fill("arrow-up", ShapePoints::triangle(pt(p.x, p.y - h - kArm + 4), pt(p.x - 5, p.y - h - kArm + 10),
-                                               pt(p.x + 5, p.y - h - kArm + 10)), kArrow);
-        fill("arrow-down", ShapePoints::triangle(pt(p.x, p.y + h + kArm - 4), pt(p.x + 5, p.y + h + kArm - 10),
-                                                 pt(p.x - 5, p.y + h + kArm - 10)), kArrow);
-        fill("arrow-left", ShapePoints::triangle(pt(p.x - h - kArm + 4, p.y), pt(p.x - h - kArm + 10, p.y + 5),
-                                                 pt(p.x - h - kArm + 10, p.y - 5)), kArrow);
-        fill("arrow-right", ShapePoints::triangle(pt(p.x + h + kArm - 4, p.y), pt(p.x + h + kArm - 10, p.y - 5),
-                                                  pt(p.x + h + kArm - 10, p.y + 5)), kArrow);
-        fill("button-a", ShapePoints::circle(pt(layout.a.x, layout.a.y), static_cast<float>(kButton)),
-             held[static_cast<std::size_t>(Control::A)] ? kButtonHeld : kButtonRest);
-        fill("button-b", ShapePoints::circle(pt(layout.b.x, layout.b.y), static_cast<float>(kButton)),
-             held[static_cast<std::size_t>(Control::B)] ? kButtonHeld : kButtonRest);
-
-        // The four lines at the canvas's top-left corner: tile (0, 0) of the text map lands on the corner when the
-        // layer scrolls by the corner's negative.
-        const int textCols = 24;
+        // The four lines at the picture's top-left corner, 2 pixels in, as wide as the picture.
+        const int textCols = 20;
         textCells.assign(static_cast<std::size_t>(textCols * 4),
                          TileCell{.atlas = text, .tile = kTextBlank, .palette = textPal});
         for (int row = 0; row < 4; ++row) {
@@ -471,18 +359,20 @@ int main() {
         frame.layers.push_back(DrawLayer{.key     = "lines",
                                          .z       = 20,
                                          .size    = kPicture.size(),
-                                         .scroll  = LayerScroll{-bounds.x - 2, -bounds.y - 2},
+                                         .scroll  = LayerScroll{-2, -2},
                                          .content = TileContent{.widthInTiles  = textCols,
                                                                 .heightInTiles = 4,
                                                                 .cells = std::span<const TileCell>(textCells),
                                                                 .wrap  = TileWrap::Blank}});
 
+        // The controls: one layer, drawn in the room beside the picture.
+        pad.draw(frame, renderer);
         renderer.renderFrame(frame);
     });
 
-    std::printf("Canvas: the room beside the picture is drawn and touched like the picture. The D-pad steers the "
-                "square, A doubles its speed, B centers it; C switches the canvas, P the placement, O the "
-                "orientation, W the window's shape; Escape quits.\n");
+    std::printf("Canvas: the picture placed in the window, the Game Boy controls in the room beside it. The D-pad "
+                "steers the square, A doubles its speed, B centers it; SELECT or C switches the canvas, START or P the "
+                "placement, O the orientation, W the window's shape; Escape quits.\n");
     WindowedHost{loop, platform}.run();
     return 0;
 }

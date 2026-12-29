@@ -328,8 +328,8 @@ namespace detail {
 }  // namespace detail
 
 // The rect of an output of `output` pixels (its origin at 0) in viewport pixels, given the rect the picture takes
-// in that output and the `viewport` the picture holds — the canvas (output.h: Canvas::Output) the frame composes
-// into, with the picture at {0, 0, viewport.width, viewport.height} inside it. Each axis maps by its own scale
+// in that output and the `viewport` the picture holds — the canvas (output.h: Canvas::Output) the frame reaches,
+// with the picture at {0, 0, viewport.width, viewport.height} inside it. Each axis maps by its own scale
 // (picture.width / viewport.width, picture.height / viewport.height); the near side is floored and the far side
 // ceiled, so the canvas covers every output pixel and its first and last column or row may lie partly off the
 // output — under ScaleMode::Fractional by a fraction of a viewport pixel, under ScaleMode::Integer by the output

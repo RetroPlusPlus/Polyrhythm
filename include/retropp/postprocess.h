@@ -1122,9 +1122,9 @@ static_assert(applyBlendMode(Vec4{0, 0, 0, 0}, Vec4{0.5f, 0, 0, 0.25f}, BlendMod
     return regionMeasureBox(shape).value_or(frame);
 }
 
-// `rect` as the measure frame of an image covering `frame` (both in the same pixels — viewport pixels with the
-// canvas's origin under Canvas::Output, or a sprite's quad pixels): its origin and size in the image's uv. A rect
-// equal to the frame is the default frame, exactly.
+// `rect` as the measure frame of an image covering `frame` (both in the same pixels — viewport pixels, or a
+// sprite's quad pixels): its origin and size in the image's uv. A rect equal to the frame is the default frame,
+// exactly.
 [[nodiscard]] inline MeasureFrame measureFrame(IntRect rect, IntRect frame) noexcept {
     if (rect == frame || frame.width <= 0 || frame.height <= 0) return MeasureFrame{};
     const float fw = static_cast<float>(frame.width);

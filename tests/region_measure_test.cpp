@@ -5,9 +5,10 @@
 // pixels, inflated by the radius and half the stroke, a curve's control points, a transformed shape's corner hull,
 // no box for an inverted or empty shape — the box as a frame of the canvas, and the frame form of the sample mirror.
 //
-// RegionMeasureDevice reads frames back from a windowless renderer: a stage over the picture under Canvas::Output at
-// Shape writes the bytes it writes as a postEffect under Canvas::Picture, and the room is untouched; the default is what ships; a Gleam and a RowDisplacement measure the box; the batched and the gather
-// paths measure each region's own box; a history stage measures the box and reads back in place; sampleSource's
+// RegionMeasureDevice reads frames back from a windowless renderer: a Shape region over the picture under
+// Canvas::Output writes the bytes a postEffect writes under Canvas::Picture, and the room is black; the default is
+// what ships; a Gleam and a RowDisplacement measure the box; the batched and the gather paths measure each region's
+// own box; a history stage measures the box and reads back in place; sampleSource's
 // edge is the box's; the row table runs across the box's rows; and Transparency and ColorFill measure nothing.
 //
 // SpriteRegionMeasure: a sprite's region measures its box in the quad, and a lens's region its box carried onto the

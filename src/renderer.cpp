@@ -2386,8 +2386,8 @@ void Renderer::settleDueChange() {
 
 void Renderer::resizeComposeTargets(int scale) {
     // The guard compares the scale and the compose dimensions, so a change of either operand — the window's scale
-    // or the size composed, the viewport or the canvas — reallocates, including a change of both whose product is
-    // the same grid, and a steady window at a steady viewport does not.
+    // or the viewport composed — reallocates, including a change of both whose product is the same grid, and a
+    // steady window at a steady viewport does not.
     const PixelSize compose = composeDimensions(composeView_, scale);
     if (scale == composeScale_ && compose == PixelSize{composeW_, composeH_} && target_ != nullptr) return;
 
@@ -2641,106 +2641,129 @@ IntRect Renderer::canvasBounds() const noexcept {
 }
 
 void Renderer::useCanvas(Canvas canvas, IntRect bounds, bool capture) {
-    composeView_  = ViewportResolution{bounds.width, bounds.height};
-    canvasOffset_ = Vec2i{-bounds.x, -bounds.y};
+    composeView_  = viewport_;
+    canvasOffset_ = Vec2i{};
     if (capture) return;
-    const bool changed = canvas != composedCanvas_ || !(bounds == composedBounds_);
-    // Under the picture the bounds follow the viewport, whose own change has released what it must; the canvas
-    // entering, leaving or moving releases what was drawn on the canvas before it.
-    if (changed && (canvas == Canvas::Output || composedCanvas_ == Canvas::Output)) {
-        releaseHistories();
-        lastComposed_ = nullptr;
-    }
+    // The canvas entering, leaving or moving changes what the window shows beside the picture, so the next frame
+    // recomposes; what a history stage retained is the picture's under either canvas and stays.
+    if (canvas != composedCanvas_ || !(bounds == composedBounds_)) lastComposed_ = nullptr;
+    if (composedCanvas_ == Canvas::Output && canvas == Canvas::Picture) releaseCanvasTargets();
     composedCanvas_ = canvas;
     composedBounds_ = bounds;
 }
 
-namespace {
-// A transform authored in viewport pixels, as it acts on the canvas: points moved by `offset` before it, and back
-// after — the same map with the canvas's origin.
-Transform onCanvasTransform(const Transform& t, Vec2i offset) {
-    if (t.isIdentity()) return t;
-    const float ox = static_cast<float>(offset.x);
-    const float oy = static_cast<float>(offset.y);
-    return Transform::translation(-ox, -oy).then(t).then(Transform::translation(ox, oy));
-}
-
-// A shape authored in viewport pixels, moved by `offset`: its vertices, its curve's points and its transform.
-void moveShape(ShapePoints& shape, Vec2i offset) {
-    const float ox = static_cast<float>(offset.x);
-    const float oy = static_cast<float>(offset.y);
-    for (Point& p : shape.points) p = Point{p.x + ox, p.y + oy};
-    for (CurveSegment& c : shape.curve) {
-        for (Vec2* p : {&c.p0, &c.p1, &c.p2, &c.p3}) *p = Vec2{p->x + ox, p->y + oy};
-    }
-    shape.transform = onCanvasTransform(shape.transform, offset);
-}
-
-// Whether an effect reads `center` — a Ripple's or a Swirl's, in viewport pixels at the frame, layer and region
-// sites and on a Below-scope sprite lens.
-bool readsCenter(const ScreenSpaceEffect& e) {
-    return e.kind == ScreenSpaceEffectKind::Ripple || e.kind == ScreenSpaceEffectKind::Swirl;
-}
-
-void moveCenter(ScreenSpaceEffect& e, Vec2i offset) {
-    e.center = Point{e.center.x + static_cast<float>(offset.x), e.center.y + static_cast<float>(offset.y)};
-}
-
-// Every center a frame, layer or region effect reads, moved by `offset`.
-void moveEffects(std::vector<ScreenSpaceEffect>& effects, Vec2i offset) {
-    for (ScreenSpaceEffect& e : effects) {
-        if (readsCenter(e)) moveCenter(e, offset);
-    }
-}
-
-void moveRegions(std::vector<Region>& regions, Vec2i offset) {
-    for (Region& r : regions) {
-        moveShape(r.shape, offset);
-        moveEffects(r.effects, offset);
-    }
-}
-
-// Whether a sprite effect reads its center in viewport pixels: a Below-scope one, which distorts the scene. A
-// Layer-scope effect reads it in the sprite's own art pixels, which the canvas does not move.
-bool readsSceneCenter(const ScreenSpaceEffect& e) {
-    return e.scope == ScreenSpaceEffectScope::Below && readsCenter(e);
-}
-
-bool spriteReadsSceneCenter(const Sprite& s) {
-    return std::any_of(s.effects.begin(), s.effects.end(), readsSceneCenter);
-}
-}  // namespace
-
-const FrameDrawState& Renderer::onCanvas(const FrameDrawState& frame) {
-    if (canvasOffset_ == Vec2i{}) return frame;
-    const Vec2i o = canvasOffset_;
-    canvasFrame_ = frame;
-    moveEffects(canvasFrame_.postEffects, o);
-    moveRegions(canvasFrame_.regions, o);
-    canvasSprites_.resize(canvasFrame_.layers.size());
-    for (std::size_t i = 0; i < canvasFrame_.layers.size(); ++i) {
-        DrawLayer& layer = canvasFrame_.layers[i];
-        // A layer's content is drawn at its position less its scroll, so moving the scroll back moves everything
-        // in it — tiles, raster and every sprite — onto the canvas.
-        layer.scroll    = LayerScroll{layer.scroll.x - o.x, layer.scroll.y - o.y};
-        layer.transform = onCanvasTransform(layer.transform, o);
-        moveEffects(layer.effects, o);
-        moveRegions(layer.regions, o);
-        if (auto* content = std::get_if<SpriteContent>(&layer.content)) {
-            const bool lens = std::any_of(content->sprites.begin(), content->sprites.end(), spriteReadsSceneCenter);
-            if (lens) {
-                std::vector<Sprite>& sprites = canvasSprites_[i];
-                sprites.assign(content->sprites.begin(), content->sprites.end());
-                for (Sprite& s : sprites) {
-                    for (ScreenSpaceEffect& e : s.effects) {
-                        if (readsSceneCenter(e)) moveCenter(e, o);
-                    }
-                }
-                content->sprites = std::span<const Sprite>(sprites);
-            }
-        }
-    }
+const FrameDrawState& Renderer::onCanvas(const DrawLayer& layer, const FrameDrawState& frame) {
+    canvasFrame_.layers.assign(1, layer);
+    // A layer's content is drawn at its position less its scroll, so moving the scroll back moves everything in it —
+    // every sprite — onto the canvas.
+    DrawLayer& moved = canvasFrame_.layers.front();
+    moved.scroll     = LayerScroll{moved.scroll.x - canvasOffset_.x, moved.scroll.y - canvasOffset_.y};
+    canvasFrame_.blend = BlendMode::Normal;
+    canvasFrame_.postEffects.clear();
+    canvasFrame_.regions.clear();
+    canvasFrame_.advancesEvery = frame.advancesEvery;
     return canvasFrame_;
+}
+
+std::optional<std::size_t> Renderer::liftedLayer(const FrameDrawState& frame) const noexcept {
+    if (controlsLayer_.empty()) return std::nullopt;
+    for (std::size_t i = 0; i < frame.layers.size(); ++i) {
+        if (frame.layers[i].key.value == controlsLayer_) return i;
+    }
+    return std::nullopt;
+}
+
+void Renderer::resizeCanvasTargets(IntRect bounds, int scale) {
+    const PixelSize grid   = composeDimensions(ViewportResolution{bounds.width, bounds.height}, scale);
+    const int       width  = grid.width;
+    const int       height = grid.height;
+    const bool sized = canvasTargets_.target != nullptr && canvasTargets_.post0 != nullptr &&
+                       canvasTargets_.post1 != nullptr && canvasTargets_.layerScratch != nullptr &&
+                       canvasTargets_.width == width && canvasTargets_.height == height;
+    if (!sized) {
+        releaseCanvasTargets();
+        // The retained compose may be the canvas image released above.
+        lastComposed_ = nullptr;
+        SDL_GPUTextureCreateInfo texInfo{};
+        texInfo.type                 = SDL_GPU_TEXTURETYPE_2D;
+        texInfo.format               = kViewportColorFormat;
+        texInfo.usage                = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        texInfo.width                = static_cast<Uint32>(width);
+        texInfo.height               = static_cast<Uint32>(height);
+        texInfo.layer_count_or_depth = 1;
+        texInfo.num_levels           = 1;
+        texInfo.sample_count         = SDL_GPU_SAMPLECOUNT_1;
+        for (SDL_GPUTexture** t : {&canvasTargets_.target, &canvasTargets_.post0, &canvasTargets_.post1,
+                                   &canvasTargets_.layerScratch}) {
+            *t = SDL_CreateGPUTexture(device_, &texInfo);
+            if (*t == nullptr) fail("SDL_CreateGPUTexture (canvas) failed");
+        }
+        canvasTargets_.width  = width;
+        canvasTargets_.height = height;
+    }
+    canvasTargets_.bounds = bounds;
+    canvasTargets_.scale  = scale;
+}
+
+void Renderer::releaseCanvasTargets() {
+    for (SDL_GPUTexture** t : {&canvasTargets_.target, &canvasTargets_.post0, &canvasTargets_.post1,
+                               &canvasTargets_.layerScratch}) {
+        if (*t != nullptr) SDL_ReleaseGPUTexture(device_, *t);
+        *t = nullptr;
+    }
+    canvasTargets_.width    = 0;
+    canvasTargets_.height   = 0;
+    canvasTargets_.composed = nullptr;
+}
+
+SDL_GPUTexture* Renderer::overlayControls(SDL_GPUCommandBuffer* cmd, const DrawLayer& layer, IntRect bounds,
+                                          SDL_GPUTexture* picture, const FrameDrawState& frame,
+                                          FrameScratch& scratch, const FrameTiming& timing, bool interpolate) {
+    resizeCanvasTargets(bounds, composeScale_);
+
+    // The canvas targets take the compose's places, and the compose measures the canvas, the picture's origin at
+    // its offset in it. The compose scale is the picture's, so a canvas texel is a picture texel.
+    const auto swapTargets = [&] {
+        std::swap(target_, canvasTargets_.target);
+        std::swap(post0_, canvasTargets_.post0);
+        std::swap(post1_, canvasTargets_.post1);
+        std::swap(layerScratch_, canvasTargets_.layerScratch);
+        std::swap(composeW_, canvasTargets_.width);
+        std::swap(composeH_, canvasTargets_.height);
+    };
+    swapTargets();
+    composeView_  = ViewportResolution{bounds.width, bounds.height};
+    canvasOffset_ = Vec2i{-bounds.x, -bounds.y};
+
+    // The canvas cleared to black, then the finished picture copied into it at the picture's offset: a copy of the
+    // texels, whole texels apart since the canvas's bounds are whole viewport pixels around the picture.
+    SDL_GPUColorTargetInfo clear{};
+    clear.texture     = target_;
+    clear.clear_color = kBackdropClear;
+    clear.load_op     = SDL_GPU_LOADOP_CLEAR;
+    clear.store_op    = SDL_GPU_STOREOP_STORE;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &clear, 1, nullptr));
+    SDL_GPUCopyPass*       copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureLocation from{};
+    from.texture = picture;
+    SDL_GPUTextureLocation to{};
+    to.texture = target_;
+    to.x       = static_cast<Uint32>(-bounds.x * composeScale_);
+    to.y       = static_cast<Uint32>(-bounds.y * composeScale_);
+    SDL_CopyGPUTextureToTexture(copy, &from, &to, static_cast<Uint32>(viewport_.width * composeScale_),
+                                static_cast<Uint32>(viewport_.height * composeScale_), 1, false);
+    SDL_EndGPUCopyPass(copy);
+
+    SDL_GPUTexture* const out =
+        composeViewport(cmd, onCanvas(layer, frame), scratch, timing, interpolate, ComposeKind::Overlay);
+
+    // The compose's own targets back in their places. The canvas set takes back whichever four textures the members
+    // hold, since a compose may trade the accumulator's role between them.
+    swapTargets();
+    canvasTargets_.composed = out;
+    composeView_            = viewport_;
+    canvasOffset_           = Vec2i{};
+    return out;
 }
 
 void Renderer::drawBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* source,
@@ -2797,11 +2820,11 @@ void Renderer::drawCanvasBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd
     const float pixelsPerTexelY =
         static_cast<float>(picture.height) / static_cast<float>(viewport_.height * composeScale_);
     const float originX =
-        static_cast<float>(picture.x) - static_cast<float>(canvasOffset_.x * composeScale_) * pixelsPerTexelX;
+        static_cast<float>(picture.x) + static_cast<float>(canvasTargets_.bounds.x * composeScale_) * pixelsPerTexelX;
     const float originY =
-        static_cast<float>(picture.y) - static_cast<float>(canvasOffset_.y * composeScale_) * pixelsPerTexelY;
-    const SDL_GPUViewport vp{originX, originY, static_cast<float>(composeW_) * pixelsPerTexelX,
-                             static_cast<float>(composeH_) * pixelsPerTexelY, 0.0f, 1.0f};
+        static_cast<float>(picture.y) + static_cast<float>(canvasTargets_.bounds.y * composeScale_) * pixelsPerTexelY;
+    const SDL_GPUViewport vp{originX, originY, static_cast<float>(canvasTargets_.width) * pixelsPerTexelX,
+                             static_cast<float>(canvasTargets_.height) * pixelsPerTexelY, 0.0f, 1.0f};
     SDL_SetGPUViewport(pass, &vp);
 
     const int sx = std::max(0, clip.x);
@@ -2824,8 +2847,8 @@ void Renderer::drawCanvasBlit(SDL_GPURenderPass* pass, SDL_GPUCommandBuffer* cmd
             .texelsPerPixelY = 1.0f / pixelsPerTexelY,
             .pixelsPerTexelX = pixelsPerTexelX,
             .pixelsPerTexelY = pixelsPerTexelY,
-            .invSourceW      = 1.0f / static_cast<float>(composeW_),
-            .invSourceH      = 1.0f / static_cast<float>(composeH_),
+            .invSourceW      = 1.0f / static_cast<float>(canvasTargets_.width),
+            .invSourceH      = 1.0f / static_cast<float>(canvasTargets_.height),
         };
         SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
     }
@@ -2862,6 +2885,7 @@ Renderer::~Renderer() {
     releaseCustomStages();
     releaseBatchResources();
     releaseHistories();
+    releaseCanvasTargets();
     if (zeroCoverage_) SDL_ReleaseGPUTexture(device_, zeroCoverage_);
     if (zeroRetained_) SDL_ReleaseGPUTexture(device_, zeroRetained_);
     for (SDL_GPUTexture* t : {spriteHistoryIdleStore_, spriteHistoryIdleCoverage_, spriteHistoryIdleRects_})
@@ -4350,22 +4374,22 @@ void Renderer::rebuildPaletteStore() {
 }
 
 SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const FrameDrawState& frame,
-                                          FrameScratch& scratch,
-                                          const FrameTiming& timing, bool interpolate, bool capture) {
-    ++renderStats_.composePasses;  // this compose (renderFrame + captureViewport both land here)
-    // Validate + order the layers (throws or warns per the collision policy).
-    const std::vector<std::size_t> order = layerDrawOrder(frame.layers, collisionPolicy_);
+                                          FrameScratch& scratch, const FrameTiming& timing, bool interpolate,
+                                          ComposeKind kind, std::string_view lifted) {
+    // Only renderFrame's compose writes a history; a capture and the overlay read them as they stand.
+    const bool capture = kind != ComposeKind::Frame;
+    // A full-frame compose: renderFrame's, captureViewport's or captureOutput's.
+    if (kind != ComposeKind::Overlay) ++renderStats_.composePasses;
+    // Validate + order the layers (throws or warns per the collision policy). A lifted layer is validated with the
+    // rest and left out of every walk of the draw order.
+    std::vector<std::size_t> order = layerDrawOrder(frame.layers, collisionPolicy_);
+    if (!lifted.empty()) {
+        std::erase_if(order, [&](std::size_t i) { return std::string_view(frame.layers[i].key) == lifted; });
+    }
     // Validate sprite keys frame-wide under the same policy: the interpolator holds ONE sprite map across
     // every layer, so a sprite key must be present and unique frame-wide (a duplicate would reconcile two
     // sprites to one slot).
     validateSpriteKeys(frame.layers, collisionPolicy_);
-
-    // A baked curve mask's box is in the viewport pixels its region was authored in; on the canvas it moves as the
-    // region's shape moved (onCanvas).
-    const auto onCanvasBake = [&](Vec2 bakeMin) {
-        if (canvasOffset_ == Vec2i{}) return bakeMin;
-        return Vec2{bakeMin.x + static_cast<float>(canvasOffset_.x), bakeMin.y + static_cast<float>(canvasOffset_.y)};
-    };
 
     // Every compose that is not a capture advances every custom-stage history before any site runs: what the
     // previous compose wrote becomes what this one reads, so a history stage reads the previous frame on every
@@ -6038,24 +6062,33 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // from interpolation.cpp), releasing the GPU resource so dead keys don't accumulate. Safe mid-compose:
     // an evicted slot's layer is gone this frame, so its texture/buffer is NOT referenced by this frame's
     // command buffer; SDL defers the actual free until any prior in-flight submit that used it completes.
-    // Transient slots live in the local deques, not these maps, so they are never touched here.
-    for (auto it = tilemaps_.begin(); it != tilemaps_.end();) {
-        if (seenTileKeys.count(it->first) != 0) { ++it; continue; }
-        if (it->second.texture) SDL_ReleaseGPUTexture(device_, it->second.texture);
-        if (it->second.transfer) SDL_ReleaseGPUTransferBuffer(device_, it->second.transfer);
-        it = tilemaps_.erase(it);
-    }
-    for (auto it = spriteBufs_.begin(); it != spriteBufs_.end();) {
-        if (seenSpriteKeys.count(it->first) != 0) { ++it; continue; }
-        if (it->second.buffer) SDL_ReleaseGPUBuffer(device_, it->second.buffer);
-        if (it->second.transfer) SDL_ReleaseGPUTransferBuffer(device_, it->second.transfer);
-        it = spriteBufs_.erase(it);
-    }
-    for (auto it = rasters_.begin(); it != rasters_.end();) {
-        if (seenRasterKeys.count(it->first) != 0) { ++it; continue; }
-        if (it->second.texture) SDL_ReleaseGPUTexture(device_, it->second.texture);
-        if (it->second.transfer) SDL_ReleaseGPUTransferBuffer(device_, it->second.transfer);
-        it = rasters_.erase(it);
+    // Transient slots live in the local deques, not these maps, so they are never touched here. A lifted layer's
+    // slots stay for the compose that draws it. The overlay compose carries the controls' layer alone, so it evicts
+    // nothing: the frame's own compose is the one that sees every key the frame carries.
+    if (kind != ComposeKind::Overlay) {
+        if (!lifted.empty()) {
+            seenTileKeys.insert(std::string(lifted));
+            seenSpriteKeys.insert(std::string(lifted));
+            seenRasterKeys.insert(std::string(lifted));
+        }
+        for (auto it = tilemaps_.begin(); it != tilemaps_.end();) {
+            if (seenTileKeys.count(it->first) != 0) { ++it; continue; }
+            if (it->second.texture) SDL_ReleaseGPUTexture(device_, it->second.texture);
+            if (it->second.transfer) SDL_ReleaseGPUTransferBuffer(device_, it->second.transfer);
+            it = tilemaps_.erase(it);
+        }
+        for (auto it = spriteBufs_.begin(); it != spriteBufs_.end();) {
+            if (seenSpriteKeys.count(it->first) != 0) { ++it; continue; }
+            if (it->second.buffer) SDL_ReleaseGPUBuffer(device_, it->second.buffer);
+            if (it->second.transfer) SDL_ReleaseGPUTransferBuffer(device_, it->second.transfer);
+            it = spriteBufs_.erase(it);
+        }
+        for (auto it = rasters_.begin(); it != rasters_.end();) {
+            if (seenRasterKeys.count(it->first) != 0) { ++it; continue; }
+            if (it->second.texture) SDL_ReleaseGPUTexture(device_, it->second.texture);
+            if (it->second.transfer) SDL_ReleaseGPUTransferBuffer(device_, it->second.transfer);
+            it = rasters_.erase(it);
+        }
     }
 
     // ── Viewport composite (segmented for per-layer screen-space effects) ───────────────────────
@@ -6762,7 +6795,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const SDL_GPUTextureSamplerBinding maskBind{m.texture, bilinear_};  // linear, CLAMP_TO_EDGE
                 SDL_BindGPUFragmentSamplers(pass, 2, &maskBind, 1);
                 const CurveMaskSelectFragUniforms cu =
-                    makeCurveMaskSelectUniforms(region, onCanvasBake(m.bakeMin), m.bakeExtent, composeView_, alpha, mode,
+                    makeCurveMaskSelectUniforms(region, m.bakeMin, m.bakeExtent, composeView_, alpha, mode,
                                                 snapF);
                 SDL_BindGPUGraphicsPipeline(pass, blend ? regionSelectCurveMaskBlend_ : regionSelectCurveMask_);
                 SDL_PushGPUFragmentUniformData(cmd, 0, &cu, sizeof(cu));
@@ -6834,7 +6867,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const SDL_GPUTextureSamplerBinding maskBind{m.texture, bilinear_};  // linear, CLAMP_TO_EDGE
                 SDL_BindGPUFragmentSamplers(pass, 1, &maskBind, 1);
                 const CurveMaskStencilFragUniforms cu =
-                    makeCurveMaskStencilUniforms(region, onCanvasBake(m.bakeMin), m.bakeExtent, mode, feather, composeView_,
+                    makeCurveMaskStencilUniforms(region, m.bakeMin, m.bakeExtent, mode, feather, composeView_,
                                                  snapF);
                 SDL_BindGPUGraphicsPipeline(pass, blend ? regionStencilCurveMaskBlend_ : regionStencilCurveMask_);
                 SDL_PushGPUFragmentUniformData(cmd, 0, &cu, sizeof(cu));
@@ -7363,7 +7396,9 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         }
     };
 
-    bool               targetInitialized = false;  // has target_ been cleared this frame?
+    // Has target_ been cleared this frame? The overlay's target_ holds the picture copied into the canvas, which the
+    // first draw loads.
+    bool               targetInitialized = kind == ComposeKind::Overlay;
     SDL_GPURenderPass* batch             = nullptr; // open target_ pass batching consecutive direct draws
     auto openBatch = [&]() {
         SDL_GPUColorTargetInfo t{};
@@ -8258,7 +8293,8 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     const int scale = resolveComposeScale(drawable);
     // Under Canvas::Output the frame covers the output: the picture's rect in it — where the last frame before a
     // window resize drew it while the window changes size, otherwise where the placement puts it — gives the
-    // canvas's bounds, and the frame composes onto a target that size with the picture at its offset in it.
+    // canvas's bounds. The frame composes as under Canvas::Picture; with the virtual controls drawn, the canvas
+    // targets take a copy of the finished picture and the controls' layer over it.
     IntRect canvasPicture{};
     if (canvas_ == Canvas::Output && window_ != nullptr) {
 #if defined(__ANDROID__)
@@ -8298,10 +8334,14 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     // Compose the finished viewport image (copy pass → layer composite → post-process chain), then blit it
     // to the swapchain — unless the skip re-blits the retained output. The compose is shared verbatim with
     // captureViewport (which never skips — the golden/inspection path). scratch stays empty on a skip.
+    // `overlaid`: the image to blit is the canvas with the virtual controls over the picture (overlayControls). A
+    // skipped frame blits the retained image the way its compose made it.
     FrameScratch    scratch;
     SDL_GPUTexture* blitSource = nullptr;
+    bool            overlaid   = false;
     if (skip) {
         blitSource = lastComposed_;
+        overlaid   = canvasTargets_.composed != nullptr && lastComposed_ == canvasTargets_.composed;
         ++renderStats_.composeSkips;
         phase.composeSkipped = true;
     } else {
@@ -8312,7 +8352,15 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         // and one whose image is expensive to draw are different problems and read differently here.
         phase.interpMs += elapsedMs(composeStart, Clock::now());
         const auto viewportStart = Clock::now();
-        blitSource             = composeViewport(cmd, onCanvas(*toCompose), scratch, timing, interpolation_);
+        const std::optional<std::size_t> lifted =
+            composedCanvas_ == Canvas::Output ? liftedLayer(*toCompose) : std::nullopt;
+        blitSource = composeViewport(cmd, *toCompose, scratch, timing, interpolation_, ComposeKind::Frame,
+                                     lifted ? std::string_view(controlsLayer_) : std::string_view{});
+        if (lifted) {
+            blitSource = overlayControls(cmd, toCompose->layers[*lifted], composedBounds_, blitSource, *toCompose,
+                                         scratch, timing, interpolation_);
+            overlaid   = true;
+        }
         lastComposed_          = blitSource;
         lastComposeGeneration_ = storeGeneration_;
         lastComposeSettled_    = settled;
@@ -8342,7 +8390,8 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &scTarget, 1, nullptr);
 
         // The compose image fills the window under the scale mode, placed by picturePlacement_, the leftover bars
-        // under Canvas::Picture and canvas under Canvas::Output: the largest whole multiple that fits (Integer) or
+        // under Canvas::Picture, and under Canvas::Output the canvas, black but for the virtual controls: the
+        // largest whole multiple that fits (Integer) or
         // the largest scale that fits with the pixel aspect applied (Fractional). Output SIZE is the window's size
         // (Platform owns it, via window().size(), sized to viewport × the chosen scale); the blit fills whatever
         // window it's given. On Android the area the picture fills is the screen's safe area; the band outside it
@@ -8363,7 +8412,7 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
 #endif
         if (!windowSizeApplied_) heldDest_ = dest;
         const BlitPipelines pipelines{.passthrough = blit_, .fractional = blitFractional_};
-        if (covered) {
+        if (overlaid) {
             drawCanvasBlit(pass, cmd, blitSource, pipelines, dest, clip, target);
         } else {
             drawBlit(pass, cmd, blitSource, pipelines, dest, target);
@@ -8426,6 +8475,8 @@ void Renderer::renderFrame(const FrameDrawState& frame) {
     for (SDL_GPUTransferBuffer* transfer : scratch.transfers) SDL_ReleaseGPUTransferBuffer(device_, transfer);
     for (SDL_GPUTexture* texture : scratch.textures)          SDL_ReleaseGPUTexture(device_, texture);
     for (SDL_GPUBuffer* buffer : scratch.buffers)             SDL_ReleaseGPUBuffer(device_, buffer);
+    // Each frame's controls name their layer when they are drawn.
+    controlsLayer_.clear();
 }
 
 void Renderer::acquireFrame() {
@@ -8465,7 +8516,7 @@ std::vector<Rgba8> Renderer::captureViewport(const FrameDrawState& frame, int co
     useCanvas(Canvas::Picture, IntRect{0, 0, viewport_.width, viewport_.height}, /*capture=*/true);
     resizeComposeTargets(std::max(1, composeScale));
     FrameScratch scratch;
-    SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false, /*capture=*/true);
+    SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false, ComposeKind::Capture);
 
     const int w = composeW_;
     const int h = composeH_;
@@ -8554,23 +8605,26 @@ std::vector<Rgba8> Renderer::captureOutput(const FrameDrawState& frame, PixelSiz
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_);
     if (!cmd) fail("SDL_AcquireGPUCommandBuffer (captureOutput) failed");
 
-    // Compose at the scale a window of this size would compose at, with the submission as given — under
-    // Canvas::Output onto the canvas of this output, the picture where the placement puts it.
+    // Compose at the scale a window of this size would compose at, with the submission as given: the picture, and
+    // under Canvas::Output with the virtual controls drawn, the canvas of this output with the picture where the
+    // placement puts it and the controls' layer over it.
     const int     scale   = resolveComposeScale(output);
     const IntRect picture = blitDestination(output, viewport_, scale);
     const bool    covered = canvas_ == Canvas::Output;
-    if (covered) {
-        useCanvas(Canvas::Output, canvasIn(output, picture, viewport_), /*capture=*/true);
-    } else {
-        useCanvas(Canvas::Picture, IntRect{0, 0, viewport_.width, viewport_.height}, /*capture=*/true);
-    }
+    const IntRect bounds =
+        covered ? canvasIn(output, picture, viewport_) : IntRect{0, 0, viewport_.width, viewport_.height};
+    useCanvas(covered ? Canvas::Output : Canvas::Picture, bounds, /*capture=*/true);
     resizeComposeTargets(scale);
+    const std::optional<std::size_t> lifted = covered ? liftedLayer(frame) : std::nullopt;
     FrameScratch    scratch;
-    SDL_GPUTexture* composed =
-        composeViewport(cmd, onCanvas(frame), scratch, FrameTiming{}, false, /*capture=*/true);
+    SDL_GPUTexture* composed = composeViewport(cmd, frame, scratch, FrameTiming{}, false, ComposeKind::Capture,
+                                               lifted ? std::string_view(controlsLayer_) : std::string_view{});
+    if (lifted) {
+        composed = overlayControls(cmd, frame.layers[*lifted], bounds, composed, frame, scratch, FrameTiming{}, false);
+    }
 
-    // The target standing in for the window, cleared to black — the bars under Canvas::Picture, the undrawn canvas
-    // under Canvas::Output — and blitted into as renderFrame blits.
+    // The target standing in for the window, cleared to black — the bars, and under Canvas::Output the canvas
+    // beside the picture — and blitted into as renderFrame blits.
     SDL_GPUTextureCreateInfo texInfo{};
     texInfo.type                 = SDL_GPU_TEXTURETYPE_2D;
     texInfo.format               = kOutputCaptureFormat;
@@ -8591,7 +8645,7 @@ std::vector<Rgba8> Renderer::captureOutput(const FrameDrawState& frame, PixelSiz
     colorTarget.store_op    = SDL_GPU_STOREOP_STORE;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &colorTarget, 1, nullptr);
     const BlitPipelines pipelines{.passthrough = blitOutput_, .fractional = blitFractionalOutput_};
-    if (covered) {
+    if (lifted) {
         drawCanvasBlit(pass, cmd, composed, pipelines, picture, IntRect{0, 0, output.width, output.height}, output);
     } else {
         drawBlit(pass, cmd, composed, pipelines, blitDestination(output), output);
@@ -8641,6 +8695,7 @@ std::vector<Rgba8> Renderer::captureOutput(const FrameDrawState& frame, PixelSiz
     // The compose went into the shared offscreen targets, so a renderFrame-retained blit source is stale —
     // drop it so the next renderFrame recomposes.
     lastComposed_ = nullptr;
+    controlsLayer_.clear();
     return pixels;
 }
 
