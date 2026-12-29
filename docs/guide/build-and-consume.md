@@ -170,7 +170,7 @@ adb shell am start -W -n com.mystudio.mygame/.MainActivity --esa args first,seco
 
 What goes into the APK:
 
-- **The manifest.** One activity, full screen, kept across rotation; the vibration and network permissions.
+- **The manifest.** One activity, full screen, kept across rotation; the vibration, network and Wi-Fi multicast permissions, the last so a datagram socket hears its network.
 - **One library.** SDL, the platform, the C++ runtime and the game are linked statically into `lib/arm64-v8a/lib<target>.so`. It exports only the names SDL's activity resolves (`SDL_main`, `JNI_OnLoad` and SDL's `Java_*` functions), so the linker drops everything those do not reach, and a Release build carries no debug information. The program's temp directory (`TMPDIR`, `std::filesystem::temp_directory_path()`) is the app's cache directory.
 - **Assets.** The [asset scan](assets-and-embedding.md) puts each LoadFromPath file in the APK's `assets/` tree at its logical path, and the loaders read it there through SDL's file stream; an Embed asset is baked into the library, as on every platform. A relative `assetRoot` stays relative on Android, and an absolute one is used as it is.
 - **Shaders.** Compiled to SPIR-V by the build machine's `glslang`; SDL's GPU runs them on Vulkan.

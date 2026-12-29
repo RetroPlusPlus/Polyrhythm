@@ -6,6 +6,7 @@
 //
 // Every case runs on every platform, against whichever stack that platform's TLS is built on.
 
+#include "net_tls_harness.h"
 #include "src/net/in_process.h"
 #include "src/net/socket.h"
 #include "src/net/tls.h"
@@ -16,8 +17,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
-#include <iterator>
 #include <memory>
 #include <span>
 #include <string>
@@ -47,33 +46,14 @@ using retropp::net::TlsServerConfig;
 using retropp::net::TlsStream;
 using retropp::net::Transfer;
 
-constexpr auto kSettle   = 5000ms;  // generous: a loopback handshake is immediate, a loaded runner is not
-constexpr auto kPassword = "retropp-test";
+using net_tls_harness::bringUp;
+using net_tls_harness::driveHandshake;
+using net_tls_harness::Ends;
+using net_tls_harness::inProcessPair;
+using net_tls_harness::kLiveness;
+using net_tls_harness::readFixture;
 
-// How long the handshake driver keeps going before calling it stuck. Deliberately far longer than any
-// handshake takes — nothing here asserts how FAST a handshake is, and this bound exists only so a stall
-// ends the case instead of the run. Set wide because the alternative is a bound that encodes how loaded
-// the machine was: a handshake that settles in a fifth of a second locally has been seen to miss five
-// seconds once inside a larger batch, and a liveness guard tripping on machine load is a flake, not a
-// finding.
-constexpr auto kLiveness = 60000ms;
-
-std::vector<std::byte> readFixture(const std::string& name) {
-    const std::string path = std::string(RETROPP_FIXTURES_DIR) + "/tls/" + name;
-    std::ifstream     file(path, std::ios::binary);
-    if (!file) return {};
-
-    // Named rather than written inline: as a temporary the second iterator parses as a function type.
-    std::istreambuf_iterator<char> begin(file);
-    std::istreambuf_iterator<char> end;
-    const std::vector<char>        raw(begin, end);
-
-    std::vector<std::byte> bytes(raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i) {
-        bytes[i] = static_cast<std::byte>(static_cast<unsigned char>(raw[i]));
-    }
-    return bytes;
-}
+constexpr auto kSettle = 5000ms;  // generous: a loopback handshake is immediate, a loaded runner is not
 
 // A connected pair of loopback sockets, each end owned by the caller.
 testing::AssertionResult socketPair(std::unique_ptr<Stream>& first, std::unique_ptr<Stream>& second) {
@@ -110,41 +90,6 @@ testing::AssertionResult socketPair(std::unique_ptr<Stream>& first, std::unique_
     return testing::AssertionSuccess();
 }
 
-// Two ends of a named in-process pair — the same contract with no OS beneath it.
-testing::AssertionResult inProcessPair(const char* name, std::unique_ptr<Stream>& first,
-                                       std::unique_ptr<Stream>& second) {
-    auto one = std::make_unique<InProcessStream>();
-    auto two = std::make_unique<InProcessStream>();
-    if (openInProcessStream(name, *one) != Status::Ok ||
-        openInProcessStream(name, *two) != Status::Ok) {
-        return testing::AssertionFailure() << "could not open both ends of '" << name << "'";
-    }
-    first  = std::move(one);
-    second = std::move(two);
-    return testing::AssertionSuccess();
-}
-
-// Carries both ends to a conclusion. Two ends living in one thread each need the other's bytes, so
-// neither may wait: they alternate with a zero timeout, making what progress they can.
-//
-// Answers Ok once both have settled, Untrusted the moment the client reaches that verdict, and TimedOut
-// if neither happens in time.
-Status driveHandshake(TlsStream& client, TlsStream& server) {
-    const auto deadline = std::chrono::steady_clock::now() + kLiveness;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (!client.settled()) {
-            const Status step = client.handshake(0ms);
-            if (step != Status::Ok && step != Status::WouldBlock) return step;
-        }
-        if (!server.settled()) {
-            const Status step = server.handshake(0ms);
-            if (step != Status::Ok && step != Status::WouldBlock) return step;
-        }
-        if (client.settled() && server.settled()) return Status::Ok;
-    }
-    return Status::TimedOut;
-}
-
 // Reads until the expected count arrives, so a payload delivered across several records is assembled
 // rather than asserted against one call's return.
 std::vector<std::byte> readExactly(TlsStream& from, std::size_t count, std::size_t chunk) {
@@ -173,43 +118,7 @@ std::vector<std::byte> risingPattern(std::size_t length) {
     return bytes;
 }
 
-// A client that accepts exactly the loopback certificate and nothing else, and a server presenting the
-// identity named.
-struct Ends {
-    TlsStream client;
-    TlsStream server;
-};
-
-testing::AssertionResult bringUp(std::unique_ptr<Stream> clientCarrier,
-                                 std::unique_ptr<Stream> serverCarrier, const char* serverIdentity,
-                                 Ends& ends) {
-    const std::vector<std::byte> identity = readFixture(serverIdentity);
-    const std::vector<std::byte> pinned   = readFixture("loopback-cert.der");
-    if (identity.empty() || pinned.empty()) {
-        return testing::AssertionFailure() << "a TLS fixture is missing or empty";
-    }
-
-    const TlsClientConfig accepting{.hostname = "localhost",
-                                    .pinned   = std::vector<Certificate>{pinned}};
-    const TlsServerConfig presenting{.identity = identity, .password = kPassword};
-
-    retropp::net::Secured client = tlsClient(std::move(clientCarrier), accepting);
-    if (client.status != Status::Ok) {
-        return testing::AssertionFailure() << "could not take the client side";
-    }
-    retropp::net::Secured server = tlsServer(std::move(serverCarrier), presenting);
-    if (server.status != Status::Ok) {
-        return testing::AssertionFailure() << "could not take the server side";
-    }
-    ends.client = std::move(*client.stream);
-    ends.server = std::move(*server.stream);
-    return testing::AssertionSuccess();
-}
-
 TEST(NetTls, HandshakeCompletesOverLoopback) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -223,9 +132,6 @@ TEST(NetTls, HandshakeCompletesOverLoopback) {
 }
 
 TEST(NetTls, BytesRoundTripThroughTls) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -242,9 +148,6 @@ TEST(NetTls, BytesRoundTripThroughTls) {
 }
 
 TEST(NetTls, AnUntrustedCertificateIsRefused) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -260,9 +163,6 @@ TEST(NetTls, AnUntrustedCertificateIsRefused) {
 }
 
 TEST(NetTls, TlsCarriesTheInProcessTransport) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(inProcessPair("tls in process", clientCarrier, serverCarrier));
@@ -280,9 +180,6 @@ TEST(NetTls, TlsCarriesTheInProcessTransport) {
 }
 
 TEST(NetTls, HandshakeResumesAfterWouldBlock) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -302,9 +199,6 @@ TEST(NetTls, HandshakeResumesAfterWouldBlock) {
 }
 
 TEST(NetTls, PartialRecordsReassembleThroughTls) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -329,9 +223,6 @@ TEST(NetTls, PartialRecordsReassembleThroughTls) {
 }
 
 TEST(NetTls, ClosedIsAStableStateThroughTls) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     std::unique_ptr<Stream> clientCarrier;
     std::unique_ptr<Stream> serverCarrier;
     ASSERT_TRUE(socketPair(clientCarrier, serverCarrier));
@@ -359,9 +250,6 @@ TEST(NetTls, ClosedIsAStableStateThroughTls) {
 }
 
 TEST(NetTls, TheFixtureCertificateHasLifeLeft) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     const std::vector<std::byte> pinned = readFixture("loopback-cert.der");
     ASSERT_FALSE(pinned.empty());
 

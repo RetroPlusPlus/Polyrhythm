@@ -413,9 +413,6 @@ TEST(NetConnection, AMovedListenerKeepsItsPort) {
 }
 
 TEST(NetConnection, TlsOpensAgainstAPinnedCertificateAndCarriesBytes) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     const std::vector<std::byte> identity = readFixture("loopback.p12");
     const std::vector<std::byte> pinned   = readFixture("loopback-cert.der");
     ASSERT_FALSE(identity.empty());
@@ -446,9 +443,6 @@ TEST(NetConnection, TlsOpensAgainstAPinnedCertificateAndCarriesBytes) {
 }
 
 TEST(NetConnection, TlsOpenRefusesACertificateItDoesNotPin) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     const std::vector<std::byte> identity = readFixture("other.p12");
     const std::vector<std::byte> pinned   = readFixture("loopback-cert.der");
     ASSERT_FALSE(identity.empty());
@@ -471,9 +465,6 @@ TEST(NetConnection, TlsOpenRefusesACertificateItDoesNotPin) {
 }
 
 TEST(NetConnection, TlsRunsOverTheInProcessPair) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     const std::vector<std::byte> identity = readFixture("loopback.p12");
     const std::vector<std::byte> pinned   = readFixture("loopback-cert.der");
     ASSERT_FALSE(identity.empty());
@@ -512,9 +503,6 @@ TEST(NetConnection, TlsRunsOverTheInProcessPair) {
 }
 
 TEST(NetConnection, OpenPresentsTheRowsHostWhenTheConfigNamesNone) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     net::Listening listening = net::listen({.host = "127.0.0.1", .port = 0});
     ASSERT_EQ(listening.status, net::Status::Ok);
     const std::uint16_t port = listening.listener.port();
@@ -559,9 +547,6 @@ TEST(NetConnection, OpenPresentsTheRowsHostWhenTheConfigNamesNone) {
 }
 
 TEST(NetConnection, TlsOverNoStreamAnswersClosedWithNoStream) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     const net::Secured client = net::tlsClient(nullptr, net::TlsClientConfig{});
     ASSERT_EQ(client.status, net::Status::Closed);
     EXPECT_EQ(client.stream, nullptr);

@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- An Android program's manifest, written by retropp_android_apk for each program: one activity, SDL's,
      started by the launcher; a gamepad and a touchscreen used when present; vibration for the rumble the
-     platform drives; the network, for the sockets a program opens. -->
+     platform drives; the network, for the sockets a program opens; the Wi-Fi multicast state, so a datagram
+     socket a program binds hears its network. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="@PACKAGE@">
 
@@ -11,6 +12,7 @@
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <application
         android:allowBackup="false"

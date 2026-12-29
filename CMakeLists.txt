@@ -1667,8 +1667,8 @@ list(APPEND _retropp_net_sources src/net/messages.cpp)
 # carries no link and starts no thread; net_linkage_plain_stream_has_no_link measures that.
 list(APPEND _retropp_net_sources src/net/link.cpp)
 # TLS layers over the socket seam rather than replacing it, so its per-platform file joins the same
-# archive. Exactly one of these compiles per platform; on Android the seam is defined with every call
-# answering Status::Other.
+# archive. Exactly one of these compiles per platform; on Android it reaches the device's own provider
+# through the JVM, with the Wi-Fi multicast lock a bound datagram socket holds beside it.
 if(APPLE)
     list(APPEND _retropp_net_sources src/net/tls_securetransport.cpp)
     set(RETROPP_TLS_STACK "SecureTransport")
@@ -1676,8 +1676,8 @@ elseif(WIN32)
     list(APPEND _retropp_net_sources src/net/tls_schannel.cpp)
     set(RETROPP_TLS_STACK "SChannel")
 elseif(ANDROID)
-    list(APPEND _retropp_net_sources src/net/tls_android.cpp)
-    set(RETROPP_TLS_STACK "none")
+    list(APPEND _retropp_net_sources src/net/tls_android.cpp src/net/wifi_multicast_lock.cpp)
+    set(RETROPP_TLS_STACK "javax.net.ssl (the device's provider)")
 else()
     # The system's own OpenSSL, which every desktop Linux already carries — a declared dependency for a
     # game that opts into the transport rather than a free one. Required rather than optional on purpose:
@@ -1710,7 +1710,9 @@ elseif(WIN32)
     # without a link flag to arrange it, and a binary that calls none of them imports none of them.
     target_link_libraries(retropp-net PRIVATE secur32 crypt32 ncrypt advapi32)
 elseif(ANDROID)
-    # Nothing to link: the seam's file on Android calls no library.
+    # The provider is the device's, reached through the JVM SDL holds, so no library is linked for it; SDL's
+    # headers answer the JNI environment of the calling thread.
+    target_link_libraries(retropp-net PRIVATE SDL3::SDL3)
 else()
     # The same arrangement in this platform's idiom: the libraries reach every consumer's link line, and
     # --as-needed up in the link-options block is what keeps an uninterested binary from recording
@@ -2095,6 +2097,7 @@ if(RETROPP_BUILD_TESTS)
         tests/net_socket_options_test.cpp
         tests/net_open_trust_roots_test.cpp
         tests/net_address_test.cpp
+        tests/net_android_test.cpp
         tests/messages_wire_test.cpp
         tests/link_test.cpp
         tests/link_datagram_test.cpp
@@ -2324,8 +2327,9 @@ if(RETROPP_BUILD_TESTS)
     elseif(ANDROID)
         # The programs are stripped on Android, so no symbol of the seam's is in the image; the sockets are
         # in libc, and the image's import table keeps the name of each libc function it calls. getsockopt is
-        # called by the socket file alone. The TLS seam there calls no library, so it has no needle.
-        set(_retropp_net_symbols "getsockopt")
+        # called by the socket file alone. The TLS seam calls the provider through the JVM, and the class name
+        # it looks the engine up by is in the image's strings only when that file was linked.
+        set(_retropp_net_symbols "getsockopt,javax/net/ssl/sslengine")
         set(_retropp_net_probe retropp)
     else()
         set(_retropp_net_symbols "connectstream,libssl")
@@ -2356,7 +2360,7 @@ if(RETROPP_BUILD_TESTS)
         set(_retropp_net_tls_needle "security.framework")
     elseif(ANDROID)
         set(_retropp_net_socket_needle "getsockopt")
-        set(_retropp_net_tls_needle "none")
+        set(_retropp_net_tls_needle "javax/net/ssl/sslengine")
     else()
         set(_retropp_net_socket_needle "connectstream")
         set(_retropp_net_tls_needle "libssl")
@@ -2376,10 +2380,6 @@ if(RETROPP_BUILD_TESTS)
                      -DSYMBOL=${_retropp_net_tls_needle}
                      -DPROBE=${_retropp_net_probe}
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/net_linkage.cmake)
-    if(ANDROID)
-        set_tests_properties(net_linkage_plain_stream_has_no_tls
-                             PROPERTIES SKIP_REGULAR_EXPRESSION "net linkage SKIPPED")
-    endif()
 
     # The same program carries no link: a link and its thread are in the test binary, which names them, and
     # not in a program that opens streams alone. The needle is the name the compiler records for the type of
