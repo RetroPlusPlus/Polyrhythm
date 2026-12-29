@@ -455,9 +455,6 @@ TEST(NetLink, AMapResubmittedWholesaleTakesEffect) {
 }
 
 TEST(NetLink, ATlsPeerSettlesAndCarriesAMessageEachWay) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     const std::vector<std::byte> identity = readFixture("loopback.p12");
     const std::vector<std::byte> pinned   = readFixture("loopback-cert.der");
     ASSERT_FALSE(identity.empty());
@@ -494,9 +491,6 @@ TEST(NetLink, ATlsPeerSettlesAndCarriesAMessageEachWay) {
 }
 
 TEST(NetLink, ATlsPeerThatPresentsAnUnpinnedCertificateIsUntrusted) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     const std::vector<std::byte> identity = readFixture("other.p12");
     const std::vector<std::byte> pinned   = readFixture("loopback-cert.der");
     ASSERT_FALSE(identity.empty());
@@ -528,9 +522,6 @@ TEST(NetLink, ATlsPeerThatPresentsAnUnpinnedCertificateIsUntrusted) {
 }
 
 TEST(NetLink, AnAcceptedTlsPeerIsNotConnectedUntilItsHandshakeSettles) {
-#if defined(__ANDROID__)
-    GTEST_SKIP() << "TLS on Android answers Status::Other at every call; there is no stream to secure.";
-#endif
     const std::vector<std::byte> identity = readFixture("loopback.p12");
     ASSERT_FALSE(identity.empty());
 

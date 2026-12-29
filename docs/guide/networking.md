@@ -2,7 +2,7 @@
 
 `net.h`
 
-`<retropp/net.h>` is the platform's networking surface, in namespace `retropp::net`: a byte stream between two parties, over TCP or over a pair inside one process; a listener that accepts streams; a datagram socket; TLS over any stream; and the helpers a game composes them with — an address read from text, the addresses this machine holds, an interface's broadcast address, and the wait between attempts. A game links it with the platform and configures nothing. A binary carries the transport when its code calls it, and the operating system's TLS library when its code names TLS. Two copies of a game built on this platform declare the messages they exchange, field by field, and a link carries them: [messages.md](messages.md).
+`<retropp/net.h>` is the platform's networking surface, in namespace `retropp::net`: a byte stream between two parties, over TCP or over a pair inside one process; a listener that accepts streams; a datagram socket; TLS over any stream; and the helpers a game composes them with — an address read from text, the addresses this machine holds, an interface's broadcast address, and the wait between attempts. A game links it with the platform and configures nothing. A binary carries the transport when its code calls it, and the operating system's TLS library when its code names TLS; on Android that is the device's own TLS provider, which a binary names and never carries. Two copies of a game built on this platform declare the messages they exchange, field by field, and a link carries them: [messages.md](messages.md).
 
 ```cpp
 #include "retropp/net.h"
@@ -200,6 +200,8 @@ net::Bound sender   = net::bindDatagram({.host = "127.0.0.1", .port = 0});
 net::Bound receiver = net::bindDatagram({.host = "127.0.0.1", .port = 0});
 ```
 
+On Android a bound datagram socket hears its network's broadcast and multicast traffic for as long as it is bound: the Wi-Fi radio's filter on packets not addressed to the device is lifted while any datagram socket is open and restored when the last one closes, and a game writes nothing for it.
+
 A datagram socket moves one datagram per call in both directions. `send(to, bytes)` sends `bytes` as one
 datagram to the endpoint named, resolving it on that call. `receive(into)` fills `into` from exactly one
 datagram and answers a `Received`: `status`, `bytes`, and `from`, the endpoint that sent it. Two datagrams
@@ -223,9 +225,7 @@ holding nothing answers `Closed`.
 
 ## TLS
 
-TLS takes a `Stream` and is a `Stream`, so it runs over a TCP stream and equally over the in-process pair.
-The library is the operating system's own: SecureTransport on macOS, SChannel on Windows, the system's
-OpenSSL on Linux.
+TLS takes a `Stream` and is a `Stream`, so it runs over a TCP stream and equally over the in-process pair. The library is the operating system's own: SecureTransport on macOS, SChannel on Windows, the system's OpenSSL on Linux, and on Android the device's own TLS provider, reached through `javax.net.ssl`.
 
 A client validates what its peer presents, in one of two ways, chosen by `TlsClientConfig::pinned`:
 
@@ -283,8 +283,7 @@ while (step == net::Status::WouldBlock && std::chrono::steady_clock::now() < dea
 }
 ```
 
-A binary that names TLS records the operating system's TLS library, and a binary that does not records
-none. **On Linux that library is the system's OpenSSL, which the player's machine must have at run time.**
+A binary that names TLS records the operating system's TLS library, and a binary that does not records none. **On Linux that library is the system's OpenSSL, which the player's machine must have at run time.** On Android the provider is the device's own: a binary records nothing for it, and a player installs nothing.
 
 ## Addresses
 
@@ -473,10 +472,5 @@ The first status line reads `SEARCHING` while a copy looks for a peer, and `DIAL
 - [environment-setup.md](environment-setup.md) — the OpenSSL development headers a Linux build needs.
 - [messages.md](messages.md) — messages declared field by field, and a link that carries them to its peers.
 - [run-loop-and-timing.md](run-loop-and-timing.md) — the tick a game polls its streams and sockets from.
-- The public header is `include/retropp/net.h`. The implementation is `src/net/`: the socket calls per
-  operating system in `socket_posix.cpp` and `socket_win32.cpp`, which also answer `localAddresses`; the
-  in-process pair in `in_process.cpp`; the streams, listeners and datagram sockets in `connection.cpp`;
-  dialing with TLS in `open_tls.cpp`; TLS per operating system in `tls_securetransport.cpp`,
-  `tls_schannel.cpp` and `tls_openssl.cpp`; and `parseEndpoint`, `broadcastAddress` and `backoffDelay`,
-  which ask the operating system nothing, in `address.cpp`.
+- The public header is `include/retropp/net.h`. The implementation is `src/net/`: the socket calls per operating system in `socket_posix.cpp` and `socket_win32.cpp`, which also answer `localAddresses`; the in-process pair in `in_process.cpp`; the streams, listeners and datagram sockets in `connection.cpp`; dialing with TLS in `open_tls.cpp`; TLS per operating system in `tls_securetransport.cpp`, `tls_schannel.cpp`, `tls_openssl.cpp` and `tls_android.cpp`; the Wi-Fi multicast lock a datagram socket holds on Android in `wifi_multicast_lock.cpp`; and `parseEndpoint`, `broadcastAddress` and `backoffDelay`, which ask the operating system nothing, in `address.cpp`.
 - The worked example is `examples/lan_link/main.cpp`: the announce and finding a peer, and each player's position carried as a declared message on a link.

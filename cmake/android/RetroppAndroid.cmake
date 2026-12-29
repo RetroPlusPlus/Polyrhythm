@@ -9,7 +9,7 @@
 # retropp_android_apk(<target> PACKAGE <id> LABEL <text>), which retropp_add_program calls for every program
 # on Android, turns the program's shared library into build/android/<target>.apk:
 #   1. the manifest, the activity and the label are written from the templates beside this file; the manifest
-#      declares the vibration and network permissions;
+#      declares the vibration, network and Wi-Fi multicast permissions;
 #   2. aapt2 compiles the label and links the manifest against android.jar, which writes R.java;
 #   3. javac compiles SDL's Java classes, the activity and R.java; jar and d8 turn them into classes.dex;
 #   4. the stripped library goes to lib/<abi>/, beside classes.dex and the assets/ tree the asset scan fills

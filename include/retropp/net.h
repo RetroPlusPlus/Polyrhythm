@@ -11,7 +11,8 @@
 // written against Stream runs over any of them unchanged. This header names no OS type.
 //
 // A game links this with the platform and configures nothing. A binary carries the transport when its code
-// calls it, and the OS's TLS library when its code names TLS.
+// calls it, and the OS's TLS library when its code names TLS; on Android the TLS is the device's own provider,
+// which a binary names and never carries.
 
 #include <chrono>
 #include <cstddef>
@@ -89,7 +90,8 @@ public:
 // ── TLS ─────────────────────────────────────────────────────────────────────────
 // TLS is a byte transformer: it takes a Stream and is a Stream. It runs over a socket and equally over
 // the in-process pair, so an encrypted protocol is exercised with no OS socket anywhere. The library is
-// the OS's own — SecureTransport, SChannel, the system's OpenSSL.
+// the OS's own — SecureTransport, SChannel, the system's OpenSSL — and on Android the device's provider
+// through javax.net.ssl.
 //
 // A client always validates what its peer presents: it is handed the certificates it accepts, or it
 // defers to the OS's trust roots. A certificate no public authority signed is accepted by pinning it.

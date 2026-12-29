@@ -5,6 +5,9 @@
 
 #include "src/net/in_process.h"
 #include "src/net/socket.h"
+#if defined(__ANDROID__)
+#include "src/net/wifi_multicast_lock.h"
+#endif
 
 #include <utility>
 
@@ -89,7 +92,12 @@ Listening listen(const Endpoint& at, int backlog) {
 
 // ── DatagramSocket ──────────────────────────────────────────────────────────────
 
-DatagramSocket::~DatagramSocket() { release(handle_); }
+DatagramSocket::~DatagramSocket() {
+#if defined(__ANDROID__)
+    if (handle_ != kNoSocket) detail::releaseWifiMulticast();
+#endif
+    release(handle_);
+}
 
 DatagramSocket::DatagramSocket(DatagramSocket&& other) noexcept
     : handle_(std::exchange(other.handle_, kNoSocket)),
@@ -97,6 +105,9 @@ DatagramSocket::DatagramSocket(DatagramSocket&& other) noexcept
 
 DatagramSocket& DatagramSocket::operator=(DatagramSocket&& other) noexcept {
     if (this != &other) {
+#if defined(__ANDROID__)
+        if (handle_ != kNoSocket) detail::releaseWifiMulticast();
+#endif
         release(handle_);
         handle_ = std::exchange(other.handle_, kNoSocket);
         port_   = std::exchange(other.port_, std::uint16_t{0});
@@ -131,6 +142,10 @@ Bound bindDatagram(const Endpoint& at) {
 
     Bound result{.status = Status::Ok, .socket = {}};
     result.socket.handle_ = socket.value;
+#if defined(__ANDROID__)
+    // The socket now hears its network: the radio's filter stays lifted until it closes.
+    detail::acquireWifiMulticast();
+#endif
     if (const Status read = localPort(socket, result.socket.port_); read != Status::Ok) {
         // result's socket owns the handle and closes it on the way out.
         return Bound{.status = read, .socket = {}};
