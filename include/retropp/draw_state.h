@@ -267,7 +267,8 @@ enum class BlendMode : std::uint8_t {
 // Effect-region geometry is authored in Points (declared above) in VIEWPORT PIXELS — the screen
 // space an effect composites in. (A region carried by a Sprite instead reads its shape in the
 // sprite's QUAD space — see Sprite::regions.) The viewport's pixels extend past the picture over the
-// canvas (output.h: Canvas::Output): a shape placed beyond the picture confines there.
+// canvas (output.h: Canvas::Output): a shape placed beyond the picture confines there. The shape is where a
+// region's effects write; what they measure — the frame, or the shape's own box — is Region::measure.
 
 // The shape an effect is confined to. A polygon of ordered VIEWPORT-PIXEL vertices, inflated by
 // `radius` (a signed-distance rounding), warped by `transform`. The points ARE the position — there
@@ -456,7 +457,8 @@ enum class StencilMode : std::uint8_t { TransparentInside, TransparentOutside };
 //   (any kind)      → paramTable — a generic per-row data table (one Vec4 per scanline / per region id);
 //                     in v1 only a Custom shader reads it (via the preamble's paramRow / paramRowAtUv)
 // (scope applies to EVERY kind: it is a compositing decision the platform makes, not the shader's. NO effect
-//  carries its own geometry — every kind is region-agnostic; confinement comes from a Region.)
+//  carries its own geometry — every kind is region-agnostic; confinement comes from a Region, and what an
+//  effect measures comes from the Region too (`measure`).)
 
 // A handle to a game-registered custom shader stage the renderer owns.
 // Identity is the typed handle, mirroring AtlasId/PaletteId; the renderer maps it to the pipeline
@@ -648,14 +650,32 @@ struct ScreenSpaceEffect {
 // effect. Regions are OPTIONAL and ADDITIVE — the whole-reach effects / postEffects paths are unchanged, so
 // a frame that uses neither composites through the whole-reach paths alone. An empty `effects` list
 // is a no-op region.
+//
+// The region also decides what its effects MEASURE. At RegionMeasure::Frame (the default) they measure the
+// frame they run in — the picture, or the canvas under Canvas::Output — exactly as a whole-reach effect does.
+// At RegionMeasure::Shape every effect inside the region, custom and built-in alike, measures the shape's own
+// bounding box (regionMeasureBox, postprocess.h): a custom stage's `uv` runs 0 to 1 across the box and its size
+// uniforms read the box's size, and Gleam's sweep and RowDisplacement's frequency run across the box. So a
+// stage written for the picture keeps its look in a region over the picture under Canvas::Output:
+//   frame.regions.push_back(Region{.key = {"look"}, .shape = ShapePoints::rectangle({0, 0}, 160, 144),
+//                                  .effects = {look}, .measure = RegionMeasure::Shape});
+// A sprite's region measures its box in the sprite's quad; an inverted or empty shape has no box and measures
+// the frame.
+enum class RegionMeasure : std::uint8_t {
+    Frame,  // the effects measure the frame they run in (the picture, or the canvas under Canvas::Output)
+    Shape,  // the effects measure the region's shape's bounding box
+};
+
 struct Region {
     ObjectKey                      key;      // required reconciliation identity — first member. Regions are not
                                              // interpolated, but they carry a key like every other drawable so
                                              // the identity model is uniform across layers, sprites, and regions.
-    ShapePoints                    shape;    // the confinement (viewport pixels); shape.inverted() = outside
+    ShapePoints                    shape;    // where the effects write (viewport pixels); shape.inverted() = outside
     std::vector<ScreenSpaceEffect> effects;  // applied inside `shape`, in list order
     float                          alpha = 1.0f;  // opacity of this region's effects over the scene, [0,1]; 1 = full
     BlendMode                      blend = BlendMode::Normal;  // how its effects combine over the scene; Normal = alpha-over
+    RegionMeasure                  measure = RegionMeasure::Frame;  // what its effects measure: the frame, or the
+                                                                    // shape's bounding box
 };
 
 // ── stencil() — the "make a shape see-through" helper ─────────────────────────────────────────
@@ -1013,16 +1033,20 @@ struct SpriteFxRecord {
     float strokeWidth;         // region shape stroke-band width, quad px (0 = filled); a Ripple chain step reuses
                                //   this idle lane for its center Y (art px), a Glow chain step for its tint G
     float pad0;                // a Ripple chain step reuses this idle lane for its decay, a Glow chain step for
-                               //   its tint B
+                               //   its tint B; a region step carries its measure frame's u origin here
     float params[4];           // resolved kind params: ColorFill (r,g,b, 0) already ×fillIntensity, normalized;
                                //   Gleam (sweep, width, gain, slant); ColorSaturation (saturation, 0, 0, 0),
                                //   normalized 0..1; Transparency (stencilMode, feather, 0, 0);
                                //   RowDisplacement (amplitude, frequency, phase, axis); Ripple (amplitude,
                                //   frequency, phase, 0); Bloom / Glow (radius art px, threshold, intensity,
                                //   invNorm). Displacing amplitudes/centers are the sprite's own art px.
-    float invRow0[4];          // region shape transform INVERSE, row 0 (m00,m01,m02, _); identity for a chain step
-    float invRow1[4];          // row 1
-    float invRow2[4];          // row 2 (perspective terms in .0/.1/.2)
+    float invRow0[4];          // region shape transform INVERSE, row 0 (m00,m01,m02, frame v origin); identity for
+                               //   a chain step
+    float invRow1[4];          // row 1 (…, frame width)
+    float invRow2[4];          // row 2 (perspective terms in .0/.1/.2; frame height)
+                               // A region step's measure frame — what its effects measure, as an origin and size in
+                               // the uv its fragment evaluates in (the quad's, or the scene's for a lens) — rides
+                               // pad0 and the three rows' last lanes; (0, 0, 1, 1) is the frame itself.
     float points[kSpriteRegionMaxPoints * 2];  // quad-space vertices (x0,y0,x1,y1,…); lanes past pointCount are 0
 };
 static_assert(sizeof(SpriteFxRecord) == 160);
@@ -1034,6 +1058,8 @@ inline constexpr std::uint32_t kSpriteFxEdgeStretch = 4u; // displacing or Custo
                                                           //   (else transparent)
 inline constexpr std::uint32_t kSpriteFxParamsFollow = 8u; // region Custom step: the shader's packed cbuffer is in the
                                                            //   parameter lanes of the next record, a kind-None carrier
+inline constexpr std::uint32_t kSpriteFxMeasureShape = 16u; // region step at RegionMeasure::Shape: its frame lanes hold
+                                                            //   the shape's box (a lens's are mapped into the scene)
 
 // The analytic (crisp-coverage) flag — bit 4 of GpuSprite::flags. Set when the sprite renders through
 // the fragment's viewport-cell coverage branch (a transformed sprite on the Viewport grid, or any sprite

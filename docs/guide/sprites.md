@@ -330,7 +330,8 @@ static quad.
 
 `effects` applies **first**, in list order, to the sprite's own pixel; `regions` applies **after**, each
 confining its effects to its `shape` ∩ the silhouette and grading over the pixel by the region's own `alpha`
-/ `blend`. Both evaluate **inline in the sprite fragment — no added passes**, with `Bloom` and `Glow` the
+/ `blend` (a region at `RegionMeasure::Shape` measures its box in the quad — a `Custom` stage's `uv` and a
+`Gleam`'s sweep run across it; see [draw-state.md](draw-state.md#confining-an-effect-to-a-shape-region)). Both evaluate **inline in the sprite fragment — no added passes**, with `Bloom` and `Glow` the
 one exception (below). The effect *kinds*
 (`ColorFill`, `Gleam`, `ColorSaturation`, `Bloom`, `Glow`, `Transparency`, `RowDisplacement`, `Ripple`, `Swirl`, `Custom`) are documented in
 [draw-state.md](draw-state.md#screen-space-effects); this section covers how a sprite carries them.

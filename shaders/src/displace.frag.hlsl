@@ -14,6 +14,11 @@
 // side. `amplitude` is in viewport pixels (normalized here by the inverse viewport dimension), so the
 // effect is resolution-independent and the downstream blit scales the result with no change.
 //
+// uv here is the pixel's place in the frame the effect measures (uFrame — the image itself, or the box of a
+// region at RegionMeasure::Shape), and the viewport is that frame's size: the wave's cycles and the amplitude's
+// normalization run across the frame, its edge is the frame's, and the read lands on the image under the
+// displaced point of the frame.
+//
 // BOUNDARY: a displaced UV outside [0,1] samples NOTHING. What "nothing" is depends on the scope of
 // the effect, carried by uBlankIsTransparent:
 //   0 (frame-level postEffects, and per-layer Below) — the opaque-black BACKDROP (matching the
@@ -43,10 +48,12 @@ cbuffer DisplaceUniforms : register(b0, space3) {
     uint  uBlankIsTransparent; // 0 = opaque-black backdrop (frame-level / Below), 1 = transparent (Layer)  — register 1
     float uSnap;               // 1 = snap to the viewport grid (crisp); 0 = evaluate per output pixel (smooth)
     float _pad0; float _pad1; float _pad2;                                                                // register 2
+    float4 uFrame;             // the frame measured: origin and size in the image's uv, (0, 0, 1, 1) the image
 };
 
-float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
+float4 main(float2 imageUv : TEXCOORD0) : SV_Target0 {
     const float kTwoPi = 6.283185307179586f;
+    const float2 uv    = (imageUv - uFrame.xy) / uFrame.zw;
 
     // Crisp evaluation (uSnap): evaluate the wave at the fragment's viewport-cell center and quantize the
     // resulting offset to whole viewport pixels (round-half-up), then displace the UNSNAPPED uv by it. Under
@@ -88,5 +95,11 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
         return uBlankIsTransparent != 0u ? float4(0.0f, 0.0f, 0.0f, 0.0f)
                                          : float4(0.0f, 0.0f, 0.0f, 1.0f);
     }
-    return SourceTexture.Sample(SourceSampler, src);
+    // The image under the displaced point of the frame, kept to the frame's own edge texels (Stretch repeats the
+    // frame's border; at (0, 0, 1, 1) the kept read is the texel CLAMP_TO_EDGE takes).
+    float2 size;
+    SourceTexture.GetDimensions(size.x, size.y);
+    const float2 lo = (round(uFrame.xy * size) + 0.5f) / size;
+    const float2 hi = (round((uFrame.xy + uFrame.zw) * size) - 0.5f) / size;
+    return SourceTexture.Sample(SourceSampler, clamp(uFrame.xy + src * uFrame.zw, lo, hi));
 }

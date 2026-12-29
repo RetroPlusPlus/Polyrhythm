@@ -1984,6 +1984,7 @@ if(RETROPP_BUILD_TESTS)
         tests/app_lifecycle_test.cpp
         tests/screen_test.cpp
         tests/canvas_test.cpp
+        tests/region_measure_test.cpp
         tests/virtual_controls_test.cpp
         tests/pacing_test.cpp
         tests/geometry_test.cpp
@@ -3195,6 +3196,13 @@ if(RETROPP_BUILD_EXAMPLES)
     # read the canvas's bounds, the picture's rect and the placement. C switches the canvas, P the placement, W the
     # desktop window's shape. Dev-run only; the cases in canvas_test.cpp prove it.
     retropp_add_example(canvas)
+
+    # ── Region-measure demo — what a region's effects measure: under Canvas::Output a panel look (its own stage,
+    # shaders/panel.frag.hlsl) in a region over the Game Boy Color picture, and a sweeping Gleam in a region in the
+    # room. M switches both between RegionMeasure::Frame (they measure the canvas) and RegionMeasure::Shape (each
+    # measures its own box), C the canvas; the arrows steer a square. Dev-run only; the cases in
+    # region_measure_test.cpp prove it.
+    retropp_add_example(region_measure)
 
     # ── Virtual-controls demo — the engine's on-screen controls driving a hero in the Game Boy Color picture: the
     # Game Boy preset, the SNES preset on the SNES picture and the stick preset, stepped by a MODE button of the

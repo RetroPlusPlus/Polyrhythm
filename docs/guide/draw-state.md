@@ -482,6 +482,7 @@ struct Region {
     std::vector<ScreenSpaceEffect> effects;  // applied inside `shape`, in order
     float                          alpha = 1.0f;  // opacity of this region's effects over the scene; 1 = full
     BlendMode                      blend = BlendMode::Normal;  // how its effects grade over the scene; Normal = alpha-over
+    RegionMeasure                  measure = RegionMeasure::Frame;  // what its effects measure: the frame, or the shape's box
 };
 ```
 
@@ -490,7 +491,7 @@ Regions are **additive** — they sit alongside the whole-reach `DrawLayer::effe
 never replacing them; a frame using neither composites through those paths alone. Inside the shape the effects apply;
 outside, the source passes through untouched. Every other property — `kind`, `scope`, custom shader,
 `edge`, the animation — still applies, *inside* the shape, identically for `RowDisplacement`, `Ripple`, `Swirl`,
-and a `Custom` shader.
+and a `Custom` shader, and measures the frame, or the region's own box when `measure` is `Shape`.
 
 ```cpp
 #include "retropp/draw_state.h"   // Region, ScreenSpaceEffect, ShapePoints
@@ -512,6 +513,17 @@ bg.regions.push_back(Region{
 
 One region can carry **several** effects (applied in order, each seeing the last one's output), and one
 effect drops into **many** regions with no duplication — the payoff of region-owns-effect.
+
+**What the effects measure (`measure`).** At `RegionMeasure::Frame`, the default, a region's effects measure the frame they run in — the picture, or the canvas under `Canvas::Output` — exactly as a whole-reach effect does; the shape only decides where they write. At `RegionMeasure::Shape` every effect inside the region measures the shape's bounding box instead: a `Custom` stage's `uv` runs 0 to 1 across the box and `uViewportW` / `uViewportH` read the box's size, `sampleSource()` and `sampleHistory()` take that `uv` (and the edge policy is the box's edge), `paramRowAtUv()` maps the box's rows, a `Gleam`'s `sweep` / `width` / `slant` run across the box, and a `RowDisplacement`'s `frequency` and the normalization of its `amplitude` run across it. The box is the shape's extent in whole viewport pixels — its points, or a curve's control points, inflated by `radius` and half the `strokeWidth`, carried through `transform`, floor to ceil — exact, so a rectangle measures itself (`regionMeasureBox` in `postprocess.h` answers it). An inverted or empty shape has no box, and its effects measure the frame. The kinds with no frame in them — `Ripple` and `Swirl` (centers and radii in viewport pixels), `ColorFill`, `Transparency`, `ColorSaturation`, `Bloom`, `Glow` — draw the same at either measure. A stage written for the picture keeps its look when the canvas reaches the output, in a region over the picture that measures its shape:
+
+```cpp
+frame.regions.push_back(Region{.key     = "look",
+                               .shape   = ShapePoints::rectangle({0, 0}, 160, 144),  // the picture
+                               .effects = {look},                                     // a Custom stage
+                               .measure = RegionMeasure::Shape});
+```
+
+A sprite's region measures its box in the sprite's quad, and a lens's region its box carried onto the scene (see [sprites.md](sprites.md#the-effect-carrier--effects--regions) and [blend-modes.md](blend-modes.md#confining-a-lens-to-a-region)). The `region_measure` example switches a panel look over the picture and a sheen in the room between the two measures with **M**.
 
 A region's `shape` is a `ShapePoints` — a polygon of **ordered viewport-pixel vertices**, plus a `radius`
 and a `Transform`. The points *are* the position. Containment is a signed-distance test, so one type
@@ -830,7 +842,7 @@ frame.postEffects.push_back(ScreenSpaceEffect{
     .center = {0.5f, 0.5f}, .angle = 0.3f});  // mutate live off the frame counter
 ```
 
-`amplitude`/`frequency`/`phase`/`axis` are **not** read for a `Custom` effect — your shader + its own params define its behavior. `edge` and `scope` still apply: `edge` governs how your shader's `sampleSource()` treats the frame border (`Blank` vs `Stretch`), and `scope` makes a per-layer `Custom` effect `Layer`-isolated or a `Below` adjustment, exactly like a built-in — both are compositing decisions the platform makes, not the shader. A stage that declares `// @retropp:history` reads what it wrote on the previous frame through `sampleHistory(uv)` — see [rendering.md](rendering.md#history-a-custom-stages-previous-frame). Order is purely list order: a `Custom` entry and a built-in `RowDisplacement` in the same `postEffects` run in whatever order you push them. The build reflects each shader's cbuffer into the effect's inline fields and fills it per frame via a generated packer — so there is nothing to keep alive across `renderFrame()` and no size to match by hand. The `custom_stage_test` exercises the reflection + packing device-free; the custom path is for effects the built-in library doesn't cover (the useful ones — ripple, the wave — are built-ins).
+Your `main()` receives `uv` running 0 to 1 across the frame it runs in — the picture, the canvas under `Canvas::Output`, or its region's box when the region measures its shape — and `uViewportW` / `uViewportH` are that frame's size in viewport pixels; `sampleSource()`, `sampleHistory()` and `paramRowAtUv()` take the same `uv`. `amplitude`/`frequency`/`phase`/`axis` are **not** read for a `Custom` effect — your shader + its own params define its behavior. `edge` and `scope` still apply: `edge` governs how your shader's `sampleSource()` treats the frame border (`Blank` vs `Stretch`), and `scope` makes a per-layer `Custom` effect `Layer`-isolated or a `Below` adjustment, exactly like a built-in — both are compositing decisions the platform makes, not the shader. A stage that declares `// @retropp:history` reads what it wrote on the previous frame through `sampleHistory(uv)` — see [rendering.md](rendering.md#history-a-custom-stages-previous-frame). Order is purely list order: a `Custom` entry and a built-in `RowDisplacement` in the same `postEffects` run in whatever order you push them. The build reflects each shader's cbuffer into the effect's inline fields and fills it per frame via a generated packer — so there is nothing to keep alive across `renderFrame()` and no size to match by hand. The `custom_stage_test` exercises the reflection + packing device-free; the custom path is for effects the built-in library doesn't cover (the useful ones — ripple, the wave — are built-ins).
 
 ### Per-row data table — an array input for an effect (`paramTable`)
 
@@ -864,7 +876,7 @@ float4 main(float2 uv : TEXCOORD0) : SV_Target0 {
 ```
 
 - `paramRow(i)` — row `i` of the table (`i` in `[0, rows)`).
-- `paramRowAtUv(uv)` — the row under this fragment's scanline (the per-scanline case).
+- `paramRowAtUv(uv)` — the row under this fragment's scanline (the per-scanline case); the rows run across the frame the stage measures, so in a region at `RegionMeasure::Shape` they run across the region's box.
 - Both return 0 when the effect carries no table, so an empty `paramTable` (the default) leaves the output
   unchanged.
 

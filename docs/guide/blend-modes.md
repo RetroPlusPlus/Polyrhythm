@@ -178,7 +178,8 @@ struct Sprite {
 
 Both default empty; a sprite that sets neither composites exactly as a plain sprite. The effect domain is
 the **sprite**, not the atlas texture behind it — the art sits in an infinite transparent field, so an
-effect lands on the sprite's visible pixels and its transparent texels stay clear.
+effect lands on the sprite's visible pixels and its transparent texels stay clear. A region's effects measure the
+quad, or the region's own box in it at `RegionMeasure::Shape`.
 
 `effects` transforms the sprite's own pixel in list order: `ColorFill` replaces the color, `Gleam` adds a
 luminance-keyed sheen, `ColorSaturation` drains the color toward gray, `Bloom` and `Glow` radiate a halo
@@ -375,7 +376,7 @@ lens.regions = {Region{.key = "porthole", .shape = ShapePoints::circle({40, 40},
 
 ### Confining a lens to a region
 
-A `Below`-scope effect inside a `Sprite::regions` entry grades the scene only where the region's shape, intersected with the silhouette, covers — the below counterpart of a layer region. The shape is read in the sprite's **quad space** (art-pixel units, like a `Layer`-scope sprite region), so it rides the sprite's transform with the art. `regions` applies after the whole-silhouette `effects`, in list order. The color kinds (`ColorFill`, `Gleam`, `ColorSaturation`, `Bloom`, `Transparency`) and `Custom` confine; a displacing kind (`RowDisplacement` / `Ripple` / `Swirl`) or a `Glow` cannot — placed inside a region it is **skipped with a log line** (such an effect only runs whole-silhouette, through the `effects` chain, never confined to a region shape; a `Glow`'s tint occupies the record lanes the region's shape needs).
+A `Below`-scope effect inside a `Sprite::regions` entry grades the scene only where the region's shape, intersected with the silhouette, covers — the below counterpart of a layer region. The shape is read in the sprite's **quad space** (art-pixel units, like a `Layer`-scope sprite region), so it rides the sprite's transform with the art; at `RegionMeasure::Shape` the region's effects measure its box carried onto the scene through the sprite's placement. `regions` applies after the whole-silhouette `effects`, in list order. The color kinds (`ColorFill`, `Gleam`, `ColorSaturation`, `Bloom`, `Transparency`) and `Custom` confine; a displacing kind (`RowDisplacement` / `Ripple` / `Swirl`) or a `Glow` cannot — placed inside a region it is **skipped with a log line** (such an effect only runs whole-silhouette, through the `effects` chain, never confined to a region shape; a `Glow`'s tint occupies the record lanes the region's shape needs).
 
 ```cpp
 // Recolor the scene only inside a centered circle of the lens — the outer ring shows the untouched scene.

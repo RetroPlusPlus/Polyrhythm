@@ -53,6 +53,7 @@ cbuffer RetroppEngineEffect : register(b0, space3) {
     float uViewportH;
     float uEnginePad0;
     float uEnginePad1;
+    float4 uFrame;         // unread — ColorFill measures nothing; the lane keeps the block the engine's size
 };
 
 cbuffer RetroppGatherInfo : register(b1, space3) {

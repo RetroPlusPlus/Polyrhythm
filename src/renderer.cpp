@@ -429,8 +429,9 @@ struct SpriteFragUniforms {
 static_assert(sizeof(SpriteFragUniforms) == 32, "SpriteFragUniforms must match the HLSL cbuffer");
 
 // Row-displacement stage uniform — must match displace.frag.hlsl's DisplaceUniforms
-// cbuffer exactly (two 16-byte registers). Filled from retropp::displaceParams(effect, viewport);
-// the layout mirrors DisplaceParams's fields, with the axis carried as a uint.
+// cbuffer exactly (four 16-byte registers). Filled from retropp::displaceParams(effect, frame size), where the
+// frame is what the effect measures (the compose view, or a measuring region's box); the layout mirrors
+// DisplaceParams's fields, with the axis carried as a uint, and the frame's origin and size in the image's uv last.
 struct DisplaceFragUniforms {
     float         amplitude, frequency, phase;  // register 0
     std::uint32_t axis;                         //   (0 = Horizontal, 1 = Vertical)
@@ -439,8 +440,9 @@ struct DisplaceFragUniforms {
     std::uint32_t blankTransparent;             //   (0 = opaque backdrop, 1 = transparent) — register 1
     float         snap;                         //   (1 = snap to the viewport grid, crisp) — register 2
     float         pad0, pad1, pad2;
+    float         frameX, frameY, frameW, frameH;  // the frame measured, in the image's uv — register 3
 };
-static_assert(sizeof(DisplaceFragUniforms) == 48, "DisplaceFragUniforms must match the displace.frag cbuffer");
+static_assert(sizeof(DisplaceFragUniforms) == 64, "DisplaceFragUniforms must match the displace.frag cbuffer");
 
 // Built-in radial-ripple stage uniform — must match ripple.frag.hlsl's RippleUniforms
 // cbuffer exactly (two 16-byte registers). Filled from retropp::rippleParams(effect, viewport);
@@ -473,13 +475,15 @@ struct ColorFillFragUniforms {
 };
 static_assert(sizeof(ColorFillFragUniforms) == 16, "ColorFillFragUniforms must match the colorfill.frag cbuffer");
 
-// Built-in gleam stage uniform — must match gleam.frag.hlsl's GleamUniforms cbuffer exactly (one 16-byte
-// register: the sweep/width/gain/slant scalars). Filled from retropp::gleamParams(effect). The stage
-// multiplies each pixel by a luminance-keyed diagonal band; gain 0 is identity.
+// Built-in gleam stage uniform — must match gleam.frag.hlsl's GleamUniforms cbuffer exactly (two 16-byte
+// registers: the sweep/width/gain/slant scalars, then the frame the band measures — its origin and size in the
+// image's uv, (0, 0, 1, 1) the image). Filled from retropp::gleamParams(effect). The stage multiplies each pixel
+// by a luminance-keyed diagonal band; gain 0 is identity.
 struct GleamFragUniforms {
-    float sweep, width, gain, slant;   // register 0
+    float sweep, width, gain, slant;           // register 0
+    float frameX, frameY, frameW, frameH;      // register 1
 };
-static_assert(sizeof(GleamFragUniforms) == 16, "GleamFragUniforms must match the gleam.frag cbuffer");
+static_assert(sizeof(GleamFragUniforms) == 32, "GleamFragUniforms must match the gleam.frag cbuffer");
 
 // Built-in color-saturation stage uniform — must match saturation.frag.hlsl's SaturationUniforms cbuffer (one
 // 16-byte register; the shader reads only the first float). Filled from retropp::saturationParams(effect). The
@@ -559,16 +563,19 @@ static_assert(sizeof(BlitFractionalFragUniforms) == 32,
 // cbuffer (16 float4 registers); the packer's size is validated against it.
 inline constexpr std::uint32_t kMaxCustomEffectUniformBytes = 256;
 
-// One batched region's GPU instance record — must match region_batch.vert.hlsl's RegionBatchRecord (48 B)
-// exactly. uvBox is the covering quad in normalized frame uv (u0,v0,u1,v1 — regionScissorRect converted
-// px→uv); spine is the shape's SDF spine (p0.xy, p1.xy) in viewport px; radiusPad.x is the SDF radius
-// (yzw padding). Built from a retropp::RegionBatchInstance + the compose dimensions.
+// One batched region's GPU instance record — must match region_batch.vert.hlsl's RegionBatchRecord (64 B)
+// exactly. uvBox is the scissor box — the covering quad in normalized frame uv (u0,v0,u1,v1 —
+// regionScissorRect converted px→uv); spine is the shape's SDF spine (p0.xy, p1.xy) in viewport px; radiusPad.x
+// is the SDF radius (yzw padding); measure is the measured box — the frame the region's stage measures, its origin
+// and size in the image's uv ((0, 0, 1, 1) unless the region measures its shape). Built from a
+// retropp::RegionBatchInstance + the compose dimensions + the region's measure frame.
 struct GpuRegionBatch {
     float uvBox[4];
     float spine[4];
     float radiusPad[4];
+    float measure[4];
 };
-static_assert(sizeof(GpuRegionBatch) == 48, "GpuRegionBatch must match region_batch.vert's 48-byte record");
+static_assert(sizeof(GpuRegionBatch) == 64, "GpuRegionBatch must match region_batch.vert's 64-byte record");
 
 // The gather pass's run header — must match the GATHER shaders' RetroppGatherInfo cbuffer (b1, space3)
 // exactly (one 16-byte register). `regionCount` is how many per-region records the run's storage buffer
@@ -587,21 +594,26 @@ static_assert(sizeof(GpuGatherInfo) == 16, "GpuGatherInfo must match the GATHER 
 // RetroppEngineEffect (b0, space3) exactly. Carries the edge mode sampleSource() obeys (from the effect's
 // `edge`: 0 = Blank, transparent outside the frame, the default; 1 = Stretch, clamp / smear), this
 // effect's per-row data-table location in the row-data store (rowTableY + rowTableRows; rowTableRows == 0
-// ⇒ no table), and the evaluation grid (snap + the viewport dims the generated wrapper's snap math needs;
-// see the preamble's evaluation-grid note). The engine fills + pushes this for EVERY custom stage
-// (slot 0), so the layer governs the edge and the engine forwards the table + grid, not the shader itself.
+// ⇒ no table), the evaluation grid (snap + the compose view's size, which the frame's size and the gather and
+// batched gates derive from; see the preamble's evaluation-grid note), and the frame the stage measures — its
+// origin and size in the written image's uv, (0, 0, 1, 1) the image itself, a measuring region's box otherwise (a
+// batched or gather pass leaves it at the image: each region's frame rides its record). The engine fills + pushes
+// this for EVERY custom stage (slot 0), so the layer governs the edge and the engine forwards the table + grid +
+// frame, not the shader itself.
 struct EngineEffectFragUniforms {
     std::uint32_t edgeClamp;      // 0 = blank, 1 = clamp
     std::uint32_t rowTableY;      // this effect's row-table offset (rows) into the row-data store
     std::uint32_t rowTableRows;   // table row count (0 = no table)
     std::uint32_t snap;           // 1 = Viewport grid (crisp), 0 = Output grid (smooth)
-    float viewportW;              // logical viewport dimensions for the snap math
+    float viewportW;              // the compose view's size in viewport pixels (uComposeViewW / uComposeViewH)
     float viewportH;
     float historySpan;            // the game time since the previous compose, in ticks: historySpan() in a stage
                                   // that declares `// @retropp:history`; a stage that does not leaves it unread
-    float enginePad1;             // → 32 bytes (two cbuffer registers)
+    float enginePad1;
+    float frameX, frameY;         // the frame measured (uFrame): origin and size in the image's uv
+    float frameW, frameH;         // → 48 bytes (three cbuffer registers)
 };
-static_assert(sizeof(EngineEffectFragUniforms) == 32,
+static_assert(sizeof(EngineEffectFragUniforms) == 48,
               "EngineEffectFragUniforms must match retropp_effect.hlsli's RetroppEngineEffect cbuffer");
 
 // The polygon-vertex cap the region cbuffer carries (packed two-per-register → uPoints[32] in the
@@ -5090,6 +5102,13 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 BelowResolution below = resolveSpriteBelowCustom(s);
                 std::vector<SpriteFxRecord>& bfx      = below.records;
                 const int                    belowKey = below.key;
+                // A lens's region is in the sprite's quad and its stage reads the scene, so a region measuring
+                // its shape carries its box onto the scene through the sprite's placement.
+                for (SpriteFxRecord& r : bfx)
+                    if ((r.flags & kSpriteFxMeasureShape) != 0u)
+                        seatSpriteFxMeasureFrame(r, spriteLensMeasureFrame(gs, spriteFxMeasureFrame(r),
+                                                                           composeView_.width,
+                                                                           composeView_.height));
                 if (!bfx.empty()) {
                     // A Bloom / Glow lens reads a halo the renderer extracts from the scene, and it reads it
                     // inside its own silhouette — so the field it needs is this lens's drawn footprint.
@@ -6485,15 +6504,16 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // Push a custom stage's two uniform cbuffers for the CURRENTLY-bound pass: slot 0 the engine cbuffer
     // (edge mode + this effect's row-table location + the evaluation grid), slot 1 the shader's OWN reflected
     // params via its generated packer (nothing for a parameterless shader). The exact bytes the stock custom
-    // pass pushes — shared by an emission stage's extract pass and its final pass.
-    auto pushCustomStageUniforms = [&](const ScreenSpaceEffect& effect, std::size_t id) {
+    // pass pushes — shared by an emission stage's extract pass and its final pass. `frame` is what the stage
+    // measures (the image itself, or a measuring region's box).
+    auto pushCustomStageUniforms = [&](const ScreenSpaceEffect& effect, std::size_t id, const MeasureFrame& frame) {
         const auto locIt = rowTableLocs.find(&effect);
         const RowTableLoc loc = locIt != rowTableLocs.end() ? locIt->second : RowTableLoc{};
         const EngineEffectFragUniforms eng{
             effect.edge == DisplacementEdge::Stretch ? 1u : 0u, loc.storeY, loc.rows,
             snap ? 1u : 0u,
             static_cast<float>(composeView_.width), static_cast<float>(composeView_.height),
-            historySpan_, 0.0f};
+            historySpan_, 0.0f, frame.u, frame.v, frame.width, frame.height};
         SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
         const EffectPacker packer = id < customPackers_.size() ? customPackers_[id] : nullptr;
         if (packer) {
@@ -6514,7 +6534,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // through sampleHistory, and its final pass writes the site's pending pair.
     auto runCustomEmissionChain = [&](SDL_GPUTexture* dest, SDL_GPUTexture* source,
                                       const ScreenSpaceEffect& effect, std::size_t id, bool blend,
-                                      SDL_GPULoadOp loadOp, const SDL_Rect* scissor, const HistorySite& site) {
+                                      SDL_GPULoadOp loadOp, const SDL_Rect* scissor, const HistorySite& site,
+                                      const MeasureFrame& frame) {
         const EmissionChainPlan plan = emissionChainPlanCustom(effect.radius);
         const bool           history = isHistoryStage(id);
         const HistoryBinding h       = history ? historyBinding(site, id) : HistoryBinding{};
@@ -6538,7 +6559,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 SDL_BindGPUFragmentSamplers(ep, 0, &sb, 1);
                 if (history) bindHistoryStorage(ep, h);
                 else         SDL_BindGPUFragmentStorageTextures(ep, 0, &rowDataStore_, 1);
-                pushCustomStageUniforms(effect, id);
+                pushCustomStageUniforms(effect, id, frame);
                 SDL_DrawGPUPrimitives(ep, 3, 1, 0, 0);
                 SDL_EndGPURenderPass(ep);
             } else {
@@ -6569,7 +6590,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         SDL_BindGPUFragmentSamplers(pass, 0, binds, 2);
         if (history) bindHistoryStorage(pass, h);
         else         SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);
-        pushCustomStageUniforms(effect, id);
+        pushCustomStageUniforms(effect, id, frame);
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(pass);
     };
@@ -6582,10 +6603,16 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // Blank-edge color), Ripple → ripple_/rippleBlend_ + RippleParams, ColorFill → colorFill_/
     // colorFillBlend_ + ColorFillParams; a Custom effect binds the registered pipeline pair + pushes the
     // game's own uniform bytes. Same scope/compositing/ping-pong plumbing for every kind. `site` is where the
-    // effect runs — the frame or the layer being realized — which a history stage's pass retains for.
+    // effect runs — the frame or the layer being realized — which a history stage's pass retains for. `measure` is
+    // what the effect measures: the compose view (the default — every whole-reach caller), or the box of a region
+    // at RegionMeasure::Shape, as a rect in the compose view's viewport pixels; a custom stage, a Gleam and a
+    // RowDisplacement take it, every other kind measures nothing.
     auto runEffect = [&](SDL_GPUTexture* dest, SDL_GPUTexture* source, const ScreenSpaceEffect& effect,
                          bool blankTransparent, bool blend, SDL_GPULoadOp loadOp, const SDL_Rect* scissor,
-                         const HistorySite& site) {
+                         const HistorySite& site, std::optional<IntRect> measure = std::nullopt) {
+        const IntRect      view{0, 0, composeView_.width, composeView_.height};
+        const IntRect      measured = measure.value_or(view);
+        const MeasureFrame frame    = measureFrame(measured, view);
         // Bloom and Glow are neighborhood reads, so they realize as the multi-pass emission chain rather
         // than as one pass here. It presents this same contract, so every caller is unaffected.
         if (effect.kind == ScreenSpaceEffectKind::Bloom || effect.kind == ScreenSpaceEffectKind::Glow) {
@@ -6598,7 +6625,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         if (effectUsesCustomShader(effect)) {
             const auto cid = static_cast<std::size_t>(effect.customShader);
             if (cid < customEmissionConsumer_.size() && customEmissionConsumer_[cid]) {
-                runCustomEmissionChain(dest, source, effect, cid, blend, loadOp, scissor, site);
+                runCustomEmissionChain(dest, source, effect, cid, blend, loadOp, scissor, site, frame);
                 return;
             }
         }
@@ -6632,13 +6659,13 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             const RowTableLoc loc = locIt != rowTableLocs.end() ? locIt->second : RowTableLoc{};
             // Slot 0 — the engine cbuffer: the edge mode sampleSource() obeys, from the effect's `edge`
             // (Blank ⇒ transparent outside the frame, the default; Stretch ⇒ clamp; the layer decides it),
-            // this effect's row-table location (storeY, rows; rows == 0 ⇒ no table), and the evaluation
-            // grid (snap + viewport dims) the generated wrapper snaps by.
+            // this effect's row-table location (storeY, rows; rows == 0 ⇒ no table), the evaluation
+            // grid (snap + viewport dims) the generated wrapper snaps by, and the frame the stage measures.
             const EngineEffectFragUniforms eng{
                 effect.edge == DisplacementEdge::Stretch ? 1u : 0u, loc.storeY, loc.rows,
                 snap ? 1u : 0u,
                 static_cast<float>(composeView_.width), static_cast<float>(composeView_.height),
-                historySpan_, 0.0f};
+                historySpan_, 0.0f, frame.u, frame.v, frame.width, frame.height};
             SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
             // Slot 1 — the shader's OWN cbuffer, filled by its generated packer from the effect's inline
             // param fields (custom_effect_packers.h). A parameterless shader (null packer) pushes nothing.
@@ -6674,7 +6701,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             SDL_PushGPUFragmentUniformData(cmd, 0, &cu, sizeof(cu));  // no source: a fill reads nothing
         } else if (effect.kind == ScreenSpaceEffectKind::Gleam) {
             const GleamParams p = gleamParams(effect);
-            const GleamFragUniforms gu{p.sweep, p.width, p.gain, p.slant};
+            const GleamFragUniforms gu{p.sweep, p.width, p.gain, p.slant,
+                                       frame.u, frame.v, frame.width, frame.height};
             SDL_BindGPUGraphicsPipeline(pass, blend ? gleamBlend_ : gleam_);
             SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
             SDL_PushGPUFragmentUniformData(cmd, 0, &gu, sizeof(gu));
@@ -6685,11 +6713,13 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
             SDL_PushGPUFragmentUniformData(cmd, 0, &su, sizeof(su));
         } else {
+            // The wave's cycles and the amplitude's normalization run across the frame the effect measures.
             const DisplaceParams p =
-                displaceParams(effect, PixelSize{composeView_.width, composeView_.height}, blankTransparent);
+                displaceParams(effect, PixelSize{measured.width, measured.height}, blankTransparent);
             const DisplaceFragUniforms du{p.amplitude, p.frequency, p.phase, p.axis,
                                           p.invViewportW, p.invViewportH, p.edge, p.blankTransparent,
-                                          snapF, 0.0f, 0.0f, 0.0f};
+                                          snapF, 0.0f, 0.0f, 0.0f,
+                                          frame.u, frame.v, frame.width, frame.height};
             SDL_BindGPUGraphicsPipeline(pass, blend ? displaceBlend_ : displace_);
             SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
             SDL_PushGPUFragmentUniformData(cmd, 0, &du, sizeof(du));
@@ -6833,6 +6863,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         ShapePoints              shape;
         float                    alpha;     // the owning Region's alpha (opacity of its effects); 1 = full
         BlendMode                blend;     // the owning Region's blend mode (Normal for a whole-reach effect)
+        std::optional<IntRect>   measure;   // the box the owning Region's effects measure (RegionMeasure::Shape),
+                                            // in the compose view's viewport pixels; nullopt = the compose view
     };
 
     // One batched additive run, resolved for issue: the pipeline stage, the pooled instance-buffer slot
@@ -6881,12 +6913,16 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
 
     // Append the confined step for ONE effect. Every effect is region-agnostic: it confines to `defaultShape`
     // (the owning Region's shape) when it has one, else it is whole-reach. `regionAlpha` is the owning
-    // Region's opacity (1 for a whole-reach effect). A Transparency is no exception — its shape comes from
-    // its Region just like a color effect's. None / invalid-Custom effects are dropped.
+    // Region's opacity (1 for a whole-reach effect), `regionMeasure` what its effects measure — at Shape the
+    // box of the shape as authored (an empty or inverted shape has none, and measures the compose view). A
+    // Transparency is no exception — its shape comes from its Region just like a color effect's. None /
+    // invalid-Custom effects are dropped.
     auto appendEffectSteps = [&](std::vector<ConfinedStep>& steps, const ScreenSpaceEffect& e,
                                  bool hasDefaultShape, const ShapePoints& defaultShape, float regionAlpha,
-                                 BlendMode regionBlend) {
+                                 BlendMode regionBlend, RegionMeasure regionMeasure) {
         if (e.kind == ScreenSpaceEffectKind::None || !effectRenderable(e)) return;
+        const std::optional<IntRect> measure =
+            hasDefaultShape && regionMeasure == RegionMeasure::Shape ? regionMeasureBox(defaultShape) : std::nullopt;
         if (hasDefaultShape) {
             // A region with no shape is a WHOLE-VIEWPORT region: synthesize a viewport-covering rectangle so
             // it flows through the same gate as a shaped region and honors its blend + alpha across the whole
@@ -6898,9 +6934,10 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 : ShapePoints::rectangle(Point{-4.0f, -4.0f},
                                          static_cast<float>(composeView_.width) + 8.0f,
                                          static_cast<float>(composeView_.height) + 8.0f);
-            steps.push_back({&e, true, std::move(shape), regionAlpha, regionBlend});
+            steps.push_back({&e, true, std::move(shape), regionAlpha, regionBlend, measure});
         } else {
-            steps.push_back({&e, false, {}, 1.0f, BlendMode::Normal});  // whole-reach (no shape; uses frame/layer blend)
+            steps.push_back({&e, false, {}, 1.0f, BlendMode::Normal, std::nullopt});  // whole-reach (no shape; uses
+                                                                                    // frame/layer blend)
         }
     };
 
@@ -6911,10 +6948,11 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     auto buildSteps = [&](const DrawLayer& layer) {
         std::vector<ConfinedStep> steps;
         for (const ScreenSpaceEffect& e : layer.effects)
-            appendEffectSteps(steps, e, /*hasDefaultShape=*/false, {}, 1.0f, BlendMode::Normal);
+            appendEffectSteps(steps, e, /*hasDefaultShape=*/false, {}, 1.0f, BlendMode::Normal, RegionMeasure::Frame);
         for (const Region& region : layer.regions)
             for (const ScreenSpaceEffect& e : region.effects)
-                appendEffectSteps(steps, e, /*hasDefaultShape=*/true, region.shape, region.alpha, region.blend);
+                appendEffectSteps(steps, e, /*hasDefaultShape=*/true, region.shape, region.alpha, region.blend,
+                                  region.measure);
         return steps;
     };
 
@@ -6925,8 +6963,9 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     int batchSlotCount = 0;
 
     // Pack a shape's covering quad + spine + radius into the GPU record (px→uv for the box, viewport-px
-    // spine/radius). The single px→uv authority is regionBatchInstance's box == regionScissorRect.
-    auto toGpuRegionBatch = [&](const RegionBatchInstance& in) {
+    // spine/radius), and the frame its stage measures. The single px→uv authority is regionBatchInstance's box ==
+    // regionScissorRect.
+    auto toGpuRegionBatch = [&](const RegionBatchInstance& in, const MeasureFrame& frame) {
         const float cw = static_cast<float>(composeW_ > 0 ? composeW_ : 1);
         const float ch = static_cast<float>(composeH_ > 0 ? composeH_ : 1);
         GpuRegionBatch g{};
@@ -6936,7 +6975,13 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         g.uvBox[3] = static_cast<float>(in.box.y + in.box.height) / ch;
         g.spine[0] = in.p0.x; g.spine[1] = in.p0.y; g.spine[2] = in.p1.x; g.spine[3] = in.p1.y;
         g.radiusPad[0] = in.radius;
+        g.measure[0] = frame.u; g.measure[1] = frame.v; g.measure[2] = frame.width; g.measure[3] = frame.height;
         return g;
+    };
+    // The frame a confined step's stage measures, in the compose view's uv.
+    auto stepFrame = [&](const ConfinedStep& s) {
+        const IntRect view{0, 0, composeView_.width, composeView_.height};
+        return measureFrame(s.measure.value_or(view), view);
     };
 
     // Resolve a site's confined steps into a SiteBatch: per-step batch keys (the postprocess eligibility
@@ -6973,7 +7018,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             br.records.reserve(run.steps.size());
             for (const std::uint32_t si : run.steps)
                 br.records.push_back(toGpuRegionBatch(
-                    regionBatchInstance(steps[si].shape, composeScale_, composeW_, composeH_)));
+                    regionBatchInstance(steps[si].shape, composeScale_, composeW_, composeH_), stepFrame(steps[si])));
             sb.runs.push_back(std::move(br));
         }
         return sb;
@@ -6983,7 +7028,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // AND a gather pipeline for the stage — a custom stage's registered pair, or the built-in ColorFill
     // pair under its reserved stage id), grouped into maximal contiguous same-stage stretches
     // (postprocess::groupGatherRuns), then each ≥2 run turned into a GatherRunGpu with its concatenated
-    // per-region records + a claimed buffer slot. A custom record is the 48-byte header + the step's OWN
+    // per-region records + a claimed buffer slot. A custom record is the 64-byte header + the step's OWN
     // packed params (per-region params are the point, so they ride the records); a ColorFill record is
     // the region's full gate state — fill, alpha, blend mode, inverse homography, vertices — at the run's
     // uniform stride. Pure CPU; records upload in the copy pass.
@@ -7056,7 +7101,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                     growUnion(gr.unionBox, in.box);
                     const std::vector<std::byte> rec = gatherRecordBytes(
                         in, composeW_, composeH_,
-                        std::span<const std::byte>(paramBufs[si].data(), paramLens[si]));
+                        std::span<const std::byte>(paramBufs[si].data(), paramLens[si]), stepFrame(steps[si]));
                     gr.bytes.insert(gr.bytes.end(), rec.begin(), rec.end());
                 }
             }
@@ -7090,11 +7135,12 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         if (history) bindHistoryStorage(pass, h);
         else         SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);  // bound but unread (rows = 0)
         // The engine cbuffer: no row table (rows 0; eligibility forbids a paramTable), the evaluation grid
-        // + viewport dims the batched entry point's gate + snap use. Edge is irrelevant — the zero source
-        // samples 0 in and out of bounds.
+        // + viewport dims the batched entry point's gate + snap use, the frame at the image (each region's own
+        // rides its record). Edge is irrelevant — the zero source samples 0 in and out of bounds.
         const EngineEffectFragUniforms eng{
             0u, 0u, 0u, snap ? 1u : 0u,
-            static_cast<float>(composeView_.width), static_cast<float>(composeView_.height), historySpan_, 0.0f};
+            static_cast<float>(composeView_.width), static_cast<float>(composeView_.height), historySpan_, 0.0f,
+            0.0f, 0.0f, 1.0f, 1.0f};
         SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
         if (!run.params.empty())
             SDL_PushGPUFragmentUniformData(cmd, 1, run.params.data(),
@@ -7169,10 +7215,12 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         else         SDL_BindGPUFragmentStorageTextures(pass, 0, &rowDataStore_, 1);
         SDL_BindGPUFragmentStorageBuffers(pass, 0, &buf, 1);            // the run's per-region records
         // The engine cbuffer (b0): the run's edge for sampleSource (0 for ColorFill, which never
-        // resamples), no row table, the evaluation grid + viewport dims the entry point's gate + snap use.
+        // resamples), no row table, the evaluation grid + viewport dims the entry point's gate + snap use, the
+        // frame at the image (each region's own rides its record's header).
         const EngineEffectFragUniforms eng{
             run.edge, 0u, 0u, snap ? 1u : 0u,
-            static_cast<float>(composeView_.width), static_cast<float>(composeView_.height), historySpan_, 0.0f};
+            static_cast<float>(composeView_.width), static_cast<float>(composeView_.height), historySpan_, 0.0f,
+            0.0f, 0.0f, 1.0f, 1.0f};
         SDL_PushGPUFragmentUniformData(cmd, 0, &eng, sizeof(eng));
         // b1 = the run header: region count + the ColorFill record stride (0 on a custom run, whose
         // generated variant bakes its stride as a compile-time constant).
@@ -7195,7 +7243,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
             const IntRect  r = regionScissorRect(s.shape, composeScale_, composeW_, composeH_);
             const SDL_Rect sc{r.x, r.y, r.width, r.height};
             runEffect(post0_, target_, *s.eff, /*blankTransparent=*/false, /*blend=*/false,
-                      SDL_GPU_LOADOP_DONT_CARE, &sc, site);
+                      SDL_GPU_LOADOP_DONT_CARE, &sc, site, s.measure);
             runRegionSelect(layerScratch_, post0_, target_, s.shape, s.alpha, s.blend, /*blend=*/false,
                             SDL_GPU_LOADOP_DONT_CARE);
         } else {
@@ -7289,7 +7337,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const IntRect  r = regionScissorRect(s.shape, composeScale_, composeW_, composeH_);
                 const SDL_Rect sc{r.x, r.y, r.width, r.height};
                 runEffect(tmp, cur, *s.eff, /*blankTransparent=*/true, /*blend=*/false,
-                          SDL_GPU_LOADOP_DONT_CARE, &sc, site);
+                          SDL_GPU_LOADOP_DONT_CARE, &sc, site, s.measure);
                 runRegionSelect(dest, tmp, cur, s.shape, s.alpha, s.blend, /*blend=*/toTarget, lop);
                 if (!toTarget) cur = dest;
             } else {
@@ -7837,10 +7885,12 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
     // plans.
     std::vector<ConfinedStep> frameSteps;
     for (const ScreenSpaceEffect& e : frame.postEffects)
-        appendEffectSteps(frameSteps, e, /*hasDefaultShape=*/false, {}, 1.0f, BlendMode::Normal);
+        appendEffectSteps(frameSteps, e, /*hasDefaultShape=*/false, {}, 1.0f, BlendMode::Normal,
+                          RegionMeasure::Frame);
     for (const Region& region : frame.regions)
         for (const ScreenSpaceEffect& e : region.effects)
-            appendEffectSteps(frameSteps, e, /*hasDefaultShape=*/true, region.shape, region.alpha, region.blend);
+            appendEffectSteps(frameSteps, e, /*hasDefaultShape=*/true, region.shape, region.alpha, region.blend,
+                              region.measure);
     SiteBatch  frameBatch  = buildBatchPlan(frameSteps);
     SiteGather frameGather = buildGatherPlan(frameSteps);
 
@@ -7851,7 +7901,7 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
         }
         SDL_GPUCopyPass* bcopy = nullptr;
         // Generalized to byte blobs so additive instance records (GpuRegionBatch[]) and gather records
-        // (48-byte header + padded params, variable stride) travel one path and share the pool
+        // (64-byte header + padded params, variable stride) travel one path and share the pool
         // (batchInstanceBufs_ / batchInstanceCaps_ track BYTE capacity). Grows the slot's storage buffer
         // on demand, uploads the blob, and stages the transfer buffer in `scratch` for the frame.
         auto uploadBlob = [&](int slot, const std::byte* data, std::size_t bytesLen) {
@@ -8100,7 +8150,8 @@ SDL_GPUTexture* Renderer::composeViewport(SDL_GPUCommandBuffer* cmd, const Frame
                 const IntRect  r = regionScissorRect(s.shape, composeScale_, composeW_, composeH_);
                 const SDL_Rect sc{r.x, r.y, r.width, r.height};
                 runEffect(layerScratch_, readTex, *s.eff,
-                          /*blankTransparent=*/false, /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE, &sc, frameSite);
+                          /*blankTransparent=*/false, /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE, &sc, frameSite,
+                          s.measure);
                 runRegionSelect(writeTex, layerScratch_, readTex, s.shape, s.alpha, s.blend,
                                 /*blend=*/false, SDL_GPU_LOADOP_DONT_CARE);
             } else if (frame.blend == BlendMode::Normal) {

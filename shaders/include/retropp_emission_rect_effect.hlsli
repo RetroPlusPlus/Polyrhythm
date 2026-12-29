@@ -36,6 +36,31 @@ static float uViewportH    = 0.0f;
 static uint  uRowTableY    = 0u;
 static uint  uRowTableRows = 0u;
 
+// The frame the current step measures, as an origin and size in the scene's uv, and whether it is a region's box
+// (retroppFramed) rather than the scene — the lens preamble's frame, entered the same way. Set by the wrapper.
+static float4 retroppFrame  = float4(0.0f, 0.0f, 1.0f, 1.0f);
+static bool   retroppFramed = false;
+
+// The scene's uv as the frame's uv, and back.
+float2 retroppToFrame(float2 uv)   { return (uv - retroppFrame.xy) / retroppFrame.zw; }
+float2 retroppFromFrame(float2 uv) { return retroppFrame.xy + uv * retroppFrame.zw; }
+
+// Enter the frame record `ri` measures over a scene of `viewportDim` viewport pixels: its region's box when the
+// record carries kSpriteFxMeasureShape (on pad0 and the inverse rows' last lanes), else the scene.
+void retroppEnterRecordFrame(int ri, float2 viewportDim) {
+    uViewportW    = viewportDim.x;
+    uViewportH    = viewportDim.y;
+    retroppFramed = (((uint)uFxStore.Load(int3(0, ri, 0)).y) & 16u) != 0u;
+    if (!retroppFramed) {
+        retroppFrame = float4(0.0f, 0.0f, 1.0f, 1.0f);
+        return;
+    }
+    retroppFrame = float4(uFxStore.Load(int3(1, ri, 0)).w, uFxStore.Load(int3(3, ri, 0)).w,
+                          uFxStore.Load(int3(4, ri, 0)).w, uFxStore.Load(int3(5, ri, 0)).w);
+    uViewportW = round(viewportDim.x * retroppFrame.z);
+    uViewportH = round(viewportDim.y * retroppFrame.w);
+}
+
 #ifdef RETROPP_SPRITE_CUSTOM_HISTORY
 // The game time since the previous frame, in ticks: the uHistorySpan lane of the fragment's uniform block, which
 // a history stage's variant declares.
@@ -71,6 +96,13 @@ float4 sampleSource(float2 uv) {
     }
     if (uEdgeClamp == 0u && (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f))
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if (retroppFramed) {                             // the scene under this point of the box, kept to its texels
+        float2 size;
+        SourceTexture.GetDimensions(size.x, size.y);
+        const float2 lo = (round(retroppFrame.xy * size) + 0.5f) / size;
+        const float2 hi = (round((retroppFrame.xy + retroppFrame.zw) * size) - 0.5f) / size;
+        return SourceTexture.Sample(SourceSampler, clamp(retroppFromFrame(uv), lo, hi));
+    }
     return SourceTexture.Sample(SourceSampler, uv);  // in-bounds, OR Stretch -> CLAMP_TO_EDGE
 }
 

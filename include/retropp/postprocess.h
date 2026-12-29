@@ -97,6 +97,31 @@ struct Uv {
     return edge == DisplacementEdge::Blank && !withinSource(displacedUv);
 }
 
+// ── Measure frame — what a region's effects measure ────────────────────────────────────────
+
+// The rect an effect measures, as an origin and a size in the uv of the image it runs over (the compose target
+// at a fullscreen site; a sprite's quad, or the scene for a lens). An effect's own uv runs 0 to 1 across it: the
+// image's uv is `u + frameUv.u · width` (fromMeasureFrame), and back (toMeasureFrame). The default, (0, 0, 1, 1),
+// is the image itself — what every effect measures but one in a region at RegionMeasure::Shape — and both maps
+// are the identity there, exactly.
+struct MeasureFrame {
+    float u      = 0.0f;
+    float v      = 0.0f;
+    float width  = 1.0f;
+    float height = 1.0f;
+    [[nodiscard]] constexpr bool operator==(const MeasureFrame&) const noexcept = default;
+};
+
+// A uv the effect measures in, as the image's uv.
+[[nodiscard]] constexpr Uv fromMeasureFrame(Uv frameUv, MeasureFrame f) noexcept {
+    return Uv{f.u + frameUv.u * f.width, f.v + frameUv.v * f.height};
+}
+
+// An image uv, as the uv the effect measures in.
+[[nodiscard]] constexpr Uv toMeasureFrame(Uv imageUv, MeasureFrame f) noexcept {
+    return Uv{(imageUv.u - f.u) / f.width, (imageUv.v - f.v) / f.height};
+}
+
 // ── Viewport-grid snap (the crisp-evaluation CPU mirror) ────────────────────────────────
 //
 // On the Viewport evaluation grid the analytic paths evaluate their spatial math at a viewport-cell
@@ -134,7 +159,8 @@ struct Uv {
 // evaluation point is quantized to whole viewport pixels (round-half-up per axis) and applied to the
 // fragment's TRUE uv, so each source cell's output-resolution interior is copied intact. With `snap`
 // false — or a non-positive viewport dimension — the requested coordinate passes through unchanged
-// (the Output grid's smooth evaluation). The effect's edge policy applies downstream, on the returned uv.
+// (the Output grid's smooth evaluation). The effect's edge policy applies downstream, on the returned uv. A
+// stage measuring a region's box reads through the frame form below.
 [[nodiscard]] inline Uv customSampleSourceUv(Uv requested, Uv trueUv, Uv evalUv,
                                              PixelSize viewport, bool snap) noexcept {
     if (!snap || viewport.width <= 0 || viewport.height <= 0) return requested;
@@ -142,6 +168,15 @@ struct Uv {
     const float h = static_cast<float>(viewport.height);
     return Uv{trueUv.u + roundHalfUpPx((requested.u - evalUv.u) * w) / w,
               trueUv.v + roundHalfUpPx((requested.v - evalUv.v) * h) / h};
+}
+
+// The same read for a stage measuring `frame` (a region at RegionMeasure::Shape): `requested`, `trueUv` and
+// `evalUv` are in the frame's uv and `frameSize` is the frame's size in viewport pixels, so the displacement is
+// quantized on the frame's grid; the answer is the IMAGE's uv the read lands on. With the default frame it is the
+// five-argument form's answer.
+[[nodiscard]] inline Uv customSampleSourceUv(Uv requested, Uv trueUv, Uv evalUv, PixelSize frameSize,
+                                             bool snap, MeasureFrame frame) noexcept {
+    return fromMeasureFrame(customSampleSourceUv(requested, trueUv, evalUv, frameSize, snap), frame);
 }
 
 // ── Displacement math (the CPU mirror the displace.frag shader reproduces) ─────────────
@@ -453,7 +488,8 @@ struct GleamParams {
 // The gleam color transform (in/out rgb in [0,1] floats — reuses ColorFillRgb). For an output fragment at
 // normalized `uv`, the sheen boost is a luminance-keyed diagonal band: d = u + v·slant, a soft crest of
 // half-width `width` centered on `sweep`, with the WHOLE contribution scaled by `gain` — so gain == 0
-// returns `in` unchanged (the identity contract). Mirrors gleam.frag exactly (same op order, luma weights,
+// returns `in` unchanged (the identity contract). (u, v) is the pixel's place in the frame the effect measures —
+// the image, or the box of a region at RegionMeasure::Shape. Mirrors gleam.frag exactly (same op order, luma weights,
 // and 0.6 lift); pure arithmetic → constexpr, so static_assert-testable, the applyColorFill discipline.
 [[nodiscard]] constexpr ColorFillRgb applyGleam(ColorFillRgb in, float u, float v,
                                                 const GleamParams& p) noexcept {
@@ -1000,7 +1036,8 @@ static_assert(applyBlendMode(Vec4{0, 0, 0, 0}, Vec4{0.5f, 0, 0, 0.25f}, BlendMod
 // compose pixel whose SDF test point lands inside the shape: floor/ceil the viewport-space bbox to whole
 // viewport px, then ±1 px outward for float32 SDF slop, then scale to the compose grid. A fully-offscreen
 // shape collapses to a 1×1 degenerate-but-valid rect (backends need not accept a zero-area scissor; nothing
-// inside the shape is visible, so the gate never reads the effect result there).
+// inside the shape is visible, so the gate never reads the effect result there). The box over-covers by a pixel
+// for that slop; the exact box a region's effects measure is its sibling, regionMeasureBox.
 [[nodiscard]] inline IntRect regionScissorRect(const ShapePoints& shape, int composeScale,
                                                int composeW, int composeH) noexcept {
     const IntRect full{0, 0, composeW, composeH};
@@ -1031,6 +1068,71 @@ static_assert(applyBlendMode(Vec4{0, 0, 0, 0}, Vec4{0.5f, 0, 0, 0.25f}, BlendMod
         return IntRect{cx, cy, 1, 1};
     }
     return IntRect{x0, y0, x1 - x0, y1 - y0};
+}
+
+// The box a region's effects measure at RegionMeasure::Shape: the shape's bounding box in whole viewport pixels,
+// exact. The extent is the shape's `points` — or, for a curve boundary, its segments' live control points, whose
+// hull holds each segment — inflated by `radius` plus half `strokeWidth`; under a non-identity `transform` it is
+// the hull of that local box's four corners carried through the transform (the gate tests a point through the
+// inverse, so the carried box bounds the carried shape, and a residue of the carry's float arithmetic under 1/256 px
+// is dropped so a box carried onto whole pixels — a quarter turn — lands on them); then floor of the minimum and
+// ceil of the maximum per axis. No slop: a rectangle measures itself. An inverted shape (the outside has no box) and an empty one (no
+// region — the whole frame) answer nullopt, and their effects measure the frame.
+[[nodiscard]] inline std::optional<IntRect> regionMeasureBox(const ShapePoints& shape) noexcept {
+    if (shape.invert || (shape.points.empty() && shape.curve.empty())) return std::nullopt;
+    float minX = std::numeric_limits<float>::infinity(), minY = minX;
+    float maxX = -std::numeric_limits<float>::infinity(), maxY = maxX;
+    const auto grow = [&](float x, float y) {
+        minX = std::min(minX, x);  minY = std::min(minY, y);
+        maxX = std::max(maxX, x);  maxY = std::max(maxY, y);
+    };
+    if (!shape.curve.empty()) {
+        for (const CurveSegment& c : shape.curve) {
+            grow(c.p0.x, c.p0.y);
+            grow(c.p1.x, c.p1.y);
+            if (c.degree != CurveDegree::Linear) grow(c.p2.x, c.p2.y);
+            if (c.degree == CurveDegree::Cubic) grow(c.p3.x, c.p3.y);
+        }
+    } else {
+        for (const Point& p : shape.points) grow(p.x, p.y);
+    }
+    const float inflate = shape.radius + shape.strokeWidth * 0.5f;
+    minX -= inflate;  minY -= inflate;  maxX += inflate;  maxY += inflate;
+    float residue = 0.0f;
+    if (!shape.transform.isIdentity()) {
+        residue = 1.0f / 256.0f;
+        const Transform& t = shape.transform;
+        const float cx[2] = {minX, maxX};
+        const float cy[2] = {minY, maxY};
+        minX = minY = std::numeric_limits<float>::infinity();
+        maxX = maxY = -std::numeric_limits<float>::infinity();
+        for (const float x : cx)
+            for (const float y : cy) grow(t.applyX(x, y), t.applyY(x, y));
+    }
+    const int x0 = static_cast<int>(std::floor(minX + residue)), y0 = static_cast<int>(std::floor(minY + residue));
+    const int x1 = static_cast<int>(std::ceil(maxX - residue)),  y1 = static_cast<int>(std::ceil(maxY - residue));
+    return IntRect{x0, y0, x1 - x0, y1 - y0};
+}
+
+// The rect a region's effects measure, in the coordinates its shape is in: the shape's box at
+// RegionMeasure::Shape, or `frame` — the frame the effects run in, at Frame or for a shape with no box.
+[[nodiscard]] inline IntRect regionMeasureRect(const ShapePoints& shape, RegionMeasure measure,
+                                               IntRect frame) noexcept {
+    if (measure != RegionMeasure::Shape) return frame;
+    return regionMeasureBox(shape).value_or(frame);
+}
+
+// `rect` as the measure frame of an image covering `frame` (both in the same pixels — viewport pixels with the
+// canvas's origin under Canvas::Output, or a sprite's quad pixels): its origin and size in the image's uv. A rect
+// equal to the frame is the default frame, exactly.
+[[nodiscard]] inline MeasureFrame measureFrame(IntRect rect, IntRect frame) noexcept {
+    if (rect == frame || frame.width <= 0 || frame.height <= 0) return MeasureFrame{};
+    const float fw = static_cast<float>(frame.width);
+    const float fh = static_cast<float>(frame.height);
+    return MeasureFrame{.u      = static_cast<float>(rect.x - frame.x) / fw,
+                        .v      = static_cast<float>(rect.y - frame.y) / fh,
+                        .width  = static_cast<float>(rect.width) / fw,
+                        .height = static_cast<float>(rect.height) / fh};
 }
 
 // ── Region batching (the instanced-additive fast path) ─────────────────────────────────────────
@@ -1257,35 +1359,37 @@ struct GatherGrouping {
     return g;
 }
 
-// The stride of a gather record in float4s: the 3-float4 (48-byte) header + one float4 per 16 bytes of the
+// The stride of a gather record in float4s: the 4-float4 (64-byte) header + one float4 per 16 bytes of the
 // stage's packed cbuffer. The generated gather shader bakes the SAME value as a compile-time constant
 // (kGatherStride, from its reflected cbuffer size), and the CPU uploads the packer's bytes verbatim — so
 // this and the shader agree by construction. `packedParamBytes` is the packer's returned size (already a
 // 16-byte multiple, or 0 for a parameterless shader); the round-up guards against a non-multiple.
 [[nodiscard]] constexpr std::uint32_t gatherRecordFloat4s(std::size_t packedParamBytes) noexcept {
-    return 3u + static_cast<std::uint32_t>((packedParamBytes + 15u) / 16u);
+    return 4u + static_cast<std::uint32_t>((packedParamBytes + 15u) / 16u);
 }
 
-// Build ONE gathered region's GPU record: the 48-byte header (byte-identical to the renderer's
-// GpuRegionBatch / region_batch.vert's RegionBatchRecord — uvBox px→uv, spine viewport px, radius + pads)
-// followed by the stage's packed cbuffer bytes, zero-padded to a 16-byte (float4) multiple. The gather
-// fragment reads the header (float4 0 = uv bbox for the quick-reject, float4 1 = spine, float4 2.x =
-// radius) and retroppLoadParams reads the params from float4 3 onward. The px→uv box math mirrors the
+// Build ONE gathered region's GPU record: the 64-byte header (byte-identical to the renderer's
+// GpuRegionBatch / region_batch.vert's RegionBatchRecord — uvBox px→uv, spine viewport px, radius + pads, the
+// measure frame) followed by the stage's packed cbuffer bytes, zero-padded to a 16-byte (float4) multiple. The
+// gather fragment reads the header (float4 0 = uv bbox for the quick-reject, float4 1 = spine, float4 2.x =
+// radius, float4 3 = the frame the region's stage measures — its origin and size in the image's uv, the default
+// frame unless the region measures its shape) and retroppLoadParams reads the params from float4 4 onward. The px→uv box math mirrors the
 // renderer's toGpuRegionBatch exactly (the single covering-box authority is regionBatchInstance's
 // box == regionScissorRect); it is pinned by unit tests. Emitted as raw bytes so the renderer uploads it
 // verbatim into the run's storage buffer.
 [[nodiscard]] inline std::vector<std::byte>
 gatherRecordBytes(const RegionBatchInstance& in, int composeW, int composeH,
-                  std::span<const std::byte> packedParams) {
+                  std::span<const std::byte> packedParams, MeasureFrame measure = {}) {
     const float cw = static_cast<float>(composeW > 0 ? composeW : 1);
     const float ch = static_cast<float>(composeH > 0 ? composeH : 1);
-    const float header[12] = {
+    const float header[16] = {
         static_cast<float>(in.box.x) / cw,
         static_cast<float>(in.box.y) / ch,
         static_cast<float>(in.box.x + in.box.width)  / cw,
         static_cast<float>(in.box.y + in.box.height) / ch,
         in.p0.x, in.p0.y, in.p1.x, in.p1.y,
         in.radius, 0.0f, 0.0f, 0.0f,
+        measure.u, measure.v, measure.width, measure.height,
     };
     const std::size_t paramPadded = ((packedParams.size() + 15u) / 16u) * 16u;
     std::vector<std::byte> bytes(sizeof(header) + paramPadded, std::byte{0});
@@ -1932,6 +2036,33 @@ struct CurveStencilParams {
     return r;
 }
 
+// The measure frame a region step's record carries (its pad0 and the inverse rows' last lanes), read back. A step
+// without kSpriteFxMeasureShape measures the frame its fragment evaluates in — the default frame, whatever its
+// lanes hold.
+[[nodiscard]] constexpr MeasureFrame spriteFxMeasureFrame(const SpriteFxRecord& r) noexcept {
+    if ((r.flags & kSpriteFxMeasureShape) == 0u) return MeasureFrame{};
+    return MeasureFrame{.u = r.pad0, .v = r.invRow0[3], .width = r.invRow1[3], .height = r.invRow2[3]};
+}
+
+// Seat a measure frame into a region step's record and mark it as measuring its shape.
+constexpr void seatSpriteFxMeasureFrame(SpriteFxRecord& r, MeasureFrame f) noexcept {
+    r.flags |= kSpriteFxMeasureShape;
+    r.pad0       = f.u;
+    r.invRow0[3] = f.v;
+    r.invRow1[3] = f.width;
+    r.invRow2[3] = f.height;
+}
+
+// A sprite region's measure at pack time: at RegionMeasure::Shape with a box, the box in the quad's uv (a sprite's
+// region is in its quad pixels, the quad {0, 0, art width, art height}); otherwise the record is left as packed and
+// its step measures the quad.
+inline void seatSpriteRegionMeasure(SpriteFxRecord& r, const Region& region, AssetDimensions art) noexcept {
+    if (region.measure != RegionMeasure::Shape) return;
+    const std::optional<IntRect> box = regionMeasureBox(region.shape);
+    if (!box) return;
+    seatSpriteFxMeasureFrame(r, measureFrame(*box, IntRect{0, 0, art.width, art.height}));
+}
+
 // Flatten a sprite's effects chain (whole-silhouette steps) followed by its regions (each region's effects,
 // sharing the region's shape / alpha / blend) into the contiguous record run the fragment reads. None-kind
 // effects and curve-boundary regions are skipped (the latter is unsupported inline). A region's Custom step is
@@ -1957,6 +2088,7 @@ struct CurveStencilParams {
                 e.kind == ScreenSpaceEffectKind::Swirl || e.kind == ScreenSpaceEffectKind::Glow)
                 continue;
             recs.push_back(packSpriteFxRecord(e, /*isRegion=*/true, r.shape, clampAlpha(r.alpha), r.blend));
+            seatSpriteRegionMeasure(recs.back(), r, s.size);
             if (e.kind == ScreenSpaceEffectKind::Custom) recs.push_back(SpriteFxRecord{});  // its parameters' carrier
         }
     }
@@ -2077,6 +2209,34 @@ struct PixelBox {
     const int x0 = static_cast<int>(std::floor(minX)), y0 = static_cast<int>(std::floor(minY));
     const int x1 = static_cast<int>(std::ceil(maxX)),  y1 = static_cast<int>(std::ceil(maxY));
     return PixelBox{.x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0};
+}
+
+// A lens region's measure frame in the scene. A lens's region is in the sprite's quad and its stage reads the scene,
+// so the quad-uv box its record carries is carried through the sprite's placement onto the `targetW` × `targetH`
+// viewport-pixel scene — the hull of the box's four corners to whole pixels, a residue of the placement's float
+// arithmetic under 1/256 px dropped so a box placed on whole pixels lands on them — and taken as the scene's uv.
+[[nodiscard]] inline MeasureFrame spriteLensMeasureFrame(const GpuSprite& s, MeasureFrame quad, int targetW,
+                                                         int targetH) {
+    if (targetW <= 0 || targetH <= 0) return MeasureFrame{};
+    const Transform h = spriteForwardMap(s);
+    float minX = 0.0f, minY = 0.0f, maxX = 0.0f, maxY = 0.0f;
+    for (int corner = 0; corner < 4; ++corner) {
+        const float cx = quad.u + ((corner & 1) != 0 ? quad.width : 0.0f);
+        const float cy = quad.v + (((corner >> 1) & 1) != 0 ? quad.height : 0.0f);
+        const float w  = h.m20 * cx + h.m21 * cy + h.m22;
+        if (!(w > 0.0f)) return MeasureFrame{};
+        const float px = (h.m00 * cx + h.m01 * cy + h.m02) / w;
+        const float py = (h.m10 * cx + h.m11 * cy + h.m12) / w;
+        const float ex = (px + 1.0f) * 0.5f * static_cast<float>(targetW);
+        const float ey = (1.0f - py) * 0.5f * static_cast<float>(targetH);
+        if (corner == 0) { minX = maxX = ex; minY = maxY = ey; }
+        minX = std::min(minX, ex); maxX = std::max(maxX, ex);
+        minY = std::min(minY, ey); maxY = std::max(maxY, ey);
+    }
+    constexpr float kResidue = 1.0f / 256.0f;
+    const int x0 = static_cast<int>(std::floor(minX + kResidue)), y0 = static_cast<int>(std::floor(minY + kResidue));
+    const int x1 = static_cast<int>(std::ceil(maxX - kResidue)),  y1 = static_cast<int>(std::ceil(maxY - kResidue));
+    return measureFrame(IntRect{x0, y0, x1 - x0, y1 - y0}, IntRect{0, 0, targetW, targetH});
 }
 
 // The same record, drawn into an atlas of `atlasW` × `atlasH` offset by (`dx`, `dy`) pixels instead of into
@@ -2693,6 +2853,7 @@ static_assert(sizeof(GpuHaloComposite) == 32, "GpuHaloComposite must match halo_
                 e.kind == ScreenSpaceEffectKind::Swirl || e.kind == ScreenSpaceEffectKind::Glow)
                 continue;
             recs.push_back(packSpriteFxRecord(e, /*isRegion=*/true, r.shape, clampAlpha(r.alpha), r.blend));
+            seatSpriteRegionMeasure(recs.back(), r, s.size);
             if (e.kind == ScreenSpaceEffectKind::Custom) recs.push_back(SpriteFxRecord{});  // its parameters' carrier
         }
     }

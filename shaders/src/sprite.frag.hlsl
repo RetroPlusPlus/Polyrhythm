@@ -301,7 +301,11 @@ float4 main(float2 spriteUV : TEXCOORD0,
         }
 #endif
         float4 src = float4(params.xyz, gate.x);       // ColorFill: the fill; gate.x = region alpha
-        if (kind == 6u) src = float4(applyGleam(c.rgb, fxUv.x, fxUv.y, params), gate.x);
+        // A region at RegionMeasure::Shape (kSpriteFxMeasureShape) measures its box: its frame rides gate.w and the
+        // inverse rows' last lanes, and a Gleam sweeps across it.
+        float2 frameUv = fxUv;
+        if ((flags & 16u) != 0u) frameUv = (fxUv - float2(gate.w, iv0.w)) / float2(iv1.w, iv2.w);
+        if (kind == 6u) src = float4(applyGleam(c.rgb, frameUv.x, frameUv.y, params), gate.x);
         else if (kind == 7u) src = float4(applySaturation(c.rgb, params.x), gate.x);
         else if (kind == 8u) {                         // Bloom — the bloomed pixel as the graded source
             // params.w is the step's own field row; params.z is 0 for a step that was never seated (no

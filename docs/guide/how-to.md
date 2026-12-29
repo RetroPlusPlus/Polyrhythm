@@ -187,6 +187,8 @@ the region's shape new coordinates or a `shape.transform` each frame and the fil
 spotlight or scanner sweep. A region works on a layer too (`DrawLayer::regions`), confining the fill to one
 layer.
 
+A region's effects measure the frame by default — a `Gleam`'s sweep or a `Custom` shader's `uv` runs across the whole picture, and the shape only decides where they write. Give the region `.measure = RegionMeasure::Shape` and they measure the shape's own box instead: the sweep crosses the shape, and a shader's `uv` runs 0 to 1 across it ([reference](draw-state.md#confining-an-effect-to-a-shape-region)).
+
 **Drawing the outline itself.** To show a *stroke* — a colored line *along* the shape's boundary instead
 of a filled interior — give the region a `shape.strokeWidth` and fill the band with `ColorFill`: a stroked
 `Region` + `ColorFill` **is** a drawn line (a ring, a border, or — with an open `fromCurve` — an arbitrary
