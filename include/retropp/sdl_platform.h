@@ -141,7 +141,9 @@ struct GamepadInfo {
 // screen less the system bars and the cutout — and publishes that rect; a size or a position asked for changes
 // nothing; the usable display size is the safe area's; the window is fullscreen from the start, and its chrome
 // is the system bars, which suppressNativeWindowChrome hides; the screen turns as the device does, or holds the
-// kind WindowConfig::orientations names at startup and window().orientations() names during play.
+// kind WindowConfig::orientations names at startup and window().orientations() names during play. A keyboard
+// attached to the device is a keyboard, not a pad, and the device's keyboard rises while the keyboard's slot
+// declares text input.
 class SdlPlatform : public Platform {
 public:
     // The canonical startup constructor: window from config.window. The default argument reads
