@@ -42,6 +42,16 @@ namespace {
     throw std::runtime_error(std::string{what} + ": " + SDL_GetError());
 }
 
+// Ends a construction that failed: the reason is read before anything is torn down, since SDL_Quit clears it, then
+// whatever exists is destroyed and the reason is thrown with the step's name.
+[[noreturn]] void quitAndFail(const char* what, SDL_GPUDevice* gpu, SDL_Window* window) {
+    const std::string why = SDL_GetError();
+    if (gpu != nullptr) SDL_DestroyGPUDevice(gpu);
+    if (window != nullptr) SDL_DestroyWindow(window);
+    SDL_Quit();
+    throw std::runtime_error(std::string{what} + ": " + why);
+}
+
 // How long the destructor keeps updating the pads after its stop, and how often: SDL's Switch driver
 // writes a held-back stop on the first update 30 ms after its last write, and closing a pad then waits
 // for the written packet.
@@ -214,7 +224,7 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
                                          ? SDL_INIT_VIDEO | SDL_INIT_GAMEPAD
                                          : SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO;
     if (!SDL_Init(subsystems)) {
-        fail("SDL_Init failed");
+        quitAndFail("SDL_Init failed", nullptr, nullptr);
     }
 
     // Window size = viewport × windowScale in LOGICAL points, clamped down so it fits the primary
@@ -253,8 +263,7 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
 #endif
     window_ = SDL_CreateWindow(config.window.title.c_str(), vp.width * scale, vp.height * scale, flags);
     if (!window_) {
-        SDL_Quit();
-        fail("SDL_CreateWindow failed");
+        quitAndFail("SDL_CreateWindow failed", nullptr, nullptr);
     }
 #if defined(__ANDROID__)
     // The window is the screen and is fullscreen from the start; its chrome is the system bars, which a program
@@ -282,16 +291,11 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
         SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_METALLIB,
         /*debug_mode=*/false, /*name=*/nullptr);
     if (!gpu_) {
-        SDL_DestroyWindow(window_);
-        SDL_Quit();
-        fail("SDL_CreateGPUDevice failed");
+        quitAndFail("SDL_CreateGPUDevice failed", nullptr, window_);
     }
 
     if (!SDL_ClaimWindowForGPUDevice(gpu_, window_)) {
-        SDL_DestroyGPUDevice(gpu_);
-        SDL_DestroyWindow(window_);
-        SDL_Quit();
-        fail("SDL_ClaimWindowForGPUDevice failed");
+        quitAndFail("SDL_ClaimWindowForGPUDevice failed", gpu_, window_);
     }
 
     holdContentsAtTopLeftWhileResizing(window_);
