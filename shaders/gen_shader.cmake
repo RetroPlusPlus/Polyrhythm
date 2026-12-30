@@ -6,7 +6,7 @@
 #
 #   cmake -DFORMAT=<metallib|spirv|dxil> -DSTAGE=<vert|frag> -DSTEM=<name>
 #         -DSRC=<file.hlsl> -DOUT=<header.h> -DTMP=<dir> [-DINCLUDE=<dir>]
-#         [-DGLSLANG=<path>] [-DSPIRV_CROSS=<path>] [-DDXC=<path>]
+#         [-DGLSLANG=<path>] [-DSPIRV_CROSS=<path>] [-DDXC=<path>] [-DRETROPP_METAL_SDK=<sdk>]
 #         -P shaders/gen_shader.cmake
 #
 # INCLUDE is the engine's shared-header directory (shaders/common), handed to whichever HLSL frontend this
@@ -17,9 +17,11 @@
 # Each platform's build compiles the shader format its SDL_GPU backend runs, using
 # that platform's native tools — nothing is cross-built and no bytecode is committed:
 #
-#     macOS   → metallib (HLSL→SPIR-V→MSL, then `xcrun metal`/`metallib` → precompiled) [Metal]
-#     Linux   → SPIR-V   (glslang HLSL→SPIR-V)                                           [Vulkan]
-#     Windows → DXIL     (dxc HLSL→DXIL)                                                 [Direct3D 12]
+#     macOS, iOS → metallib (HLSL→SPIR-V→MSL, then `xcrun -sdk <sdk> metal`/`metallib` → precompiled) [Metal]
+#     Linux      → SPIR-V   (glslang HLSL→SPIR-V)                                                    [Vulkan]
+#     Windows    → DXIL     (dxc HLSL→DXIL)                                                          [Direct3D 12]
+#
+# <sdk> is RETROPP_METAL_SDK: macosx, iphoneos or iphonesimulator, the SDK the build compiles against.
 #
 # The emitted header exposes one symbol, retropp::shaders::<stem>: a constexpr ShaderVariants
 # with a slot per format. Only this platform's slot holds bytes (<stem>_detail::kBytes); the
@@ -42,6 +44,10 @@ if(NOT DEFINED SPIRV_CROSS)
 endif()
 if(NOT DEFINED DXC)
     set(DXC dxc)
+endif()
+# The Metal SDK the metallib is compiled for; macosx when the caller names none.
+if(NOT DEFINED RETROPP_METAL_SDK)
+    set(RETROPP_METAL_SDK macosx)
 endif()
 
 # Include search path for the engine's shared headers, in each frontend's own spelling. Empty when no
@@ -1017,8 +1023,8 @@ if(FORMAT STREQUAL "spirv" OR FORMAT STREQUAL "metallib")
         # BINARY (no NUL terminator; the variant size is the file's byte length).
         set(_air "${TMP}/${TAG}.air")
         set(_metallib "${TMP}/${TAG}.metallib")
-        run_tool(xcrun -sdk macosx metal -c "${_msl}" -o "${_air}")
-        run_tool(xcrun -sdk macosx metallib "${_air}" -o "${_metallib}")
+        run_tool(xcrun -sdk "${RETROPP_METAL_SDK}" metal -c "${_msl}" -o "${_air}")
+        run_tool(xcrun -sdk "${RETROPP_METAL_SDK}" metallib "${_air}" -o "${_metallib}")
         file(READ "${_metallib}" _hex HEX)
         hex_to_byte_array(kBytes "${_hex}" _array)
     endif()

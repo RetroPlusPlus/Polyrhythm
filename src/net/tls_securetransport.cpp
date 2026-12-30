@@ -10,17 +10,23 @@
 // alone — the project's warning bar is not lowered anywhere else for it. If Apple removes it, this
 // becomes a transport of its own rather than a layer, and the Stream contract is what keeps that a
 // contained change.
+//
+// On iOS the same stack carries the stream, and a certificate's expiry is read from its own DER
+// (src/net/der_validity.h): the validity accessors of the Security framework are macOS's.
 
 #include "src/net/tls.h"
 
 #if defined(__APPLE__)
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <TargetConditionals.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include <Security/SecCertificate.h>
+#if !TARGET_OS_IPHONE
 #include <Security/SecCertificateOIDs.h>
+#endif
 #include <Security/SecImportExport.h>
 #include <Security/SecTrust.h>
 #include <Security/SecureTransport.h>
@@ -28,6 +34,12 @@
 #include <algorithm>
 #include <cstring>
 #include <utility>
+
+#if TARGET_OS_IPHONE
+#include <optional>
+
+#include "src/net/der_validity.h"
+#endif
 
 namespace retropp::net {
 namespace {
@@ -344,6 +356,15 @@ bool TlsStream::closed() const noexcept {
     return state_ == nullptr || state_->carrier.closed || state_->carrier.stream->closed();
 }
 
+#if TARGET_OS_IPHONE
+// The validity field's notAfter time, read from the DER.
+Status certificateExpiry(std::span<const std::byte> der, std::int64_t& unixSeconds) {
+    const std::optional<std::int64_t> notAfter = detail::certificateNotAfter(der);
+    if (!notAfter) return Status::Other;
+    unixSeconds = *notAfter;
+    return Status::Ok;
+}
+#else
 Status certificateExpiry(std::span<const std::byte> der, std::int64_t& unixSeconds) {
     CFDataRef blob = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(der.data()),
                                   static_cast<CFIndex>(der.size()));
@@ -379,6 +400,7 @@ Status certificateExpiry(std::span<const std::byte> der, std::int64_t& unixSecon
     CFRelease(values);
     return result;
 }
+#endif  // TARGET_OS_IPHONE
 
 }  // namespace retropp::net
 

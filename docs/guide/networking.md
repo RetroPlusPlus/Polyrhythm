@@ -225,7 +225,7 @@ holding nothing answers `Closed`.
 
 ## TLS
 
-TLS takes a `Stream` and is a `Stream`, so it runs over a TCP stream and equally over the in-process pair. The library is the operating system's own: SecureTransport on macOS, SChannel on Windows, the system's OpenSSL on Linux, and on Android the device's own TLS provider, reached through `javax.net.ssl`.
+TLS takes a `Stream` and is a `Stream`, so it runs over a TCP stream and equally over the in-process pair. The library is the operating system's own: SecureTransport on macOS and iOS, SChannel on Windows, the system's OpenSSL on Linux, and on Android the device's own TLS provider, reached through `javax.net.ssl`.
 
 A client validates what its peer presents, in one of two ways, chosen by `TlsClientConfig::pinned`:
 
@@ -472,5 +472,5 @@ The first status line reads `SEARCHING` while a copy looks for a peer, and `DIAL
 - [environment-setup.md](environment-setup.md) — the OpenSSL development headers a Linux build needs.
 - [messages.md](messages.md) — messages declared field by field, and a link that carries them to its peers.
 - [run-loop-and-timing.md](run-loop-and-timing.md) — the tick a game polls its streams and sockets from.
-- The public header is `include/retropp/net.h`. The implementation is `src/net/`: the socket calls per operating system in `socket_posix.cpp` and `socket_win32.cpp`, which also answer `localAddresses`; the in-process pair in `in_process.cpp`; the streams, listeners and datagram sockets in `connection.cpp`; dialing with TLS in `open_tls.cpp`; TLS per operating system in `tls_securetransport.cpp`, `tls_schannel.cpp`, `tls_openssl.cpp` and `tls_android.cpp`; the Wi-Fi multicast lock a datagram socket holds on Android in `wifi_multicast_lock.cpp`; and `parseEndpoint`, `broadcastAddress` and `backoffDelay`, which ask the operating system nothing, in `address.cpp`.
+- The public header is `include/retropp/net.h`. The implementation is `src/net/`: the socket calls per operating system in `socket_posix.cpp` and `socket_win32.cpp`, which also answer `localAddresses`; the in-process pair in `in_process.cpp`; the streams, listeners and datagram sockets in `connection.cpp`; dialing with TLS in `open_tls.cpp`; TLS per operating system in `tls_securetransport.cpp`, `tls_schannel.cpp`, `tls_openssl.cpp` and `tls_android.cpp`, with the read of a certificate's expiry from its DER that iOS takes in `der_validity.h`; the Wi-Fi multicast lock a datagram socket holds on Android in `wifi_multicast_lock.cpp`; and `parseEndpoint`, `broadcastAddress` and `backoffDelay`, which ask the operating system nothing, in `address.cpp`.
 - The worked example is `examples/lan_link/main.cpp`: the announce and finding a peer, and each player's position carried as a declared message on a link.
