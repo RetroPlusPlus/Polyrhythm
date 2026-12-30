@@ -670,7 +670,7 @@ loop.simTick([&](const InputState& in) {
 });
 ```
 
-A tick without the call has text input off, so closing the field needs nothing more. While it is on, a key that types is text and drives no action — Backspace included, which arrives in the text as `'\b'` in its place among the characters, so `put` erases there. Enter, Tab, Escape and the arrows type nothing and keep driving their actions. See [input.md](input.md#typed-text).
+A tick without the call has text input off, so closing the field needs nothing more. While it is on, a key that types is text and drives no action — Backspace included, which arrives in the text as `'\b'` in its place among the characters, so `put` erases there. Enter, Tab, Escape and the arrows type nothing and keep driving their actions. On Android the device's keyboard rises while the field is open and goes when it closes. See [input.md](input.md#typed-text).
 
 ## Hide the cursor, or read the mouse as a spinner <a id="pointer-modes"></a>
 

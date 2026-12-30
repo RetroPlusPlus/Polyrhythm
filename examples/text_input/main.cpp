@@ -11,6 +11,7 @@
 // nothing declares text input, so letters type nothing and F flashes the label.
 //
 //   Tab        open / close the field
+//   a tap      open / close the field, on a touchscreen
 //   letters    type (A–Z, 0–9, '.', '-', space; lowercase is shown as uppercase)
 //   Backspace  erase the last place
 //   Enter      save the name (shown under the field and printed), clear the field and close it
@@ -179,7 +180,7 @@ int main() {
     Renderer    renderer{platform.device(), platform.sdlWindow()};
 
     platform.actions(ActionMap{
-        {Action::Toggle, {SDL_SCANCODE_TAB}},
+        {Action::Toggle, {SDL_SCANCODE_TAB, Gesture::Tap}},
         {Action::Commit, {SDL_SCANCODE_RETURN}},
         {Action::Quit,   {SDL_SCANCODE_ESCAPE}},
         {Action::Flash,  {SDL_SCANCODE_F}},
@@ -260,10 +261,11 @@ int main() {
         }
 
         write(1, 12, "TAB   OPEN-CLOSE", dimPal);
-        write(1, 13, "ENTER SAVE", dimPal);
-        write(1, 14, "BKSP  ERASE", dimPal);
-        write(1, 15, "F     FLASH", dimPal);
-        write(1, 16, "ESC   QUIT", dimPal);
+        write(1, 13, "TAP   OPEN-CLOSE", dimPal);
+        write(1, 14, "ENTER SAVE", dimPal);
+        write(1, 15, "BKSP  ERASE", dimPal);
+        write(1, 16, "F     FLASH", dimPal);
+        write(1, 17, "ESC   QUIT", dimPal);
 
         frame.layers.clear();
         DrawLayer text{.key = "text"};
@@ -275,9 +277,9 @@ int main() {
         renderer.renderFrame(frame);
     });
 
-    std::printf("Typed text — Tab opens the name field; type letters, digits, '.', '-' or space; Backspace "
-                "erases; Enter saves the name, shows it under the field and closes the field. F flashes the label while the field is "
-                "closed and types an F while it is open. Escape quits.\n");
+    std::printf("Typed text — Tab, or a tap on a touchscreen, opens and closes the name field; type letters, digits, "
+                "'.', '-' or space; Backspace erases; Enter saves the name, shows it under the field and closes the field. "
+                "F flashes the label while the field is closed and types an F while it is open. Escape quits.\n");
     WindowedHost{loop, platform}.run();
     return 0;
 }

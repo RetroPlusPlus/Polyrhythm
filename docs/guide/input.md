@@ -273,6 +273,8 @@ digital, values, active device, and the analog/pointer reads — per slot; each 
 history. One `ActionMap` serves every slot. Routing is runtime device state on the platform object;
 a reconnected pad re-enters at slot 0.
 
+On Android the list holds controllers: a device with a stick or a hat-type D-pad. A keyboard with arrow keys, or a remote, is a keyboard — it is not in the list, its arrows are the arrow keys, its center button Enter and its back button Escape.
+
 ## The active-device signal
 
 ```cpp
@@ -421,9 +423,9 @@ The rules:
 - **Typed between two ticks arrives on the next tick, in order, once** — the guarantee `justPressed` gives a press. In a catch-up batch the first tick receives it and the later ticks receive none.
 - **A key that types is text.** While text input is on, a key that types — a letter, a digit, punctuation, space, Backspace, or any key whose press produced text, such as a keypad digit under Num Lock — drives no action, so typing a name never fires the game's Jump or Fire. The key returns to its actions once it is released, so a letter still held on the tick the field closes does not fire either. Enter, Tab, Escape, the arrows and the function keys type nothing and keep driving their actions — bind Commit and Cancel to them — and the mouse and every pad keep driving theirs.
 - **The keyboard's slot.** Text belongs to the slot the keyboard feeds (`assignKeyboard`); declare `textInput(n)` for that slot. A declaration for a slot the keyboard does not feed takes effect when the keyboard is assigned to it.
-- **The game draws the field.** The game draws its own places and keeps the characters its font has. An input method's text arrives when the player commits it. On a system where SDL shows an on-screen keyboard when text input starts, that keyboard is up while text input is on.
+- **The game draws the field.** The game draws its own places and keeps the characters its font has. An input method's text arrives when the player commits it. On Android the device's keyboard rises on the first tick that declares text input and goes on the first tick without the call; what the player types on it arrives as `textEntered()`, its Backspace as `'\b'`, and its Enter is the Return key, so a `Commit` row on `SDL_SCANCODE_RETURN` reads it. A hardware keyboard attached to the device types into the same field.
 
-`examples/text_input/` shows it live: Tab opens a seven-place name field, typing fills it, Backspace erases and Enter saves the name, shows it under the field and closes the field. F flashes the label while the field is closed and types an F while it is open — the tick reads the Flash action with no check of the field.
+`examples/text_input/` shows it live: Tab opens a seven-place name field — a tap opens and closes the field on a touchscreen — typing fills it, Backspace erases and Enter saves the name, shows it under the field and closes the field. F flashes the label while the field is closed and types an F while it is open — the tick reads the Flash action with no check of the field.
 
 ## Pointer & analog input
 

@@ -1983,6 +1983,7 @@ if(RETROPP_BUILD_TESTS)
         tests/windowed_host_test.cpp
         tests/app_lifecycle_test.cpp
         tests/screen_test.cpp
+        tests/android_keyboard_test.cpp
         tests/canvas_test.cpp
         tests/region_measure_test.cpp
         tests/virtual_controls_test.cpp

@@ -204,6 +204,12 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     [[maybe_unused]] static const bool mainReady = [] { SDL_SetMainReady(); return true; }();
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");  // a finger is the pointer by the platform's own rule (fingerEvent)
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");  // a mouse is never a finger
+#if defined(__ANDROID__)
+    // A device with no stick and no hat — a keyboard with arrow keys, a remote — is a keyboard: it is never
+    // announced as a pad, and its arrows, Enter and Escape arrive as keys. SDL reads the hint as it announces a
+    // device, and SDL_Init announces the first ones.
+    SDL_SetHint(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0");
+#endif
     const SDL_InitFlags subsystems = devices == Devices::InputOnly
                                          ? SDL_INIT_VIDEO | SDL_INIT_GAMEPAD
                                          : SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO;

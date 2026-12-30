@@ -81,14 +81,19 @@ jobs:
       - name: Build
         run: cmake --build /tmp/retropp-engine-ci-build-android --parallel
 
-      # An arm64 Android 15 emulator, created on the first run and kept: started with no window and no
-      # snapshot, and ready once Android reports its boot complete.
+      # An arm64 Android 15 emulator with a built-in keyboard — the configuration of a phone with a Bluetooth
+      # keyboard, which the keyboard cases need — created on the first run and kept: started with no window
+      # and no snapshot, and ready once Android reports its boot complete.
       - name: The emulator boots
         run: |
           if ! avdmanager list avd 2>/dev/null | grep -q 'Name: polyrhythm_api35'; then
             echo no | AVDMANAGER_OPTS="-Dcom.android.sdkmanager.toolsdir=$ANDROID_HOME/cmdline-tools/latest" \
               avdmanager create avd -n polyrhythm_api35 -k "system-images;android-35;google_apis;arm64-v8a"
           fi
+          avd_config="$HOME/.android/avd/polyrhythm_api35.avd/config.ini"
+          { grep -v '^hw.keyboard=' "$avd_config"; echo 'hw.keyboard=yes'; } > "$RUNNER_TEMP/avd-config.ini"
+          mv "$RUNNER_TEMP/avd-config.ini" "$avd_config"
+          grep '^hw.keyboard=' "$avd_config"
           nohup emulator -avd polyrhythm_api35 -no-window -no-audio -no-boot-anim -no-snapshot \
             > "$RUNNER_TEMP/emulator.log" 2>&1 &
           adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done'
