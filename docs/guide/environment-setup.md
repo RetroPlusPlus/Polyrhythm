@@ -1,6 +1,6 @@
 # Environment setup
 
-Getting a machine ready to build Polyrhythm, from nothing, on macOS, Windows or Linux, and for Android from macOS or Linux. Follow the section for your OS, then the shared **Get the source** and **Build and verify** steps — they are the same everywhere. The **Android** section adds the Android build on top of a macOS or Linux setup.
+Getting a machine ready to build Polyrhythm, from nothing, on macOS, Windows or Linux, for Android from macOS or Linux, and for iOS from macOS. Follow the section for your OS, then the shared **Get the source** and **Build and verify** steps — they are the same everywhere. The **Android** section adds the Android build on top of a macOS or Linux setup, and the **iOS** section the iOS build on top of a macOS setup.
 
 At the end you will have the platform built, its test suite passing, and a runnable example on screen.
 
@@ -14,6 +14,7 @@ Already have a toolchain and just want the requirements list? See
 - [Windows](#windows)
 - [Linux](#linux)
 - [Android](#android)
+- [iOS](#ios)
 - [Get the source](#get-the-source)
 - [Build and verify](#build-and-verify)
 - [Path A — work on the platform itself](#path-a--work-on-the-platform-itself)
@@ -30,6 +31,7 @@ Already have a toolchain and just want the requirements list? See
 | **A shader toolchain** | shaders compile to the platform's native format at build time |
 | **Ninja** (optional) | faster builds than the default generator |
 | **The Android SDK and NDK** (Android only) | the cross toolchain, the emulator and the APK tools |
+| **Xcode with the iOS SDK** (iOS only) | the cross toolchain, the Simulator and the device tools |
 
 The shader toolchain differs per platform and is the part people miss, so each section below installs
 it explicitly. Everything else the build needs — SDL3, SameBoy, Snaggletooth, lodepng, the audio decoders,
@@ -249,7 +251,7 @@ cmake -S . -B build-android -G Ninja \
 cmake --build build-android --parallel
 ```
 
-The configure prints `TLS stack: none` and the SDK and JDK it found. The build writes one APK per program under `build-android/android/`. Start the emulator, wait for it to finish booting, then install and start `hello_world`:
+The configure prints `TLS stack: javax.net.ssl (the device's provider)` and the SDK and JDK it found. The build writes one APK per program under `build-android/android/`. Start the emulator, wait for it to finish booting, then install and start `hello_world`:
 
 ```sh
 emulator -avd polyrhythm_api35 -no-snapshot-save &
@@ -271,6 +273,88 @@ ctest --test-dir build-android -R NetTlsTrustRoots --extra-verbose
 The first runs every case in one process on the device as the row `retroppengine-tests.Sweep`, then each example program in turn — the device answers one program at a time, so the rows run one after another; the other two run the cadence programs and the trust-root cases. A program's output is in `adb logcat -s stdout:* stderr:* retropp:*` as it runs, and in `build-android/android/logs/<row>.log` after, where the sweep's log ends with gtest's count of cases run, passed and skipped.
 
 [build-and-consume.md § Android](build-and-consume.md#android) covers declaring your own program and what the APK holds.
+
+---
+
+## iOS
+
+The iOS build runs on a Mac set up by the macOS section above: the build machine's compiler builds the SNES assemblers the build runs, and its `glslang` and `spirv-cross` compile the shaders. On top of that it needs Xcode, which carries the iOS SDK, the Simulator and the tools that reach a device. The platform's own CMake builds and signs each app bundle, with no Xcode project.
+
+### Xcode
+
+**Verified with Xcode 27.3 on Apple Silicon.**
+
+Install Xcode 27 or later from the App Store and open it once, so it finishes installing its components. Then select it and add its Metal toolchain, a separate download of about 840 MB:
+
+```sh
+sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+xcodebuild -downloadComponent MetalToolchain
+```
+
+Verify:
+
+```sh
+xcrun --sdk iphoneos --show-sdk-version
+xcrun -sdk iphoneos metal --version
+xcrun simctl list devices available
+```
+
+### A device
+
+The programs that draw run on a device; the Simulator's GPU cannot run them ([build-and-consume.md § iOS](build-and-consume.md#ios)). The device has Developer Mode on — Settings → Privacy & Security → Developer Mode — and is plugged in and trusted. It is listed, with its identifier, by:
+
+```sh
+xcrun devicectl list devices
+```
+
+### Signing
+
+A program on a device carries a development signature: an Apple Developer team's development certificate in the login keychain, and a development provisioning profile that covers the device. Xcode makes both when it signs any app of yours for the device with automatic signing — add your Apple Account under Xcode → Settings → Accounts, then run any iOS project on the device once; a new project from Xcode's iOS App template does. The team is the organizational unit of the certificate:
+
+```sh
+security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject   # … OU=<team> …
+```
+
+The first device build asks for `codesign`'s access to the certificate's key in the keychain; allow it, and **Always Allow** keeps later builds from asking.
+
+### Build and run on iOS
+
+From the repository root (see **Get the source** below). The Simulator first: open Device Hub, the app in Xcode that shows the simulated devices, boot a device so that its screen appears there, then configure, build, install and start `hello_world`:
+
+```sh
+open -a DeviceHub
+xcrun simctl boot "<device>"          # a name or identifier from `xcrun simctl list devices available`
+cmake -S . -B build-ios-sim -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0
+cmake --build build-ios-sim --parallel
+cmake --build build-ios-sim --target install-retropp-hello-world
+cmake --build build-ios-sim --target start-retropp-hello-world
+```
+
+The configure prints `Metal SDK: iphonesimulator` and `TLS stack: SecureTransport`. `hello_world` starts and stops at the GPU device, and its console names SDL's reason: `SDL_CreateGPUDevice failed: Device does not meet the hardware requirements for SDL_GPU Metal` — SDL's GPU needs Metal GPU family Apple3, and the Simulator's device is family Apple2.
+
+Then the device, with the team and the device on the configure line:
+
+```sh
+cmake -S . -B build-ios -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
+  -DRETROPP_IOS_TEAM=<team> -DRETROPP_IOS_DEVICE=<device>
+cmake --build build-ios --parallel
+cmake --build build-ios --target install-retropp-hello-world
+cmake --build build-ios --target start-retropp-hello-world
+```
+
+The configure prints the signing identity and the provisioning profile it found, and `Metal SDK: iphoneos`. With the device unlocked, "Hello, world!" appears on its screen, and the console stays attached until the program ends.
+
+The platform's tests run on the device from the same tree, gtest's arguments after the bundle identifier:
+
+```sh
+cmake --build build-ios --target install-retroppengine-tests
+xcrun devicectl device process launch --device <device> --console --terminate-existing org.retropp.tests \
+  --gtest_filter='NetTls.*:DisplayLink.*'
+```
+
+[build-and-consume.md § iOS](build-and-consume.md#ios) covers declaring your own program, its signing and what the bundle holds.
 
 ---
 
@@ -328,7 +412,7 @@ is in `build/examples/` — `ls` it to see the full list.
 A window should open. That is the whole toolchain — compiler, shader compilation, SDL, the GPU
 backend — working end to end.
 
-The Android build of the same tree is configured and verified in [Android](#android).
+The Android and iOS builds of the same tree are configured and verified in [Android](#android) and [iOS](#ios).
 
 ---
 

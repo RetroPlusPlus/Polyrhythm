@@ -28,11 +28,11 @@ class TypingKeys;
 struct SdlPlatformTestAccess;  // src/sdl_platform_testing.h — a platform with its window and input, no GPU device
 
 // The display's refresh signal for one window. On macOS it is a CADisplayLink made from the window's
-// NSWindow (macOS 14 and later), so it follows the window to whichever display it is on; it runs on a
-// dedicated thread's run loop, and each callback latches the display's target time for the frame being
-// prepared and wakes a waiting wait(). Elsewhere start() returns false and wait() returns nothing.
-// The realization is src/sdl_platform_display_link.mm on Apple platforms and src/sdl_platform.cpp on the
-// others.
+// NSWindow (macOS 14 and later), so it follows the window to whichever display it is on, and on iOS one
+// made from the window's screen; it runs on a dedicated thread's run loop, and each callback latches the
+// display's target time for the frame being prepared and wakes a waiting wait(). Elsewhere start() returns
+// false and wait() returns nothing. The realization is src/sdl_platform_display_link.mm on Apple platforms
+// and src/sdl_platform.cpp on the others.
 class DisplayLink {
 public:
     DisplayLink();

@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.28)
+# The iOS floor is iOS 18. The deployment target reaches the compiler only when it is set before project(), so an
+# iOS configure of this tree as the top-level project that names none takes 18.0 here; the check after project()
+# refuses one below it.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "18.0" CACHE STRING "The iOS deployment target")
+endif()
 project(retropp-engine VERSION 0.1.0 LANGUAGES CXX C)
 # Objective-C++ on Apple platforms, for the one file that makes the window's display link
 # (src/sdl_platform_display_link.mm). Enabled here, before any subdirectory, so every directory below sees it.
@@ -29,6 +35,24 @@ if(ANDROID)
     # headers; the program links SDL with the engine.
     add_library(retropp-android-entry OBJECT src/android_entry.c)
     target_link_libraries(retropp-android-entry PRIVATE SDL3::SDL3)
+endif()
+# iOS is CMake's iOS platform configure of this same tree, for a device (CMAKE_OSX_SYSROOT iphoneos) or the
+# Simulator (iphonesimulator). The floor is iOS 18: a deployment target below it stops the configure here.
+# RetroppIos resolves the signing and defines the bundle, install and start steps retropp_add_program runs for
+# every program on iOS.
+if(IOS)
+    if(CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 18.0)
+        message(FATAL_ERROR "Polyrhythm on iOS needs iOS 18 or later; configure with "
+                            "-DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 or higher.")
+    endif()
+    list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ios")
+    include(RetroppIos)
+    # A program's entry on iOS (src/ios_entry.c), compiled once here, where C is enabled, and linked into every
+    # program by retropp_add_program, which names its function the link's entry point. It hands the process to
+    # UIKit through SDL, so it compiles against SDL's headers, with SDL_MAIN_HANDLED keeping the game's main().
+    add_library(retropp-ios-entry OBJECT src/ios_entry.c)
+    target_link_libraries(retropp-ios-entry PRIVATE SDL3::SDL3)
+    target_compile_definitions(retropp-ios-entry PRIVATE SDL_MAIN_HANDLED)
 endif()
 
 # ── Lean by default: optimized + stripped ───────────────────────────────────────
@@ -181,6 +205,10 @@ if(RETROPP_BUILD_EXAMPLES)
 else()
     set(SDL_DIALOG   OFF CACHE BOOL "")
 endif()
+# On iOS the engine draws through SDL_GPU alone, so SDL's OpenGL ES support is off.
+if(IOS)
+    set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+endif()
 add_subdirectory(third_party/sdl EXCLUDE_FROM_ALL SYSTEM)
 
 # ── lodepng (vendored single-file PNG decoder) ────────────────────────────────
@@ -290,6 +318,11 @@ endif()
 set(SNAGGLETOOTH_BUILD_TOOLS  ON  CACHE BOOL "" FORCE)
 set(SNAGGLETOOTH_BUILD_TESTS  OFF CACHE BOOL "" FORCE)
 set(SNAGGLETOOTH_BUILD_PLAYER OFF CACHE BOOL "" FORCE)
+# The engine hands Snaggletooth no GPU device, and Snaggletooth's shader compiles for the macOS SDK alone, so its
+# GPU PPU is off on iOS.
+if(IOS)
+    set(SNAGGLETOOTH_GPU_PPU OFF CACHE BOOL "" FORCE)
+endif()
 add_subdirectory(third_party/snaggletooth EXCLUDE_FROM_ALL SYSTEM)
 
 # The two assemblers on the build machine, for a cross build. The SNES sound driver's bakes and every Embed
@@ -336,9 +369,9 @@ endfunction()
 # the same symbol surface as before; formats not built here are nullptr constants
 # selectShader treats as absent.
 #
-#   macOS   → metallib (spirv-cross SPIR-V→MSL, xcrun metal/metallib → lib)  brew install glslang spirv-cross
-#   Linux   → SPIR-V   (glslang HLSL→SPIR-V)                                  apt install glslang-tools
-#   Windows → DXIL     (dxc, ships with the Windows SDK)
+#   macOS, iOS → metallib (spirv-cross SPIR-V→MSL, xcrun metal/metallib → lib)  brew install glslang spirv-cross
+#   Linux      → SPIR-V   (glslang HLSL→SPIR-V)                                  apt install glslang-tools
+#   Windows    → DXIL     (dxc, ships with the Windows SDK)
 if(APPLE)
     set(RETROPP_SHADER_FORMAT metallib)
 elseif(WIN32)
@@ -400,15 +433,23 @@ else()
         # without it is a hard error, never a silent fallback to shipping MSL source.
         # Run `metal --version`, not `xcrun -f metal`: the shim resolves even when the
         # downloadable Metal Toolchain component is absent, so only executing it proves
-        # the compiler is really present.
-        execute_process(COMMAND xcrun -sdk macosx metal --version
+        # the compiler is really present. The SDK is the sysroot's — macosx, iphoneos or
+        # iphonesimulator — and the shaders compile against the same one.
+        if(IOS)
+            set(_retropp_metal_sdk "${RETROPP_IOS_SDK}")
+        else()
+            set(_retropp_metal_sdk macosx)
+        endif()
+        execute_process(COMMAND xcrun -sdk ${_retropp_metal_sdk} metal --version
                         RESULT_VARIABLE _retropp_metal_rc OUTPUT_QUIET ERROR_QUIET)
         if(NOT _retropp_metal_rc EQUAL 0)
             message(FATAL_ERROR
-                "Metal toolchain cannot run (xcrun -sdk macosx metal --version failed). Install "
-                "it with: xcodebuild -downloadComponent MetalToolchain. Shaders compile at build "
-                "time; there is no MSL-source fallback.")
+                "Metal toolchain cannot run (xcrun -sdk ${_retropp_metal_sdk} metal --version failed). "
+                "Install it with: xcodebuild -downloadComponent MetalToolchain. Shaders compile at "
+                "build time; there is no MSL-source fallback.")
         endif()
+        list(APPEND RETROPP_SHADER_TOOL_ARGS "-DRETROPP_METAL_SDK=${_retropp_metal_sdk}")
+        message(STATUS "Metal SDK: ${_retropp_metal_sdk}")
     endif()
 endif()
 
@@ -972,6 +1013,11 @@ endfunction()
 # is the application id on Android (com.mystudio.mygame) and is required everywhere so the call reads the
 # same on every platform; the target carries it as its RETROPP_ANDROID_PACKAGE property, which
 # retropp_add_program_test reads. LABEL is the name the launcher shows and defaults to the target name.
+# On iOS the program is an app bundle: the sources plus the entry object retropp-ios-entry (src/ios_entry.c, the
+# link's entry point, which hands the process to UIKit through SDL and calls the game's main() once the app has
+# launched), an Info.plist written from PACKAGE and LABEL, and a signature — ad hoc for the Simulator, the team's
+# development identity and profile for a device — with install-<target> and start-<target> beside it over
+# devicectl or simctl (cmake/ios/RetroppIos.cmake). PACKAGE is the bundle identifier on iOS.
 function(retropp_add_program _target)
     cmake_parse_arguments(PARSE_ARGV 1 _retropp_prog "" "PACKAGE;LABEL" "SOURCES")
     if(NOT _retropp_prog_PACKAGE)
@@ -994,6 +1040,10 @@ function(retropp_add_program _target)
             COMMENT "Stripping ${_target}"
             VERBATIM)
         retropp_android_apk(${_target} PACKAGE "${_retropp_prog_PACKAGE}" LABEL "${_retropp_prog_LABEL}")
+    elseif(IOS)
+        add_executable(${_target} MACOSX_BUNDLE ${_retropp_prog_SOURCES} $<TARGET_OBJECTS:retropp-ios-entry>)
+        target_link_options(${_target} PRIVATE "-Wl,-e,_retropp_ios_entry")
+        retropp_ios_bundle(${_target} PACKAGE "${_retropp_prog_PACKAGE}" LABEL "${_retropp_prog_LABEL}")
     else()
         add_executable(${_target} ${_retropp_prog_SOURCES})
     endif()
@@ -1010,7 +1060,9 @@ endfunction()
 # device runs one program at a time, so every such row runs serially and holds the android_device lock.
 # FORWARD_ENV names environment variables that, when set where ctest runs, the program receives as
 # --env NAME=VALUE arguments ahead of its own, since a program on the device has no environment of the
-# build machine's; it is read on Android only.
+# build machine's; it is read on Android only. On iOS no row registers: ctest on the build machine runs what the
+# build machine can run, and a program built for iOS runs on a device or the Simulator through install-<target>
+# and start-<target>.
 function(retropp_add_program_test)
     cmake_parse_arguments(PARSE_ARGV 0 _retropp_pt "" "NAME;TARGET" "ARGS;FORWARD_ENV")
     if(NOT _retropp_pt_NAME OR NOT _retropp_pt_TARGET)
@@ -1029,6 +1081,8 @@ function(retropp_add_program_test)
                          -DLOG=${CMAKE_BINARY_DIR}/android/logs/${_retropp_pt_NAME}.log
                          -P ${RETROPP_ENGINE_SOURCE_DIR}/cmake/android/RunOnDevice.cmake)
         set_tests_properties(${_retropp_pt_NAME} PROPERTIES RUN_SERIAL TRUE RESOURCE_LOCK android_device)
+    elseif(IOS)
+        # No row on iOS.
     else()
         add_test(NAME ${_retropp_pt_NAME} COMMAND ${_retropp_pt_TARGET} ${_retropp_pt_ARGS})
     endif()
@@ -1788,14 +1842,18 @@ target_include_directories(retroppengine BEFORE PRIVATE
 target_include_directories(retroppengine PRIVATE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
 add_dependencies(retroppengine retropp-shaders)
-# The display's refresh signal on macOS: a CADisplayLink made from the window, which AppKit and Core Animation
-# offer only to Objective-C. One Objective-C++ file, compiled with ARC, on Apple platforms only (the language
-# is enabled beside project() above); elsewhere src/sdl_platform.cpp carries the link's no-op realization and
-# the platform paces by timer.
+# The display's refresh signal on Apple platforms: a CADisplayLink made from the window on macOS and from the
+# window's screen on iOS, which AppKit, UIKit and Core Animation offer only to Objective-C. One Objective-C++ file,
+# compiled with ARC, on Apple platforms only (the language is enabled beside project() above); elsewhere
+# src/sdl_platform.cpp carries the link's no-op realization and the platform paces by timer.
 if(APPLE)
     target_sources(retroppengine PRIVATE src/sdl_platform_display_link.mm)
     set_source_files_properties(src/sdl_platform_display_link.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework AppKit")
+    if(IOS)
+        target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework UIKit")
+    else()
+        target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework AppKit")
+    endif()
 endif()
 # On Android a LoadFromPath asset is inside the APK, and the loaders read it through SDL's file stream; the
 # one file that does is compiled there only (src/android_assets.h). The gate every machine thread parks at
@@ -1828,7 +1886,9 @@ target_link_libraries(retroppengine PUBLIC SDL3::SDL3)
 # with no SDL_main.h include and no SDL_SetMainReady() call. Propagates to every consumer TU on the
 # command line, before any SDL header is included. On Android a program is the shared library SDL's
 # activity loads, and retropp_add_program links in src/android_entry.c, whose SDL_main forwards to the
-# game's main(), so the game's own line is the same on every platform.
+# game's main(); on iOS retropp_add_program links src/ios_entry.c and names its function the link's entry
+# point, so UIKit owns the process and the game's main() is called once the app has launched. The game's own
+# line is the same on every platform.
 target_compile_definitions(retroppengine PUBLIC SDL_MAIN_HANDLED)
 # PRIVATE: lodepng backs image.cpp's decode; no public header exposes a lodepng symbol, so it
 # stays an implementation detail consumers link transitively but never see.
@@ -2183,7 +2243,9 @@ if(RETROPP_BUILD_TESTS)
         tests/pointer_modes_test.cpp
         tests/platform_refresh_test.cpp
         tests/display_link_test.cpp
-        tests/frame_acquire_test.cpp)
+        tests/frame_acquire_test.cpp
+        tests/sdl_platform_failure_test.cpp
+        tests/der_validity_test.cpp)
     target_compile_features(retroppengine-tests PRIVATE cxx_std_20)
     # tests/ for test-only helpers (manual_clock.h); the repo root so vm_machine_test
     # can include the internal "src/vm/sameboy_machine.h" backend header (the engine's
@@ -2207,6 +2269,19 @@ if(RETROPP_BUILD_TESTS)
             COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
                     "${CMAKE_CURRENT_SOURCE_DIR}/examples/assets" "${_retropp_test_apk_assets}/examples/assets"
             COMMENT "Copying the test fixtures into retroppengine-tests' APK assets"
+            VERBATIM)
+    elseif(IOS)
+        # On iOS the fixtures ride inside the test program's bundle, which SDL makes the working directory before
+        # main, so the two roots are relative to it.
+        target_compile_definitions(retroppengine-tests PRIVATE
+            RETROPP_FIXTURES_DIR="tests/fixtures"
+            RETROPP_ASSETS_DIR="examples/assets")
+        add_custom_command(TARGET retroppengine-tests POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+                    "$<TARGET_BUNDLE_DIR:retroppengine-tests>/tests/fixtures"
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different "${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+                    "$<TARGET_BUNDLE_DIR:retroppengine-tests>/examples/assets"
+            COMMENT "Copying the test fixtures into retroppengine-tests' app bundle"
             VERBATIM)
     else()
         target_compile_definitions(retroppengine-tests PRIVATE
@@ -2276,8 +2351,9 @@ if(RETROPP_BUILD_TESTS)
     # discovers and compiles (the DECLARED twin additionally emits its batched variant from its pragma).
 
     include(GoogleTest)
-    # Discovery runs the test binary on the build machine, so a cross build registers its cases as two rows
-    # that run the program on the connected device, split where CI's steps split them.
+    # Discovery runs the test binary on the build machine, so it runs only where the build machine can run what
+    # it built; an Android build registers its cases as two rows that run the program on the connected device,
+    # split where CI's steps split them, and an iOS build registers none (retropp_add_program_test).
     if(CMAKE_CROSSCOMPILING)
         retropp_add_program_test(NAME retroppengine-tests.Sweep TARGET retroppengine-tests
             ARGS --gtest_filter=-NetTlsTrustRoots*
@@ -2884,7 +2960,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # the same rules is source_capture_test's.
     target_include_directories(retropp-input_probe-demo PRIVATE "${RETROPP_ENGINE_SOURCE_DIR}")
     retropp_add_program_test(NAME InputProbeExample.Verify TARGET retropp-input_probe-demo ARGS --verify)
-    set_tests_properties(InputProbeExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    if(NOT IOS)
+        set_tests_properties(InputProbeExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # ── Render-stats demo — a 1080p load bench behind a hi-fi deck. Nine controls each load a different
     # part of the renderer (sprite count, extra tile layers, Below lenses, blend-run splitting, region
@@ -3095,7 +3173,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # mirror. On Windows on ARM, whose runner has no GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(blend_mode_demo)
     retropp_add_program_test(NAME BlendModeExample.Verify TARGET retropp-blend_mode_demo-demo ARGS --verify)
-    set_tests_properties(BlendModeExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    if(NOT IOS)
+        set_tests_properties(BlendModeExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # ── Color-effects demo — day/night, flash, fade, tints, and an exposure lift, all as ColorFill +
     # a blend mode + alpha/fillIntensity at whole-frame and per-region scope (no bespoke color member).
@@ -3112,7 +3192,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # mirror. On Windows on ARM, whose runner has no GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(color_parity_demo)
     retropp_add_program_test(NAME ColorParityExample.Verify TARGET retropp-color_parity_demo-demo ARGS --verify)
-    set_tests_properties(ColorParityExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    if(NOT IOS)
+        set_tests_properties(ColorParityExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # ── Sprite-blend demo — per-sprite Sprite::blend: a hero disc drifts across a scene carrying a Multiply
     # shadow decal and an Add flare, and a probe disc cycles every blend mode over the same background. CI
@@ -3121,7 +3203,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(sprite_blend_demo)
     retropp_add_program_test(NAME SpriteBlendExample.Verify TARGET retropp-sprite_blend_demo-demo ARGS --verify)
-    set_tests_properties(SpriteBlendExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    if(NOT IOS)
+        set_tests_properties(SpriteBlendExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
     retropp_add_example(sprite_effects_demo)
 
     # ── Sprite-mask demo — a sprite's image as a mask, decoupled from its texture. A drifting sprite's
@@ -3148,7 +3232,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # Windows on ARM, whose runner has no GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(palette_update)
     retropp_add_program_test(NAME PaletteUpdateExample.Verify TARGET retropp-palette_update-demo ARGS --verify)
-    set_tests_properties(PaletteUpdateExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    if(NOT IOS)
+        set_tests_properties(PaletteUpdateExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # ── Image-layer demo — a truecolor planet, loaded once with loadImage and shown on a raster layer over
     # a scrolling star field; keys move it, fit it to twice its size, spin it and step its alpha, so the
@@ -3161,7 +3247,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # counts as skipped.
     retropp_add_example(image_layer)
     retropp_add_program_test(NAME ImageLayerExample.Verify TARGET retropp-image_layer-demo ARGS --verify)
-    set_tests_properties(ImageLayerExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    if(NOT IOS)
+        set_tests_properties(ImageLayerExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # ── Atlas-release demo — four scenes of four sheets each, shown as a 2×2 of tile layers; SPACE goes to
     # the next scene, releasing the last scene's sheets and uploading its own, and H holds them instead, so
@@ -3173,7 +3261,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # no GPU device, it exits 77 and the case counts as skipped.
     retropp_add_example(atlas_release)
     retropp_add_program_test(NAME AtlasReleaseExample.Verify TARGET retropp-atlas_release-demo ARGS --verify)
-    set_tests_properties(AtlasReleaseExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    if(NOT IOS)
+        set_tests_properties(AtlasReleaseExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # ── Fractional-scaling demo — a Super NES-sized picture in a window of no whole multiple, filled at the
     # largest scale that fits with the console's pixel aspect: a gridded checker that scrolls under the arrow
@@ -3311,7 +3401,9 @@ if(RETROPP_BUILD_EXAMPLES)
     # skipped.
     target_include_directories(retropp-worker_pool-demo PRIVATE "${RETROPP_ENGINE_SOURCE_DIR}")
     retropp_add_program_test(NAME WorkerPoolExample.Verify TARGET retropp-worker_pool-demo ARGS --verify)
-    set_tests_properties(WorkerPoolExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    if(NOT IOS)
+        set_tests_properties(WorkerPoolExample.Verify PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     # ── Ferryman — a hybrid arcade game (open-sea rescue-and-carry × a toned-down bullet hell):
     # collect stranded souls from the islets and sail them home — every soul aboard slows the

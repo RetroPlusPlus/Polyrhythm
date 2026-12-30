@@ -20,7 +20,7 @@ Out of the box, with no enhancements enabled, Polyrhythm reproduces the consumin
 
 | Artifact | Size |
 |---|---|
-| The platform library (`retroppengine`) | ~2.3 MB |
+| The platform library (`retroppengine`) | ~2.4 MB |
 | A shipped binary, floor, no VM core | ~2.6 MB |
 | … with the Game Boy core | ~2.9 MB |
 | … with the SNES core | ~3.7 MB |

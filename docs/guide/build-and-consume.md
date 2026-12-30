@@ -14,6 +14,8 @@ How to build the platform, what targets it exposes, and how a game attaches it.
 - [Android](#android)
   - [Declaring a program](#declaring-a-program)
   - [What the Android build produces](#what-the-android-build-produces)
+- [iOS](#ios)
+  - [What the iOS build produces](#what-the-ios-build-produces)
 - [Versioning](#versioning)
 - [Dependencies](#dependencies)
   - [Shader toolchain (build-time only)](#shader-toolchain-build-time-only)
@@ -31,6 +33,7 @@ build you can verify. This section is the summary.
 - A shader toolchain (build-time): `glslang` on Linux; `glslang` + `spirv-cross` on macOS; the
   Windows SDK's `dxc` on Windows. See the Shader toolchain note below.
 - Android, from macOS or Linux: the Android SDK command-line tools with platform 35, build-tools 35, platform-tools and NDK 28.2.13676358, and a JDK 17 or later — see [environment-setup.md](environment-setup.md#android) and [Android](#android) below.
+- iOS, from macOS: Xcode 27 or later with the iOS SDK and its Metal toolchain component — see [environment-setup.md](environment-setup.md#ios) and [iOS](#ios) below.
 
 ```sh
 git clone --recurse-submodules <repo-url>
@@ -62,7 +65,7 @@ The same source supports three configurations:
    and links `retropp::engine`. The platform's own tests are **off by default** in this mode, so a
    consumer's `ctest` shows only the consumer's tests. A consumer that wants the platform's test
    tooling links `retropp::testkit` into its own test target.
-3. **Platform + game as one binary** — the subproject mode above, with the game's executable linking `retropp::engine` directly, produces a single self-contained binary per platform (an `.app` on macOS, an APK on Android, etc.). There is no runtime dependency to install separately.
+3. **Platform + game as one binary** — the subproject mode above, with the game's executable linking `retropp::engine` directly, produces a single self-contained binary per platform (an `.app` on macOS and iOS, an APK on Android, etc.). There is no runtime dependency to install separately.
 
 ### Build options
 
@@ -174,7 +177,7 @@ What goes into the APK:
 - **One library.** SDL, the platform, the C++ runtime and the game are linked statically into `lib/arm64-v8a/lib<target>.so`. It exports only the names SDL's activity resolves (`SDL_main`, `JNI_OnLoad` and SDL's `Java_*` functions), so the linker drops everything those do not reach, and a Release build carries no debug information. The program's temp directory (`TMPDIR`, `std::filesystem::temp_directory_path()`) is the app's cache directory.
 - **Assets.** The [asset scan](assets-and-embedding.md) puts each LoadFromPath file in the APK's `assets/` tree at its logical path, and the loaders read it there through SDL's file stream; an Embed asset is baked into the library, as on every platform. A relative `assetRoot` stays relative on Android, and an absolute one is used as it is.
 - **Shaders.** Compiled to SPIR-V by the build machine's `glslang`; SDL's GPU runs them on Vulkan.
-- **SNES code.** The 65816 and SPC700 assemblers an Embed routine or the SNES sound driver runs at build time are the build machine's own, built by the configure under `build-android/host-tools/`.
+- **SNES code.** The 65816 and SPC700 assemblers an Embed routine or the SNES sound driver runs at build time are the build machine's own, built under `build-android/host-tools/` during the build.
 
 **Leaving the screen.** When the program leaves the screen the platform parks every machine, lands every battery save and tells the game; when it returns nothing is owed — [platform-and-windowing.md § Leaving the screen and coming back](platform-and-windowing.md#leaving-the-screen-and-coming-back).
 
@@ -182,9 +185,79 @@ What goes into the APK:
 
 **Touch.** Every finger on the screen is on the seam in the picture's pixels, the first finger is the pointer, and a touch gesture binds as an action like a key — [input.md § Touch](input.md#touch). The engine's virtual controls — buttons, a D-pad and a stick — are placed for the screen's shape and driven by the fingers ([input.md § Virtual controls](input.md#virtual-controls)).
 
-The platform's test program builds for Android as the APK `retroppengine-tests.apk`, carrying its fixtures, and the Android build tree's `ctest` installs it on the connected device or emulator and runs it there: `ctest --test-dir build-android -E 'HoldsHardwareCadenceLive|NetTlsTrustRoots'` runs the cases in one process on the device and the example programs one by one, `-R HoldsHardwareCadenceLive` the two cadence programs, `-R NetTlsTrustRoots` the trust-root cases — each program's output is read from the log and written under `build-android/android/logs/`. Running a program's test row this way takes CMake 3.29 or later. On Android a TLS stream does not come up: `tlsClient` and `tlsServer` answer `Status::Other`, as does `open` with a `TlsClientConfig` once its connection is made, and the configure prints `TLS stack: none`; the cases that secure a stream skip there, saying so.
+The platform's test program builds for Android as the APK `retroppengine-tests.apk`, carrying its fixtures, and the Android build tree's `ctest` installs it on the connected device or emulator and runs it there: `ctest --test-dir build-android -E 'HoldsHardwareCadenceLive|NetTlsTrustRoots'` runs the cases in one process on the device and the example programs one by one, `-R HoldsHardwareCadenceLive` the two cadence programs, `-R NetTlsTrustRoots` the trust-root cases — each program's output is read from the log and written under `build-android/android/logs/`. Running a program's test row this way takes CMake 3.29 or later. TLS on Android runs through the device's own provider, and the configure prints `TLS stack: javax.net.ssl (the device's provider)` ([networking.md](networking.md)).
 
 In this repository `hello_world` and every example in its own directory are programs, each packaged as `org.retropp.examples.<name>`.
+
+## iOS
+
+iOS is CMake's iOS platform configure of the same tree, run from macOS, for a device or for the Simulator. Setting the machine up — Xcode, the Metal toolchain, a device and the signing it takes — is [environment-setup.md § iOS](environment-setup.md#ios).
+
+```sh
+# a device: TEAM is the Apple Developer team the development certificate and provisioning profile belong to,
+# DEVICE the device as `xcrun devicectl list devices` prints its identifier or name
+cmake -S . -B build-ios -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
+  -DRETROPP_IOS_TEAM="$TEAM" -DRETROPP_IOS_DEVICE="$DEVICE"
+cmake --build build-ios
+
+# the Simulator: no team and no device
+cmake -S . -B build-ios-sim -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0
+cmake --build build-ios-sim
+```
+
+The floor is iOS 18: a configure with a lower `CMAKE_OSX_DEPLOYMENT_TARGET` stops with an error naming it. The deployment target reaches the compiler only when it is set before the first `project()`, so a game whose own `project()` is the top level passes `-DCMAKE_OSX_DEPLOYMENT_TARGET` on its configure line; the platform configured as the top-level project takes 18.0 when the line names none.
+
+`retropp_add_program` is the one declaration on iOS, as on Android ([Declaring a program](#declaring-a-program)). On iOS it makes the program an app bundle and links the platform's entry into it: the program starts at the entry, which hands the process to UIKit through SDL, and SDL calls your `main()` once the app has launched. `PACKAGE` is the bundle identifier. An `add_executable` target builds on iOS as a bundle with CMake's default Info.plist, unsigned; it is not installed or started.
+
+### What the iOS build produces
+
+For each program, `cmake --build` writes `<target>.app` where the desktop build writes the program's executable — `build-ios/examples/retropp-hello-world.app` for `hello_world`. Its Info.plist is written from `PACKAGE` and `LABEL`: the bundle identifier and the name the home screen shows, the deployment target as the minimum iOS, iPhone and iPad in every orientation, and the sentence iOS shows the player the first time the program reaches the local network.
+
+**Signing.** For the Simulator the bundle is signed ad hoc. For a device it embeds a development provisioning profile and is signed with a development identity, both the team's; the configure resolves each one it is not given and prints what it uses:
+
+| Variable | When it is not given |
+|---|---|
+| `RETROPP_IOS_TEAM` | the configure stops, naming it |
+| `RETROPP_IOS_SIGNING_IDENTITY` | the keychain's valid `Apple Development` identity whose certificate names the team as its organizational unit |
+| `RETROPP_IOS_PROVISIONING_PROFILE` | the newest profile in `~/Library/Developer/Xcode/UserData/Provisioning Profiles` that belongs to the team and whose application identifier is a wildcard, `<team>.*` or `<team>.<prefix>.*` |
+
+The bundle's entitlements are the application identifier `<team>.<PACKAGE>`, the team, and `get-task-allow`, which lets a debugger attach. This is a development signature, as the Android build's APK carries a debug key; signing a game for distribution — the App Store, TestFlight, ad hoc — is the game's own step.
+
+Two targets beside each program reach the device `RETROPP_IOS_DEVICE` names, or the device booted in the Simulator:
+
+```sh
+cmake --build build-ios --target install-my-game       # xcrun devicectl device install app --device "$DEVICE" <bundle>
+cmake --build build-ios --target start-my-game         # xcrun devicectl device process launch --device "$DEVICE" --console --terminate-existing com.mystudio.mygame
+cmake --build build-ios-sim --target install-my-game   # xcrun simctl install booted <bundle>
+cmake --build build-ios-sim --target start-my-game     # xcrun simctl launch --console-pty booted com.mystudio.mygame
+```
+
+A device is unlocked, with Developer Mode on; for the Simulator, Device Hub is open with a device booted ([environment-setup.md § Build and run on iOS](environment-setup.md#build-and-run-on-ios)). `start-<target>` keeps the program's console attached until the program ends: what it prints to stdout and stderr appears there, and `main returned <N>` closes it when `main` returns. A program closed from the app switcher ends without returning from `main`: on a device the console closes on `devicectl`'s *The app terminated with the exit code 0* or *App terminated due to signal 9*, and with the signal the target reports a failure. `start-<target>` passes no arguments; to pass them, start the program with the tool's own line, the arguments after the bundle identifier:
+
+```sh
+xcrun devicectl device process launch --device "$DEVICE" --console com.mystudio.mygame first second
+xcrun simctl launch --console-pty booted com.mystudio.mygame first second
+```
+
+What goes into the bundle:
+
+- **One executable.** SDL, the platform and the game are linked statically into `<target>.app/<target>`; the platform draws through SDL's GPU alone, so SDL carries no OpenGL ES.
+- **Assets.** The [asset scan](assets-and-embedding.md) puts each LoadFromPath file inside the bundle at its logical path, beside the executable, and the loaders read it as they do on the desktop: the bundle is the program's base path and its working directory. An Embed asset is baked into the executable, as on every platform.
+- **Shaders.** Compiled to metallibs for the SDK in use, `iphoneos` or `iphonesimulator`, by the build machine's Metal toolchain; the configure prints `Metal SDK: <sdk>`.
+- **SNES code.** The 65816 and SPC700 assemblers an Embed routine or the SNES sound driver runs at build time are the build machine's own, built under `build-ios/host-tools/` during the build.
+- **TLS.** SecureTransport, as on macOS; the configure prints `TLS stack: SecureTransport`.
+
+**The Simulator.** SDL's GPU needs a Metal device of GPU family Apple3, and the Simulator's device is family Apple2, so a program that draws stops at the GPU device's creation there, the exception `SdlPlatform` throws carrying SDL's reason. The Simulator runs what does not draw — the test program's headless cases among it.
+
+The platform's test program builds as `retroppengine-tests.app`, with `tests/fixtures` and `examples/assets` inside the bundle. The iOS build tree's `ctest` runs none of its cases; `install-retroppengine-tests` puts it on the device or the Simulator, and the tool's launch line runs it there, gtest's arguments after the bundle identifier:
+
+```sh
+xcrun devicectl device process launch --device "$DEVICE" --console org.retropp.tests --gtest_filter='NetTls.*'
+```
+
+In this repository `hello_world` and every example in its own directory are programs, each with the bundle identifier `org.retropp.examples.<name>`.
 
 ## Versioning
 

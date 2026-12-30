@@ -4,7 +4,9 @@
 #               -P cmake/android/RunOnDevice.cmake
 #
 # In order:
-#   1. adb install -r installs the APK and ends a running copy of the program;
+#   1. adb install -r installs the APK and ends a running copy of the program. A copy on the device signed with
+#      another key — one another build tree's debug keystore signed — is an update Android refuses, so that copy
+#      is uninstalled and the APK installed in its place;
 #   2. the system log is given a 64 MB ring and cleared;
 #   3. the program's activity starts with ARGS as the intent's "args" array, which main(argc, argv) receives;
 #      an argument may not hold a comma. Each variable FORWARD_ENV names that is set here goes ahead of them
@@ -62,7 +64,15 @@ function(_retropp_report_output)
 endfunction()
 
 # 1–2.
-_retropp_adb(_ignored install -r "${APK}")
+execute_process(COMMAND "${ADB}" install -r "${APK}"
+                RESULT_VARIABLE _installed OUTPUT_VARIABLE _install_output ERROR_VARIABLE _install_output)
+if(NOT _installed EQUAL 0)
+    if(NOT _install_output MATCHES "INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+        message(FATAL_ERROR "RunOnDevice.cmake: adb install -r ${APK} failed (${_installed}):\n${_install_output}")
+    endif()
+    _retropp_adb(_ignored uninstall "${PACKAGE}")
+    _retropp_adb(_ignored install -r "${APK}")
+endif()
 _retropp_adb(_ignored logcat -G 64M)
 _retropp_adb(_ignored logcat -c)
 
