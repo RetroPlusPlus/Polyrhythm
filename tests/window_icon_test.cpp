@@ -3,8 +3,11 @@
 // Icon pins iconFrom over decoded images built in the case and the empty icon. WindowIcon drives the Window pair and
 // its aggregate form over MockPlatform, which records every seam call, then an SdlPlatform with its window and input
 // alone: under SDL's dummy video driver, which shows no icon, a malformed icon throws and a refused picture leaves the
-// read unchanged; under the machine's own driver the test program's declared icon (tests/fixtures/icon/) is on the
-// window from the first frame on Linux and Windows, and a picture handed over is shown.
+// read unchanged; on Linux and Windows the build bakes the test program's declared icon (tests/fixtures/icon/) into
+// it at 256 pixels; under the machine's own driver that icon is on the window from the first frame on Linux and
+// Windows, and a picture handed over is shown. A driver that shows no window icon (the offscreen driver of a machine
+// with no display) and a Wayland compositor without the toplevel-icon protocol refuse both; the two window checks skip
+// there, naming the driver and SDL's reason.
 
 #include <gtest/gtest.h>
 
@@ -64,6 +67,14 @@ std::unique_ptr<SdlPlatform> dummyPlatform() {
 [[maybe_unused]] std::string videoDriver() {
     const char* const name = SDL_GetCurrentVideoDriver();
     return name != nullptr ? name : "";
+}
+
+// Whether a refused window icon is the system's own answer: true on every driver but the Windows, X11 and Cocoa ones,
+// which set the window's icon whenever they are asked — a driver with no window icon (offscreen, dummy, kmsdrm) and a
+// Wayland compositor without the toplevel-icon protocol refuse it.
+[[maybe_unused]] bool refusalIsTheSystems() {
+    const std::string driver = videoDriver();
+    return driver != "windows" && driver != "x11" && driver != "cocoa";
 }
 
 // ── Icon ──────────────────────────────────────────────────────────────────────────
@@ -192,31 +203,35 @@ TEST(WindowIcon, TheDeclaredIconIsShownFromTheFirstFrame) {
 #if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
     GTEST_SKIP() << "the window has no icon here: the program's icon is the launcher's and the home screen's";
 #else
-    const std::unique_ptr<SdlPlatform> platform = machinePlatform();
-    const std::span<const std::uint8_t> png     = detail::programIconPng();
+    const std::span<const std::uint8_t> png = detail::programIconPng();
 #if defined(SDL_PLATFORM_MACOS)
     EXPECT_TRUE(png.empty()) << "the build bakes the declared icon on Linux and Windows";
+    const std::unique_ptr<SdlPlatform> platform = machinePlatform();
     EXPECT_EQ(platform->window().icon(), Icon{}) << "the Dock shows the application's own icon";
 #else
+    // The baked rendition: the fixture's 32 × 32 cells are 8 × 8 pixels of it — the navy border, the gold diamond at
+    // the center, the clear ground between them.
     ASSERT_FALSE(png.empty()) << "the test program declares an icon, and the build bakes it here";
     const Icon declared = iconFrom(loadPngFromMemory(png));
-    if (platform->window().icon() == Icon{}) {
-        // Nothing on the window: either the system shows no icon, or the startup set never ran.
-        platform->window().icon(declared);
-        if (platform->window().icon() == Icon{}) {
-            GTEST_SKIP() << "the " << videoDriver() << " video driver refuses a window icon: " << SDL_GetError();
-        }
-        FAIL() << "the window takes an icon, and the declared one was not on it from the first frame";
-    }
-    EXPECT_EQ(platform->window().icon(), declared);
     ASSERT_EQ(declared.width, 256);
     ASSERT_EQ(declared.height, 256);
-    // The fixture's 32 × 32 cells are 8 × 8 pixels of the rendition: the navy border, the gold diamond at the
-    // center, the clear ground between them.
     const auto at = [&](int x, int y) { return declared.pixels[static_cast<std::size_t>(y * 256 + x)]; };
     EXPECT_EQ(at(0, 0), (Rgba8{.r = 0x1E, .g = 0x2A, .b = 0x44, .a = 0xFF}));
     EXPECT_EQ(at(128, 128), (Rgba8{.r = 0xF2, .g = 0xB1, .b = 0x34, .a = 0xFF}));
     EXPECT_EQ(at(16, 16), (Rgba8{.r = 0x00, .g = 0x00, .b = 0x00, .a = 0x00}));
+
+    // The window shows it from construction on. Nothing on the window means the system refused it, or the startup
+    // set never ran: handing the window the same picture tells them apart.
+    const std::unique_ptr<SdlPlatform> platform = machinePlatform();
+    if (platform->window().icon() == Icon{}) {
+        platform->window().icon(declared);
+        if (platform->window().icon() == Icon{} && refusalIsTheSystems()) {
+            GTEST_SKIP() << "the " << videoDriver() << " video driver refuses a window icon: " << SDL_GetError();
+        }
+        FAIL() << "the window was not showing the declared icon after construction (the " << videoDriver()
+               << " video driver)";
+    }
+    EXPECT_EQ(platform->window().icon(), declared);
 #endif
 #endif
 }
@@ -230,8 +245,8 @@ TEST(WindowIcon, APictureHandedOverIsShown) {
     const Icon                         a        = picture(0);
 
     platform->window().icon(a);
-    if (platform->window().icon() == before && videoDriver() == "wayland") {
-        GTEST_SKIP() << "the Wayland compositor refuses a window icon: " << SDL_GetError();
+    if (platform->window().icon() == before && refusalIsTheSystems()) {
+        GTEST_SKIP() << "the " << videoDriver() << " video driver refuses a window icon: " << SDL_GetError();
     }
     EXPECT_EQ(platform->window().icon(), a);
     platform->window().icon(Icon{});  // the program's own icon back, for the cases that follow
