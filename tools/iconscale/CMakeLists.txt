@@ -1,6 +1,6 @@
 # retropp-iconscale: makes an icon's renditions from the one picture a program declares (retropp_add_program's
-# ICON). `retropp-iconscale <in.png> <size> <out.png>` scales the picture to size × size by area averaging and
-# writes an 8-bit RGBA PNG. A project of its own, so a cross build (Android, iOS) can configure it for the build
+# ICON or APPLE_ICON). `retropp-iconscale <in> <size> <out.png>` scales the picture in a PNG, or the largest
+# rendition stored as a PNG in an ICNS file, to size × size by area averaging and writes an 8-bit RGBA PNG. A project of its own, so a cross build (Android, iOS) can configure it for the build
 # machine with the build machine's own compiler; a native build adds it as a subdirectory the first time a
 # rendition needs it, and a tree that declares no icon never configures it. LODEPNG_SOURCE names lodepng's source
 # file and defaults to the engine's vendored copy.

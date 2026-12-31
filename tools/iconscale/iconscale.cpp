@@ -1,22 +1,84 @@
-// retropp-iconscale <in.png> <size> <out.png>
+// retropp-iconscale <in> <size> <out.png>
 //
-// Scales the picture in <in.png> to <size> × <size> pixels and writes it to <out.png> as an 8-bit RGBA PNG. Each
-// output pixel is the exact area average of the source rectangle it covers, a source pixel the rectangle's edge cuts
-// weighted by the part of it inside, taken in premultiplied alpha so a transparent pixel's color never bleeds into
-// its neighbors; the result is unpremultiplied, and a pixel whose average alpha is 0 is written 0 0 0 0. Exits 1 with
-// one line on standard error when the arguments are wrong or the picture cannot be read, decoded or written.
+// Scales the picture in <in> to <size> × <size> pixels and writes it to <out.png> as an 8-bit RGBA PNG. <in> is a PNG
+// or an ICNS file, told apart by its first bytes; of an ICNS file the tool reads the largest square rendition that is
+// stored as a PNG. Each output pixel is the exact area average of the source rectangle it covers, a source pixel the
+// rectangle's edge cuts weighted by the part of it inside, taken in premultiplied alpha so a transparent pixel's color
+// never bleeds into its neighbors; the result is unpremultiplied, and a pixel whose average alpha is 0 is written
+// 0 0 0 0. Exits 1 with one line on standard error when the arguments are wrong, when the picture cannot be read,
+// decoded or written, or when an ICNS file has an element that runs past its end or no rendition stored as a PNG.
 
 #include <lodepng.h>
 
 #include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
 
 namespace {
+
+constexpr unsigned char kPngSignature[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+constexpr unsigned char kIcnsType[]     = {'i', 'c', 'n', 's'};
+
+bool startsWith(std::span<const unsigned char> bytes, std::span<const unsigned char> prefix) {
+    return bytes.size() >= prefix.size() && std::memcmp(bytes.data(), prefix.data(), prefix.size()) == 0;
+}
+
+std::uint32_t bigEndian32(const unsigned char* bytes) {
+    return (static_cast<std::uint32_t>(bytes[0]) << 24) | (static_cast<std::uint32_t>(bytes[1]) << 16) |
+           (static_cast<std::uint32_t>(bytes[2]) << 8) | static_cast<std::uint32_t>(bytes[3]);
+}
+
+// The ICNS element types that hold one square rendition, with its side in pixels. Each holds a PNG, or in files
+// older than the PNG form a JPEG 2000 picture, which the tool passes over.
+struct Rendition {
+    char          type[4];
+    std::uint32_t side;
+};
+constexpr Rendition kRenditions[] = {
+    {{'i', 'c', '1', '1'}, 32},  {{'i', 'c', '1', '2'}, 64},  {{'i', 'c', '0', '7'}, 128},
+    {{'i', 'c', '0', '8'}, 256}, {{'i', 'c', '1', '3'}, 256}, {{'i', 'c', '0', '9'}, 512},
+    {{'i', 'c', '1', '4'}, 512}, {{'i', 'c', '1', '0'}, 1024},
+};
+
+// The PNG of an ICNS file's largest square rendition, or why the file has none to give. An ICNS file is the type
+// "icns" and the file's length, then its elements, each a four-character type, a length that counts the element's own
+// eight bytes, and the data, every number big-endian. Elements of any other type are passed over.
+struct IcnsPng {
+    std::span<const unsigned char> png;
+    std::string                    error;  // empty when `png` is the rendition
+};
+
+IcnsPng largestPng(std::span<const unsigned char> file) {
+    std::uint32_t largest = 0;
+    IcnsPng       found;
+    for (std::size_t at = 8; at < file.size();) {
+        const std::size_t   left   = file.size() - at;
+        const std::uint32_t length = left >= 8 ? bigEndian32(file.data() + at + 4) : 0;
+        if (left < 8 || length < 8 || length > left) {
+            const std::string type(reinterpret_cast<const char*>(file.data() + at), left < 4 ? left : 4);
+            return {.png = {}, .error = "the element '" + type + "' at byte " + std::to_string(at) +
+                                        " runs past the end of the file"};
+        }
+        const std::span<const unsigned char> data = file.subspan(at + 8, length - 8);
+        for (const Rendition& rendition : kRenditions) {
+            if (std::memcmp(file.data() + at, rendition.type, sizeof rendition.type) == 0 &&
+                rendition.side > largest && startsWith(data, kPngSignature)) {
+                largest   = rendition.side;
+                found.png = data;
+            }
+        }
+        at += length;
+    }
+    if (largest == 0) found.error = "no PNG rendition in this ICNS";
+    return found;
+}
 
 // The part of each source pixel that one output pixel covers, along one axis, in units where a source pixel is
 // `outLength` long and an output pixel `inLength` long: output pixel `o` spans [o·inLength, (o+1)·inLength) and source
@@ -94,7 +156,7 @@ int fail(const std::string& message) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 4) return fail("usage: retropp-iconscale <in.png> <size> <out.png>");
+    if (argc != 4) return fail("usage: retropp-iconscale <in.png|in.icns> <size> <out.png>");
     const std::string      in  = argv[1];
     const std::string_view sizeText = argv[2];
     const std::string      outPath = argv[3];
@@ -105,9 +167,20 @@ int main(int argc, char** argv) {
         return fail("the size '" + std::string(sizeText) + "' is not a positive whole number");
     }
 
+    std::vector<unsigned char> file;
+    if (const unsigned code = lodepng::load_file(file, in)) return fail(in + ": " + lodepng_error_text(code));
+    std::span<const unsigned char> source = file;  // the PNG to decode
+    if (startsWith(file, kIcnsType)) {
+        const IcnsPng found = largestPng(file);
+        if (!found.error.empty()) return fail(in + ": " + found.error);
+        source = found.png;
+    } else if (!startsWith(file, kPngSignature)) {
+        return fail(in + ": neither a PNG nor an ICNS file");
+    }
+
     std::vector<unsigned char> rgba;
     unsigned                   width = 0, height = 0;
-    if (const unsigned code = lodepng::decode(rgba, width, height, in, LCT_RGBA, 8)) {
+    if (const unsigned code = lodepng::decode(rgba, width, height, source.data(), source.size(), LCT_RGBA, 8)) {
         return fail(in + ": " + lodepng_error_text(code));
     }
 

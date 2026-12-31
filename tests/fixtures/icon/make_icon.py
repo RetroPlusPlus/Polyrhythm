@@ -29,19 +29,23 @@ def chunk(kind, data):
     return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
 
 
-def png(cells, scale, path):
+def encode(cells, scale, color=cell):
+    """The picture scaled by `scale` with no filtering, as the bytes of an 8-bit RGBA PNG; `color` gives each cell's
+    color and defaults to the icon's."""
     size = cells * scale
     rows = bytearray()
     for y in range(size):
         rows.append(0)  # filter type None
         for x in range(size):
-            rows.extend(cell(x // scale, y // scale))
+            rows.extend(color(x // scale, y // scale))
     header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)  # 8-bit RGBA, no interlace
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(rows), 9))
+            + chunk(b"IEND", b""))
+
+
+def png(cells, scale, path):
     with open(path, "wb") as out:
-        out.write(b"\x89PNG\r\n\x1a\n")
-        out.write(chunk(b"IHDR", header))
-        out.write(chunk(b"IDAT", zlib.compress(bytes(rows), 9)))
-        out.write(chunk(b"IEND", b""))
+        out.write(encode(cells, scale))
 
 
 if __name__ == "__main__":
