@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The background layer of an Android program's launcher icon (mipmap-anydpi-v26/icon.xml), written by
+     retropp_android_apk for a program that declares ICON. -->
+<resources>
+    <color name="icon_background">#FF000000</color>
+</resources>
