@@ -7,8 +7,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 project(retropp-engine VERSION 0.1.0 LANGUAGES CXX C)
 # Objective-C++ on Apple platforms, for the files that reach what Apple offers only to Objective-C: the window's
-# display link (src/sdl_platform_display_link.mm) and, on macOS, the Dock tile's reset (src/sdl_platform_dock_icon.mm).
-# Enabled here, before any subdirectory, so every directory below sees it.
+# display link (src/sdl_platform_display_link.mm), on macOS the Dock tile's icon (src/sdl_platform_dock_icon.mm) and
+# on iOS the home screen's icon by name (src/sdl_platform_alternate_icon.mm). Enabled here, before any subdirectory, so every directory below sees it.
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -1037,6 +1037,7 @@ function(retropp_autocompile_shaders _target)
 endfunction()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RetroppProgramVersion.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RetroppAlternateIcons.cmake")
 
 # _retropp_program_icon_file(<target> <keyword> <path> <out_var> [ICNS]): the absolute path of the icon file a
 # program declares as <keyword> <path>, relative to the calling directory or absolute. The configure stops for a file
@@ -1073,9 +1074,9 @@ function(_retropp_program_icon_file _target _keyword _given _out_var)
 endfunction()
 
 # retropp_add_program(<target> PACKAGE <id> [LABEL <text>] [VERSION <version>] [ICON <png>] [APPLE_ICON <png|icns>]
-#                     SOURCES <files…>): one declaration of a program, the same on every platform. On macOS,
-# Windows and Linux it is add_executable(<target> <files…>) — linking the engine, the language standard and the
-# warnings stay the caller's own lines. On Android
+#                     [ALTERNATE_ICONS <png>…] [APPLE_ALTERNATE_ICONS <png|icns>…] SOURCES <files…>): one declaration
+# of a program, the same on every platform. On macOS, Windows and Linux it is add_executable(<target> <files…>) —
+# linking the engine, the language standard and the warnings stay the caller's own lines. On Android
 # the program is the shared library SDL's activity loads: the sources plus src/android_entry.c (whose SDL_main
 # forwards to the game's main()), linked with an export list that keeps only the names SDL's activity
 # resolves, so the linker drops everything else, stripped after the link, then packaged as
@@ -1113,8 +1114,26 @@ endfunction()
 # iPad, which sit at the bundle's root beside the executable and are named in the Info.plist's CFBundleIcons and
 # CFBundleIcons~ipad; of an ICNS file it reads the largest rendition stored as a PNG. The target carries the
 # absolute path as its RETROPP_APPLE_ICON property.
+# ALTERNATE_ICONS names the program's built-in icons, the ones a game shows by name (Window::icon): each a square PNG
+# of 1024 × 1024 pixels, a path relative to the calling directory or absolute, checked as ICON is. An icon's name is
+# its file's name without the extension — art/night.png names night — and is lowercase letters, digits and
+# underscores, beginning with a letter (retropp_alternate_icon_names, cmake/RetroppAlternateIcons.cmake); the
+# configure stops for a name outside that rule, for two files with one name, and for ALTERNATE_ICONS without ICON,
+# since a named icon is an alternative to the program's own. On macOS, Windows and Linux the build scales each to 256
+# pixels with retropp-iconscale and bakes the renditions into the program. On Android each is a launcher icon at each
+# screen density with an adaptive icon of its own, the launcher showing it through an activity alias of its name; the
+# program's launcher entries then start an activity that starts the program's activity and finishes, so the game
+# keeps running while its icon changes. On iOS the build scales each into four renditions beside the home-screen
+# icon's, named in the Info.plist's CFBundleAlternateIcons. The target carries the names and files as its
+# RETROPP_ALTERNATE_ICONS property, a list of <name>=<absolute path> in the order given.
+# APPLE_ALTERNATE_ICONS are the program's built-in icons on Apple platforms: each a PNG of 1024 × 1024 pixels or an
+# ICNS file, standing in for the ALTERNATE_ICONS file of its name, whose renditions iOS then reads from it. The
+# configure stops, on every platform, for one whose name ALTERNATE_ICONS does not declare, so a game names one set of
+# icons on every platform. The target carries them as its RETROPP_APPLE_ALTERNATE_ICONS property, a list of
+# <name>=<absolute path>.
 function(retropp_add_program _target)
-    cmake_parse_arguments(PARSE_ARGV 1 _retropp_prog "" "PACKAGE;LABEL;VERSION;ICON;APPLE_ICON" "SOURCES")
+    cmake_parse_arguments(PARSE_ARGV 1 _retropp_prog "" "PACKAGE;LABEL;VERSION;ICON;APPLE_ICON"
+                          "SOURCES;ALTERNATE_ICONS;APPLE_ALTERNATE_ICONS")
     if(NOT _retropp_prog_PACKAGE)
         message(FATAL_ERROR "retropp_add_program(${_target}): PACKAGE <id> is required")
     endif()
@@ -1138,6 +1157,34 @@ function(retropp_add_program _target)
     if(_retropp_prog_APPLE_ICON)
         _retropp_program_icon_file(${_target} APPLE_ICON "${_retropp_prog_APPLE_ICON}" _retropp_prog_apple_icon ICNS)
     endif()
+    # The named icons: <name>=<absolute path> for each, in the order given.
+    set(_retropp_prog_alternates "")
+    set(_retropp_prog_apple_alternates "")
+    if(_retropp_prog_ALTERNATE_ICONS)
+        if(NOT _retropp_prog_ICON)
+            message(FATAL_ERROR "retropp_add_program(${_target}): ALTERNATE_ICONS needs ICON; a named icon is an "
+                                "alternative to the program's own")
+        endif()
+        retropp_alternate_icon_names(${_target} ALTERNATE_ICONS _retropp_prog_alternate_names
+                                     ${_retropp_prog_ALTERNATE_ICONS})
+        foreach(_given _name IN ZIP_LISTS _retropp_prog_ALTERNATE_ICONS _retropp_prog_alternate_names)
+            _retropp_program_icon_file(${_target} ALTERNATE_ICONS "${_given}" _path)
+            list(APPEND _retropp_prog_alternates "${_name}=${_path}")
+        endforeach()
+    endif()
+    if(_retropp_prog_APPLE_ALTERNATE_ICONS)
+        retropp_alternate_icon_names(${_target} APPLE_ALTERNATE_ICONS _retropp_prog_apple_names
+                                     ${_retropp_prog_APPLE_ALTERNATE_ICONS})
+        foreach(_given _name IN ZIP_LISTS _retropp_prog_APPLE_ALTERNATE_ICONS _retropp_prog_apple_names)
+            if(NOT _name IN_LIST _retropp_prog_alternate_names)
+                message(FATAL_ERROR "retropp_add_program(${_target}): APPLE_ALTERNATE_ICONS ${_given} names ${_name}, "
+                                    "which ALTERNATE_ICONS does not declare; an Apple alternate icon stands in for the "
+                                    "icon of its name")
+            endif()
+            _retropp_program_icon_file(${_target} APPLE_ALTERNATE_ICONS "${_given}" _path ICNS)
+            list(APPEND _retropp_prog_apple_alternates "${_name}=${_path}")
+        endforeach()
+    endif()
     if(ANDROID)
         add_library(${_target} SHARED ${_retropp_prog_SOURCES} $<TARGET_OBJECTS:retropp-android-entry>)
         target_compile_options(${_target} PRIVATE $<$<CONFIG:Release>:-g0>)
@@ -1153,23 +1200,47 @@ function(retropp_add_program _target)
         target_link_options(${_target} PRIVATE "-Wl,-e,_retropp_ios_entry")
     else()
         add_executable(${_target} ${_retropp_prog_SOURCES})
+        set(_retropp_prog_bake_own OFF)
         if(_retropp_prog_ICON AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
-            # The 256-pixel rendition, then the file that registers its bytes before main() (cmake/RetroppIconTu.cmake).
+            set(_retropp_prog_bake_own ON)
+        endif()
+        if(_retropp_prog_bake_own OR _retropp_prog_alternates)
+            # The 256-pixel renditions — the program's own icon on Linux and Windows, the named icons on every desktop
+            # — then the file that registers their bytes before main() (cmake/RetroppIconTu.cmake).
             retropp_iconscale(_retropp_prog_scale _retropp_prog_scale_dep)
             set(_retropp_prog_gen "${CMAKE_CURRENT_BINARY_DIR}/programicon/${_target}")
             file(MAKE_DIRECTORY "${_retropp_prog_gen}")
             string(MAKE_C_IDENTIFIER "${_target}" _retropp_prog_ident)
-            add_custom_command(OUTPUT "${_retropp_prog_gen}/icon_256.png"
-                COMMAND ${_retropp_prog_scale} "${_retropp_prog_icon}" 256 "${_retropp_prog_gen}/icon_256.png"
-                DEPENDS "${_retropp_prog_icon}" ${_retropp_prog_scale_dep}
-                COMMENT "Scaling ${_target}'s icon to 256 pixels"
-                VERBATIM)
+            set(_retropp_prog_tu_png "")
+            set(_retropp_prog_tu_deps "")
+            if(_retropp_prog_bake_own)
+                add_custom_command(OUTPUT "${_retropp_prog_gen}/icon_256.png"
+                    COMMAND ${_retropp_prog_scale} "${_retropp_prog_icon}" 256 "${_retropp_prog_gen}/icon_256.png"
+                    DEPENDS "${_retropp_prog_icon}" ${_retropp_prog_scale_dep}
+                    COMMENT "Scaling ${_target}'s icon to 256 pixels"
+                    VERBATIM)
+                set(_retropp_prog_tu_png "${_retropp_prog_gen}/icon_256.png")
+                list(APPEND _retropp_prog_tu_deps "${_retropp_prog_tu_png}")
+            endif()
+            set(_retropp_prog_tu_alternates "")
+            foreach(_entry IN LISTS _retropp_prog_alternates)
+                string(REGEX REPLACE "=.*$" "" _name "${_entry}")
+                string(REGEX REPLACE "^[^=]*=" "" _path "${_entry}")
+                set(_rendition "${_retropp_prog_gen}/icon_${_name}_256.png")
+                add_custom_command(OUTPUT "${_rendition}"
+                    COMMAND ${_retropp_prog_scale} "${_path}" 256 "${_rendition}"
+                    DEPENDS "${_path}" ${_retropp_prog_scale_dep}
+                    COMMENT "Scaling ${_target}'s icon ${_name} to 256 pixels"
+                    VERBATIM)
+                list(APPEND _retropp_prog_tu_alternates "${_name}=${_rendition}")
+                list(APPEND _retropp_prog_tu_deps "${_rendition}")
+            endforeach()
             add_custom_command(OUTPUT "${_retropp_prog_gen}/_retropp_program_icon.cpp"
-                COMMAND "${CMAKE_COMMAND}" "-DPNG=${_retropp_prog_gen}/icon_256.png"
+                COMMAND "${CMAKE_COMMAND}" "-DPNG=${_retropp_prog_tu_png}" "-DALTERNATES=${_retropp_prog_tu_alternates}"
                         "-DOUT=${_retropp_prog_gen}/_retropp_program_icon.cpp" "-DIDENT=${_retropp_prog_ident}"
                         -P "${RETROPP_ENGINE_SOURCE_DIR}/cmake/RetroppIconTu.cmake"
-                DEPENDS "${_retropp_prog_gen}/icon_256.png" "${RETROPP_ENGINE_SOURCE_DIR}/cmake/RetroppIconTu.cmake"
-                COMMENT "Baking ${_target}'s icon"
+                DEPENDS ${_retropp_prog_tu_deps} "${RETROPP_ENGINE_SOURCE_DIR}/cmake/RetroppIconTu.cmake"
+                COMMENT "Baking ${_target}'s icons"
                 VERBATIM)
             target_sources(${_target} PRIVATE "${_retropp_prog_gen}/_retropp_program_icon.cpp")
         endif()
@@ -1184,6 +1255,12 @@ function(retropp_add_program _target)
     endif()
     if(_retropp_prog_APPLE_ICON)
         set_property(TARGET ${_target} PROPERTY RETROPP_APPLE_ICON "${_retropp_prog_apple_icon}")
+    endif()
+    if(_retropp_prog_alternates)
+        set_property(TARGET ${_target} PROPERTY RETROPP_ALTERNATE_ICONS "${_retropp_prog_alternates}")
+    endif()
+    if(_retropp_prog_apple_alternates)
+        set_property(TARGET ${_target} PROPERTY RETROPP_APPLE_ALTERNATE_ICONS "${_retropp_prog_apple_alternates}")
     endif()
     # The APK and the app bundle read the version and the icon from the properties above.
     if(ANDROID)
@@ -1246,11 +1323,14 @@ endfunction()
 # snes/player); it defaults to the example's own name, so a flat example passes nothing. The build tree
 # keeps the grouping: examples/snes/player builds into build/examples/snes/player_demo, and a flat
 # example into build/examples/<name>_demo.
-# ICON and APPLE_ICON are retropp_add_program's, passed to it when given: the example's icon, a PNG of 1024 × 1024
-# pixels, and its icon on Apple platforms, a PNG of 1024 × 1024 pixels or an ICNS file, each a path relative to the
-# engine's source directory.
+# ICON, APPLE_ICON, ALTERNATE_ICONS and APPLE_ALTERNATE_ICONS are retropp_add_program's, passed to it when given: the
+# example's icon, a PNG of 1024 × 1024 pixels; its icon on Apple platforms, a PNG of 1024 × 1024 pixels or an ICNS
+# file; its built-in icons, each a PNG of 1024 × 1024 pixels named after its file; and its built-in icons on Apple
+# platforms, each a PNG of 1024 × 1024 pixels or an ICNS file. Every path is relative to the engine's source
+# directory.
 function(retropp_add_example _name)
-    cmake_parse_arguments(PARSE_ARGV 1 _retropp_ex "" "DIRECTORY;ICON;APPLE_ICON" "")
+    cmake_parse_arguments(PARSE_ARGV 1 _retropp_ex "" "DIRECTORY;ICON;APPLE_ICON"
+                          "ALTERNATE_ICONS;APPLE_ALTERNATE_ICONS")
     if(NOT _retropp_ex_DIRECTORY)
         set(_retropp_ex_DIRECTORY "${_name}")
     endif()
@@ -1268,6 +1348,12 @@ function(retropp_add_example _name)
     endif()
     if(_retropp_ex_APPLE_ICON)
         list(APPEND _retropp_ex_icons APPLE_ICON "${_retropp_ex_APPLE_ICON}")
+    endif()
+    if(_retropp_ex_ALTERNATE_ICONS)
+        list(APPEND _retropp_ex_icons ALTERNATE_ICONS ${_retropp_ex_ALTERNATE_ICONS})
+    endif()
+    if(_retropp_ex_APPLE_ALTERNATE_ICONS)
+        list(APPEND _retropp_ex_icons APPLE_ALTERNATE_ICONS ${_retropp_ex_APPLE_ALTERNATE_ICONS})
     endif()
     retropp_add_program(retropp-${_name}-demo PACKAGE org.retropp.examples.${_name} LABEL "${_name}"
                         ${_retropp_ex_icons} SOURCES ${_retropp_ex_srcs})
@@ -2006,18 +2092,24 @@ if(APPLE)
     set_source_files_properties(src/sdl_platform_display_link.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     if(IOS)
         target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework UIKit")
+        # The home screen's icon by name — one of the program's named icons shown on it, and the program's own handed
+        # back — which UIKit offers only to Objective-C.
+        target_sources(retroppengine PRIVATE src/sdl_platform_alternate_icon.mm)
+        set_source_files_properties(src/sdl_platform_alternate_icon.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     else()
         target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework AppKit")
-        # The Dock tile's reset for the window's icon, which AppKit offers only to Objective-C.
+        # The Dock tile for the window's icon — a built-in icon's PNG shown on it, and the tile handed back to the
+        # application's own — which AppKit offers only to Objective-C.
         target_sources(retroppengine PRIVATE src/sdl_platform_dock_icon.mm)
         set_source_files_properties(src/sdl_platform_dock_icon.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     endif()
 endif()
 # On Android a LoadFromPath asset is inside the APK, and the loaders read it through SDL's file stream; the
 # one file that does is compiled there only (src/android_assets.h). The gate every machine thread parks at
-# while the program is off the screen is Android's alone (src/app_lifecycle.h).
+# while the program is off the screen is Android's alone (src/app_lifecycle.h), and so is the launcher's icon by
+# name, an activity alias per icon switched through the package manager (src/android_icon.h).
 if(ANDROID)
-    target_sources(retroppengine PRIVATE src/android_assets.cpp src/app_lifecycle.cpp)
+    target_sources(retroppengine PRIVATE src/android_assets.cpp src/app_lifecycle.cpp src/android_icon.cpp)
 endif()
 
 # ── Custom-shader parameter reflection ────────────────────────────────────────────
@@ -2182,7 +2274,9 @@ if(RETROPP_BUILD_TESTS)
     retropp_autocompile_shaders(retropp-registry-linkage-fixture)
 
     retropp_add_program(retroppengine-tests PACKAGE org.retropp.tests LABEL "Polyrhythm tests"
-        ICON tests/fixtures/icon/polyrhythm-1024.png APPLE_ICON tests/fixtures/icon/polyrhythm.icns SOURCES
+        ICON tests/fixtures/icon/polyrhythm-1024.png APPLE_ICON tests/fixtures/icon/polyrhythm.icns
+        ALTERNATE_ICONS tests/fixtures/icon/night.png tests/fixtures/icon/dawn.png
+        APPLE_ALTERNATE_ICONS tests/fixtures/icon/night.icns SOURCES
         tests/smoke_test.cpp
         tests/run_loop_test.cpp
         tests/timing_test.cpp
@@ -2197,6 +2291,7 @@ if(RETROPP_BUILD_TESTS)
         tests/window_chrome_test.cpp
         tests/window_position_test.cpp
         tests/window_icon_test.cpp
+        tests/named_icon_test.cpp
         tests/action_map_test.cpp
         tests/source_capture_test.cpp
         tests/engine_config_test.cpp
@@ -2534,6 +2629,18 @@ if(RETROPP_BUILD_TESTS)
                          -DAAPT2=${RETROPP_ANDROID_AAPT2}
                          -DAPK=${CMAKE_BINARY_DIR}/android/retroppengine-tests.apk
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apk_badging.cmake)
+        # The test program's APK carries its named icons — the launch activity, an alias per icon and each icon's
+        # resources — and hello_world's, a program that declares none, carries no alias (tests/apk_aliases.cmake).
+        set(_retropp_plain_apk "")
+        if(RETROPP_BUILD_EXAMPLES)
+            set(_retropp_plain_apk "-DPLAIN_APK=${CMAKE_BINARY_DIR}/android/retropp-hello-world.apk")
+        endif()
+        add_test(NAME ProgramIcon.ApkCarriesTheNamedIcons
+                 COMMAND ${CMAKE_COMMAND}
+                         -DAAPT2=${RETROPP_ANDROID_AAPT2}
+                         -DAPK=${CMAKE_BINARY_DIR}/android/retroppengine-tests.apk
+                         ${_retropp_plain_apk}
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apk_aliases.cmake)
     endif()
     # The test program's app bundle carries its version and its home-screen icon, read on the build machine from the
     # built bundle (tests/bundle_plist.cmake).
@@ -2543,6 +2650,18 @@ if(RETROPP_BUILD_TESTS)
                          -DPLUTIL=${RETROPP_IOS_PLUTIL}
                          -DBUNDLE=$<TARGET_BUNDLE_DIR:retroppengine-tests>
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_plist.cmake)
+        # The test program's app bundle carries its named icons — their renditions and their CFBundleAlternateIcons
+        # entries — and hello_world's, a program that declares none, names none (tests/bundle_alternate_icons.cmake).
+        set(_retropp_plain_bundle "")
+        if(RETROPP_BUILD_EXAMPLES)
+            set(_retropp_plain_bundle "-DPLAIN_BUNDLE=$<TARGET_BUNDLE_DIR:retropp-hello-world>")
+        endif()
+        add_test(NAME ProgramIcon.BundleCarriesTheNamedIcons
+                 COMMAND ${CMAKE_COMMAND}
+                         -DPLUTIL=${RETROPP_IOS_PLUTIL}
+                         -DBUNDLE=$<TARGET_BUNDLE_DIR:retroppengine-tests>
+                         ${_retropp_plain_bundle}
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_alternate_icons.cmake)
     endif()
 
     # Shader lint (device-free, every platform): no dynamically-indexed StructuredBuffer in engine HLSL.
@@ -2573,6 +2692,13 @@ if(RETROPP_BUILD_TESTS)
              COMMAND ${CMAKE_COMMAND}
                      -DMODULE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/RetroppProgramVersion.cmake
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/program_version.cmake)
+
+    # The names of a program's built-in icons read from their files, and the names refused (device-free, every
+    # platform).
+    add_test(NAME alternate_icon_names
+             COMMAND ${CMAKE_COMMAND}
+                     -DMODULE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/RetroppAlternateIcons.cmake
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/alternate_icon_names.cmake)
 
     # ── The transport's linkage measurement (device-free, every platform) ────────────
     # The transport is its own static library, so a game that never names it links no socket. That is a
@@ -3512,11 +3638,14 @@ if(RETROPP_BUILD_EXAMPLES)
     # ── Program-icon demo — the program's icon in the next of six color pairs every second, handed to
     # window().icon(): the Dock tile on macOS, the window and its taskbar button on Windows, the window on Linux;
     # the window draws the icon the system shows, with its name beneath. R puts the program's own icon back and R
-    # again returns to the colors; a system that refuses the picture keeps its own, and the window says so. It
-    # declares ICON, so the window on Linux and Windows shows examples/program_icon/icon.png from the first frame,
-    # and the Android launcher and the iOS home screen show it as the program's icon. Dev-run only; the cases in
-    # window_icon_test.cpp prove the window's icon.
-    retropp_add_example(program_icon ICON examples/program_icon/icon.png)
+    # again returns to the colors; a system that refuses the picture keeps its own, and the window says so. N, or a
+    # tap on a touchscreen, steps through the two icons it declares by name, purple and red, and the program's own:
+    # where the pictures show on the desktop, the launcher's icon and the recents card on Android, the home screen's
+    # icon on iOS. It declares ICON, so the window on Linux and Windows shows examples/program_icon/icon.png from
+    # the first frame, and the Android launcher and the iOS home screen show it as the program's icon. Dev-run only;
+    # the cases in window_icon_test.cpp and named_icon_test.cpp prove the window's icon.
+    retropp_add_example(program_icon ICON examples/program_icon/icon.png
+                        ALTERNATE_ICONS examples/program_icon/purple.png examples/program_icon/red.png)
 
     # ── Background demo — a cartridge on its own thread, its picture changing color every frame, across the
     # program leaving the screen and coming back. Once a second it prints its uptime, the tick count and the

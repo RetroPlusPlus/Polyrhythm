@@ -150,13 +150,15 @@ retropp_add_program(my-game PACKAGE com.mystudio.mygame LABEL "My Game" SOURCES 
 target_link_libraries(my-game PRIVATE retropp::engine)
 ```
 
-On macOS, Windows and Linux it is `add_executable(my-game src/main.cpp src/world.cpp)` — linking the platform, the language standard and the warnings stay your own lines, as with any target — with, on Linux and Windows, the program's icon baked in when it declares one. On Android it declares the shared library `libmy-game.so` that SDL's activity loads, links the platform's entry into it (SDL calls the entry, and the entry calls your `main()`), and packages it as an APK. `PACKAGE` is the Android application id, required on every platform so the call is identical everywhere; `LABEL` is the name the launcher shows, the target name when omitted. Your `main()` is the same function on every platform.
+On macOS, Windows and Linux it is `add_executable(my-game src/main.cpp src/world.cpp)` — linking the platform, the language standard and the warnings stay your own lines, as with any target — with, on Linux and Windows, the program's icon baked in when it declares one, and on all three its named icons. On Android it declares the shared library `libmy-game.so` that SDL's activity loads, links the platform's entry into it (SDL calls the entry, and the entry calls your `main()`), and packages it as an APK. `PACKAGE` is the Android application id, required on every platform so the call is identical everywhere; `LABEL` is the name the launcher shows, the target name when omitted. Your `main()` is the same function on every platform.
 
-The program's version and its icon are declared on the same line:
+The program's version, its icon and its named icons are declared on the same line:
 
 ```cmake
 retropp_add_program(my-game PACKAGE com.mystudio.mygame LABEL "My Game"
                     VERSION 1.2.0 ICON art/icon.png APPLE_ICON art/icon.icns
+                    ALTERNATE_ICONS art/night.png art/festival.png
+                    APPLE_ALTERNATE_ICONS art/night.icns
                     SOURCES src/main.cpp src/world.cpp)
 ```
 
@@ -164,14 +166,16 @@ retropp_add_program(my-game PACKAGE com.mystudio.mygame LABEL "My Game"
 
 **`ICON`** is the program's icon, one square PNG of 1024 × 1024 pixels. **`APPLE_ICON`** is its icon on Apple platforms, a PNG of 1024 × 1024 pixels or an ICNS file, and `ICON` stands in for it where it is absent. Each is a path relative to the calling directory or absolute, and each is optional. The configure checks both on every platform and stops for a file that is missing, is of another kind or has another size, naming what it found; a changed file reconfigures. The build scales the picture to the sizes each platform reads with `retropp-iconscale`, a tool of the platform's own, built for the build machine the first time a rendition needs it — on Android and iOS under the build tree's `host-tools/iconscale/`:
 
-| Platform | What the build does with the icon |
-|---|---|
-| Linux, Windows | `ICON` at 256 pixels, baked into the program: the window, and on Windows its taskbar button, shows it from the first frame |
-| macOS | nothing: the Dock tile shows the application's own icon, and a picture the game hands the window shows there while the program runs |
-| Android | `ICON` as the launcher icon at each screen density, and as the adaptive icon's foreground over a black background |
-| iOS | `APPLE_ICON`, or `ICON` where it is absent, as the home-screen icon |
+| Platform | What the build does with the icon | What it does with each named icon |
+|---|---|---|
+| Linux, Windows | `ICON` at 256 pixels, baked into the program: the window, and on Windows its taskbar button, shows it from the first frame | its file at 256 pixels, baked in beside it |
+| macOS | nothing: the Dock tile shows the application's own icon, and a picture the game hands the window shows there while the program runs | its file at 256 pixels, baked into the program for the Dock tile |
+| Android | `ICON` as the launcher icon at each screen density, and as the adaptive icon's foreground over a black background | its file as a launcher icon and an adaptive icon of its own, with a launcher entry of its name |
+| iOS | `APPLE_ICON`, or `ICON` where it is absent, as the home-screen icon | its `APPLE_ALTERNATE_ICONS` file, or its `ALTERNATE_ICONS` file where there is none, as a home-screen icon of its own |
 
-A game changes the icon while it runs through the window — [platform-and-windowing.md § The window: `Window`](platform-and-windowing.md#the-window-window). `examples/program_icon` declares `ICON` and changes the icon every second.
+**`ALTERNATE_ICONS`** are the program's named icons, the ones a game shows by name while it runs: each a square PNG of 1024 × 1024 pixels, a path relative to the calling directory or absolute, checked as `ICON` is. An icon's name is its file's name without the extension — `art/night.png` is `night` — and is lowercase letters, digits and underscores, beginning with a letter. **`APPLE_ALTERNATE_ICONS`** are the same icons on Apple platforms, each a PNG of 1024 × 1024 pixels or an ICNS file, standing in for the `ALTERNATE_ICONS` file of its name. The configure stops, naming the file, for a name outside the rule, for two files with one name, for an `APPLE_ALTERNATE_ICONS` file whose name `ALTERNATE_ICONS` does not declare, so a game names one set of icons on every platform, and for `ALTERNATE_ICONS` without `ICON`, since a named icon is an alternative to the program's own. The target carries them as its properties `RETROPP_ALTERNATE_ICONS` and `RETROPP_APPLE_ALTERNATE_ICONS`, each a list of `<name>=<absolute path>`.
+
+A game changes the icon while it runs, and shows a named icon by its name, through the window — [platform-and-windowing.md § The window: `Window`](platform-and-windowing.md#the-window-window). `examples/program_icon` declares `ICON` and two named icons, `purple` and `red`: it changes the icon every second, and N, or a tap on a touchscreen, steps through the named icons.
 
 An `add_executable` target keeps building on Android as a plain executable; it is not packaged, and Android does not start it.
 
@@ -194,8 +198,8 @@ adb shell am start -W -n com.mystudio.mygame/.MainActivity --esa args first,seco
 
 What goes into the APK:
 
-- **The manifest.** One activity, full screen, kept across rotation; the program's version, its number as `versionCode` and the version itself as `versionName`; the vibration, network and Wi-Fi multicast permissions, the last so a datagram socket hears its network; and with an icon, the launcher icon.
-- **The icon.** With `ICON`, the launcher icon at 48, 72, 96, 144 and 192 pixels for the five screen densities, which Android 7 shows, and the adaptive icon Android 8 and later show: the picture across the whole of its 108 dp foreground at each density, over a black background. The launcher cuts the adaptive icon to its own shape and shows the middle 66 dp of it, so the outer part of the picture falls outside what the launcher shows.
+- **The manifest.** The program's activity, full screen, kept across rotation; the program's version, its number as `versionCode` and the version itself as `versionName`; the vibration, network and Wi-Fi multicast permissions, the last so a datagram socket hears its network; and with an icon, the launcher icon. With named icons the launcher's entries are activity aliases, one per icon, each with its icon and the launcher's intent filter: `<package>.ProgramIcon` for the program's own icon, enabled, and `<package>.ProgramIcon_<name>` for each named icon, disabled. Every alias starts `<package>.IconActivity`, a launch activity that shows nothing, starts the program's activity with the launching intent's extras and finishes, so the program runs in its own activity's task and keeps running while its icon changes. The program's activity then carries no launcher filter, and `start-<target>` and `am start -n <package>/.MainActivity` start it directly.
+- **The icon.** With `ICON`, the launcher icon at 48, 72, 96, 144 and 192 pixels for the five screen densities, which Android 7 shows, and the adaptive icon Android 8 and later show: the picture across the whole of its 108 dp foreground at each density, over a black background. The launcher cuts the adaptive icon to its own shape and shows the middle 66 dp of it, so the outer part of the picture falls outside what the launcher shows. Each named icon has the same renditions of its own beside them — `icon_<name>.png` at the five densities, its foreground `icon_<name>_foreground.png`, and its adaptive icon `mipmap-anydpi-v26/icon_<name>.xml` — over the one black background.
 - **One library.** SDL, the platform, the C++ runtime and the game are linked statically into `lib/arm64-v8a/lib<target>.so`. It exports only the names SDL's activity resolves (`SDL_main`, `JNI_OnLoad` and SDL's `Java_*` functions), so the linker drops everything those do not reach, and a Release build carries no debug information. The program's temp directory (`TMPDIR`, `std::filesystem::temp_directory_path()`) is the app's cache directory.
 - **Assets.** The [asset scan](assets-and-embedding.md) puts each LoadFromPath file in the APK's `assets/` tree at its logical path, and the loaders read it there through SDL's file stream; an Embed asset is baked into the library, as on every platform. A relative `assetRoot` stays relative on Android, and an absolute one is used as it is.
 - **Shaders.** Compiled to SPIR-V by the build machine's `glslang`; SDL's GPU runs them on Vulkan.
@@ -235,7 +239,7 @@ The floor is iOS 18: a configure with a lower `CMAKE_OSX_DEPLOYMENT_TARGET` stop
 
 ### What the iOS build produces
 
-For each program, `cmake --build` writes `<target>.app` where the desktop build writes the program's executable — `build-ios/examples/retropp-hello-world.app` for `hello_world`. Its Info.plist is written from `PACKAGE`, `LABEL` and `VERSION`: the bundle identifier and the name the home screen shows, the version's `major.minor.patch` as `CFBundleShortVersionString` and its number as `CFBundleVersion`, the deployment target as the minimum iOS, iPhone and iPad in every orientation, the sentence iOS shows the player the first time the program reaches the local network, and with an icon the home-screen icon's renditions, named in `CFBundleIcons` and `CFBundleIcons~ipad`.
+For each program, `cmake --build` writes `<target>.app` where the desktop build writes the program's executable — `build-ios/examples/retropp-hello-world.app` for `hello_world`. Its Info.plist is written from `PACKAGE`, `LABEL` and `VERSION`: the bundle identifier and the name the home screen shows, the version's `major.minor.patch` as `CFBundleShortVersionString` and its number as `CFBundleVersion`, the deployment target as the minimum iOS, iPhone and iPad in every orientation, the sentence iOS shows the player the first time the program reaches the local network, and with an icon the home-screen icon's renditions, named in `CFBundleIcons` and `CFBundleIcons~ipad`, each named icon's under `CFBundleAlternateIcons` in both.
 
 **Signing.** For the Simulator the bundle is signed ad hoc. For a device it embeds a development provisioning profile and is signed with a development identity, both the team's; the configure resolves each one it is not given and prints what it uses:
 
@@ -266,7 +270,7 @@ xcrun simctl launch --console-pty booted com.mystudio.mygame first second
 What goes into the bundle:
 
 - **One executable.** SDL, the platform and the game are linked statically into `<target>.app/<target>`; the platform draws through SDL's GPU alone, so SDL carries no OpenGL ES.
-- **The icon.** With `APPLE_ICON`, or `ICON` where it is absent, four renditions of the home-screen icon at the bundle's root beside the executable: `AppIcon60x60@2x.png` and `AppIcon60x60@3x.png`, 120 and 180 pixels, for iPhone, and `AppIcon76x76@2x~ipad.png` and `AppIcon83.5x83.5@2x~ipad.png`, 152 and 167 pixels, for iPad. iOS makes the smaller sizes it shows from them, rounds their corners and shows a transparent pixel as black. Of an ICNS file the build reads the largest rendition stored as a PNG, and a file that stores none stops the build, naming it.
+- **The icon.** With `APPLE_ICON`, or `ICON` where it is absent, four renditions of the home-screen icon at the bundle's root beside the executable: `AppIcon60x60@2x.png` and `AppIcon60x60@3x.png`, 120 and 180 pixels, for iPhone, and `AppIcon76x76@2x~ipad.png` and `AppIcon83.5x83.5@2x~ipad.png`, 152 and 167 pixels, for iPad. iOS makes the smaller sizes it shows from them, rounds their corners and shows a transparent pixel as black. Each named icon has four renditions of its own beside them at the same sizes, from its `APPLE_ALTERNATE_ICONS` file or else its `ALTERNATE_ICONS` file: `AppIcon-<name>60x60@2x.png`, `AppIcon-<name>60x60@3x.png`, `AppIcon-<name>76x76@2x~ipad.png` and `AppIcon-<name>83.5x83.5@2x~ipad.png`. Of an ICNS file the build reads the largest rendition stored as a PNG, and a file that stores none stops the build, naming it.
 - **Assets.** The [asset scan](assets-and-embedding.md) puts each LoadFromPath file inside the bundle at its logical path, beside the executable, and the loaders read it as they do on the desktop: the bundle is the program's base path and its working directory. An Embed asset is baked into the executable, as on every platform.
 - **Shaders.** Compiled to metallibs for the SDK in use, `iphoneos` or `iphonesimulator`, by the build machine's Metal toolchain; the configure prints `Metal SDK: <sdk>`.
 - **SNES code.** The 65816 and SPC700 assemblers an Embed routine or the SNES sound driver runs at build time are the build machine's own, built under `build-ios/host-tools/` during the build.

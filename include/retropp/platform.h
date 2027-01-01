@@ -213,12 +213,14 @@ public:
     [[nodiscard]] virtual Vec2i windowPosition() const = 0;
     virtual void windowPosition(Vec2i pos) = 0;
 
-    // Seam primitive behind Window::icon — the picture the system shows for the running program: on Windows the
-    // window's and its taskbar button's icon, on Linux the window's, on macOS the Dock tile. windowIcon(icon) hands a
-    // picture over, and the empty icon puts the program's own back; windowIcon() reads the icon shown. A malformed
-    // icon throws std::invalid_argument; a picture the system refuses is logged with its reason and leaves the read
-    // unchanged. The developer surface is window().icon(). On Android and iOS the program's icon is the launcher's
-    // and the home screen's, and a picture handed over is refused.
+    // Seam primitive behind Window::icon — the icon the system shows for the running program: on Windows the window's
+    // and its taskbar button's icon, on Linux the window's, on macOS the Dock tile, on Android the launcher's icon and
+    // the program's card among the recent apps, on iOS the home screen's. windowIcon(icon) shows a built-in icon by
+    // name, hands a picture over, or, with the empty icon, puts the program's own back; windowIcon() reads the icon
+    // shown — the name while a built-in icon shows, the picture while a picture does. A malformed icon and a name the
+    // program does not declare throw std::invalid_argument; an icon the system refuses is logged with its reason and
+    // leaves the read unchanged. The developer surface is window().icon(). On Android and iOS a picture handed over
+    // is refused.
     virtual void windowIcon(const Icon& icon) = 0;
     [[nodiscard]] virtual const Icon& windowIcon() const = 0;
 

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- An Android program's launcher icon on Android 8 and later, written by retropp_android_apk for a program that
-     declares ICON: the program's picture as the foreground layer over a black background layer; the launcher
-     masks the two layers to its icon shape. -->
+<!-- An Android program's launcher icon on Android 8 and later, written by retropp_android_apk for each icon a
+     program declares, ICON and each of ALTERNATE_ICONS: the icon's picture, FOREGROUND, as the foreground layer over
+     a black background layer; the launcher masks the two layers to its icon shape. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/icon_background" />
-    <foreground android:drawable="@drawable/icon_foreground" />
+    <foreground android:drawable="@FOREGROUND@" />
 </adaptive-icon>

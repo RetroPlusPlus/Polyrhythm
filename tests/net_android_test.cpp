@@ -7,7 +7,7 @@
 #if defined(__ANDROID__)
 #include "net_tls_harness.h"
 #include "retropp/net.h"
-#include "src/net/android_jni.h"
+#include "src/android_jni.h"
 #include "src/net/wifi_multicast_lock.h"
 
 #include <memory>
@@ -22,7 +22,7 @@ namespace {
 
 #if defined(__ANDROID__)
 
-namespace jni = retropp::net::jni;
+namespace jni = retropp::jni;
 namespace net = retropp::net;
 
 using net_tls_harness::bringUp;

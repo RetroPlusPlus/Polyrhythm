@@ -28,6 +28,7 @@
 #include <SDL3/SDL_system.h>  // SDL_GetAndroidJNIEnv, SDL_GetAndroidActivity
 #include <jni.h>
 
+#include "android_icon.h"
 #include "app_lifecycle.h"
 #endif
 
@@ -55,7 +56,8 @@ namespace {
 }
 
 // Linux and Windows show the program's declared icon on the window from its first frame; the build bakes it into
-// the program there (retropp_add_program's ICON).
+// the program there (retropp_add_program's ICON), and bakes the program's named icons (ALTERNATE_ICONS) into it on
+// macOS, Windows and Linux.
 #if (defined(SDL_PLATFORM_LINUX) && !defined(SDL_PLATFORM_ANDROID)) || defined(SDL_PLATFORM_WINDOWS)
 constexpr bool kWindowShowsDeclaredIcon = true;
 #else
@@ -73,6 +75,38 @@ bool setSdlWindowIcon(SDL_Window* window, const Icon& icon) {
     SDL_DestroySurface(surface);
     return set;
 }
+
+// The names of the icons the program declares (retropp_add_program's ALTERNATE_ICONS), for the message that refuses a
+// name it does not declare: in the program's order, and on iOS in alphabetical order.
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+// On a phone the system's record of the program holds them: on Android the launcher's aliases, on iOS the keys of the
+// Info.plist's CFBundleAlternateIcons.
+const std::vector<std::string>& phoneIconNames() noexcept {
+#if defined(SDL_PLATFORM_ANDROID)
+    return detail::androidIconNames();
+#else
+    return detail::iosIconNames();
+#endif
+}
+
+std::string declaredIconNames() {
+    std::string names;
+    for (const std::string& name : phoneIconNames()) {
+        if (!names.empty()) names += ", ";
+        names += name;
+    }
+    return names.empty() ? std::string{"none"} : names;
+}
+#else
+std::string declaredIconNames() {
+    std::string names;
+    for (const detail::AlternateIcon& icon : detail::alternateIconNames()) {
+        if (!names.empty()) names += ", ";
+        names += icon.name;
+    }
+    return names.empty() ? std::string{"none"} : names;
+}
+#endif
 
 // How long the destructor keeps updating the pads after its stop, and how often: SDL's Switch driver
 // writes a held-back stop on the first update 30 ms after its last write, and closing a pad then waits
@@ -293,6 +327,12 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     fullscreen_       = true;
     chromeSuppressed_ = false;
     if (config.window.suppressNativeWindowChrome) suppressNativeWindowChrome(true);
+    // The named icon Android kept from the last run shows on the launcher; the task's card among the recent apps shows
+    // it from the first frame, and icon() reads it from the first tick.
+    if (std::string kept = detail::androidShownIcon(); !kept.empty()) {
+        detail::androidTaskIcon(kept);
+        shownIcon_ = Icon{.name = std::move(kept)};
+    }
 #endif
     // On Linux and Windows the window and its taskbar button show the program's declared icon from the first frame.
     if constexpr (kWindowShowsDeclaredIcon) {
@@ -1262,11 +1302,53 @@ void SdlPlatform::windowPosition(Vec2i pos) {
 
 void SdlPlatform::windowIcon(const Icon& icon) {
     const bool empty = icon.width == 0 && icon.height == 0 && icon.pixels.empty();
+    if (!icon.name.empty() && !empty) {
+        throw std::invalid_argument("Window::icon: an icon is a name or a picture; \"" + icon.name +
+                                    "\" comes with a " + std::to_string(icon.width) + " x " +
+                                    std::to_string(icon.height) + " picture");
+    }
     if (!empty && (icon.width <= 0 || icon.height <= 0 ||
                    icon.pixels.size() != static_cast<std::size_t>(icon.width) * static_cast<std::size_t>(icon.height))) {
         throw std::invalid_argument("Window::icon: a " + std::to_string(icon.width) + " x " +
                                     std::to_string(icon.height) + " icon needs width x height pixels; it holds " +
                                     std::to_string(icon.pixels.size()));
+    }
+    if (!icon.name.empty()) {
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+        const std::vector<std::string>& names = phoneIconNames();
+        if (std::find(names.begin(), names.end(), icon.name) == names.end()) {
+            throw std::invalid_argument("Window::icon: no icon named \"" + icon.name +
+                                        "\" is declared; the program declares " + declaredIconNames());
+        }
+#if defined(SDL_PLATFORM_ANDROID)
+        // The launcher's icon: the named icon's alias enabled, then the shown one's disabled.
+        if (detail::androidIcon(icon.name, shownIcon_.name)) shownIcon_ = Icon{.name = icon.name};
+#else
+        // The home screen's icon, which UIKit changes on its own queue; windowIcon() follows once it has.
+        detail::setAlternateIcon(icon.name.c_str());
+#endif
+        return;
+#else
+        // The rendition the build baked of the declared file.
+        const std::span<const std::uint8_t> png = detail::alternateIconPng(icon.name);
+        if (png.empty()) {
+            throw std::invalid_argument("Window::icon: no icon named \"" + icon.name +
+                                        "\" is declared; the program declares " + declaredIconNames());
+        }
+#if defined(SDL_PLATFORM_MACOS)
+        // AppKit reads the PNG for the Dock tile, so a program on macOS links no PNG decoder for it.
+        const bool shown = detail::setDockIcon(png);
+        if (!shown) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "The window's icon was refused: AppKit reads no picture from the icon named %s",
+                        icon.name.c_str());
+        }
+#else
+        const bool shown = setSdlWindowIcon(window_, iconFrom(loadPngFromMemory(png)));
+#endif
+        if (shown) shownIcon_ = Icon{.name = icon.name};
+        return;
+#endif
     }
     if (!empty) {
         if (setSdlWindowIcon(window_, icon)) shownIcon_ = icon;
@@ -1276,10 +1358,16 @@ void SdlPlatform::windowIcon(const Icon& icon) {
     // The Dock tile shows the application's own icon.
     detail::resetDockIcon();
     shownIcon_ = Icon{};
+#elif defined(SDL_PLATFORM_ANDROID)
+    // The program's own icon on the launcher: its alias enabled, then the named icon's disabled. A program that
+    // declares no named icons shows its own there already.
+    if (!detail::androidIconNames().empty() && detail::androidIcon("", shownIcon_.name)) shownIcon_ = Icon{};
+#elif defined(SDL_PLATFORM_IOS)
+    // The program's own icon on the home screen. A program that declares no named icons shows its own there already.
+    if (!detail::iosIconNames().empty()) detail::setAlternateIcon(nullptr);
 #else
     // On Linux and Windows the program's own icon is the declared one, which the build bakes in. With none declared
-    // there is nothing to put back, and the window keeps the picture it shows. On Android and iOS the program's own
-    // icon is the launcher's, which is what shows.
+    // there is nothing to put back, and the window keeps the picture it shows.
     if constexpr (kWindowShowsDeclaredIcon) {
         if (const std::span<const std::uint8_t> png = detail::programIconPng(); !png.empty()) {
             Icon declared = iconFrom(loadPngFromMemory(png));
@@ -1288,6 +1376,15 @@ void SdlPlatform::windowIcon(const Icon& icon) {
     }
 #endif
 }
+
+#if defined(SDL_PLATFORM_IOS)
+// The home screen's icon as UIKit last reported it: the named icon, or the program's own while UIKit names none. It is
+// the icon iOS kept from the last run until a change, and the icon a change shows once iOS has applied it.
+const Icon& SdlPlatform::windowIcon() const {
+    shownIcon_ = Icon{.name = detail::alternateIconName()};
+    return shownIcon_;
+}
+#endif
 
 #if defined(__ANDROID__)
 // The program leaving the screen: the gate closes and every machine thread parks — its battery save

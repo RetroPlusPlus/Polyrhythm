@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Writes polyrhythm-1024.png, the test program's icon: a 32 x 32 picture scaled by 32 with no filtering, so every
-cell is a flat 32 x 32 block. A two-pixel border in navy and a centered filled diamond in gold on a transparent
-ground. Run from anywhere: python3 make_icon.py writes the PNG beside this script."""
+"""Writes the test program's icons beside this script, each a 32 x 32 picture scaled by 32 with no filtering, so every
+cell is a flat 32 x 32 block: a two-pixel border and a centered filled diamond on a transparent ground.
+polyrhythm-1024.png, the program's own icon, has a navy border and a gold diamond; night.png, a built-in icon, a gold
+border and a navy diamond; dawn.png, the other, a gold border and a white diamond. Run from anywhere:
+python3 make_icon.py."""
 
 import os
 import struct
@@ -11,16 +13,21 @@ CELLS = 32
 SCALE = 32
 NAVY = (0x1E, 0x2A, 0x44, 0xFF)
 GOLD = (0xF2, 0xB1, 0x34, 0xFF)
+WHITE = (0xFF, 0xFF, 0xFF, 0xFF)
 CLEAR = (0x00, 0x00, 0x00, 0x00)
 
+# Each picture's file, then its border's color and its diamond's.
+PICTURES = [("polyrhythm-1024.png", NAVY, GOLD), ("night.png", GOLD, NAVY), ("dawn.png", GOLD, WHITE)]
 
-def cell(x, y):
-    """The color of cell (x, y) of the 32 x 32 picture."""
+
+def cell(x, y, border=NAVY, diamond=GOLD):
+    """The color of cell (x, y) of the 32 x 32 picture with the given border and diamond; the defaults are the
+    program's own icon's."""
     if x < 2 or y < 2 or x >= CELLS - 2 or y >= CELLS - 2:
-        return NAVY
+        return border
     # The diamond: cells whose centers lie within 12 of the picture's center, measured along the two axes summed.
     if abs(x + 0.5 - CELLS / 2) + abs(y + 0.5 - CELLS / 2) <= 12:
-        return GOLD
+        return diamond
     return CLEAR
 
 
@@ -43,10 +50,12 @@ def encode(cells, scale, color=cell):
             + chunk(b"IEND", b""))
 
 
-def png(cells, scale, path):
+def png(cells, scale, path, border=NAVY, diamond=GOLD):
     with open(path, "wb") as out:
-        out.write(encode(cells, scale))
+        out.write(encode(cells, scale, lambda x, y: cell(x, y, border, diamond)))
 
 
 if __name__ == "__main__":
-    png(CELLS, SCALE, os.path.join(os.path.dirname(os.path.abspath(__file__)), "polyrhythm-1024.png"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name, border, diamond in PICTURES:
+        png(CELLS, SCALE, os.path.join(here, name), border, diamond)

@@ -11,10 +11,22 @@
 // that refuses a picture keeps the icon it shows — a Wayland compositor without the toplevel-icon protocol, and a
 // phone, where the program's icon is the launcher's or the home screen's — and the window says so.
 //
+// N, or a tap on a touchscreen, steps through the two icons the example declares by name (ALTERNATE_ICONS:
+// purple.png and red.png, drawn in the second and third pairs) and back to the program's own, with
+// platform.window().icon("purple"), icon("red") and icon(Icon{}). A named icon shows where the pictures do on the
+// desktop; on Android on the launcher and the program's card among the recent apps, which follow within about two
+// seconds while the program keeps running; on iOS on the home screen, with the system's alert for each change. The
+// window reads icon() every tick — on iOS it names the new icon once the player dismisses the alert — and draws a
+// named icon in its pair, with its name beneath. The colors stop while a named icon shows, and the program's own
+// stays until the next second's pair. A phone refuses every picture, so there the names are what a tap changes, and
+// the icon the system kept from the last run shows from the first tick.
+//
 //   R        the program's own icon / the colors again
+//   N, tap   the next named icon
 //   Escape   quit
 
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -131,7 +143,21 @@ void writeCentered(std::vector<Sprite>& out, const AtlasManifest& font, PaletteI
     }
 }
 
-enum class Action : std::uint8_t { Own, Quit };
+// An icon the example declares by name (ALTERNATE_ICONS) and the pair its file is drawn in (make_icon.py).
+struct Named {
+    std::string_view name;
+    std::size_t      pair;
+};
+constexpr std::array<Named, 2> kNamed{{{.name = "purple", .pair = 1}, {.name = "red", .pair = 2}}};
+
+// A name as the font writes it, in capitals.
+[[nodiscard]] std::string capitals(std::string_view name) {
+    std::string out(name);
+    for (char& ch : out) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+enum class Action : std::uint8_t { Own, Named, Quit };
 
 }  // namespace
 
@@ -146,7 +172,9 @@ int main() {
     RunLoop     loop{clock};
     SdlPlatform platform;
     Renderer    renderer{platform.device(), platform.sdlWindow()};
-    platform.actions(ActionMap{{Action::Own, {SDL_SCANCODE_R}}, {Action::Quit, {SDL_SCANCODE_ESCAPE}}});
+    platform.actions(ActionMap{{Action::Own, {SDL_SCANCODE_R}},
+                               {Action::Named, {SDL_SCANCODE_N, Gesture::Tap}},
+                               {Action::Quit, {SDL_SCANCODE_ESCAPE}}});
 
     const AtlasManifest font = renderer.loadAtlas(
         "examples/program_icon/assets/art/font.png", AssetDimensions{.width = kGlyphPx, .height = kGlyphPx},
@@ -175,23 +203,39 @@ int main() {
     const std::uint64_t ticksPerPair = config.timing.ticksForDuration(std::chrono::seconds{1});
     constexpr std::size_t kNone      = kPairs.size();
 
-    bool             own     = false;  // the program's own icon, until R again
-    bool             refused = false;  // the system kept its icon when handed a picture
-    std::size_t      handed  = kNone;  // the pair last handed over
-    std::string_view shownName;        // what the window's icon is, in words
-    Icon             shown;            // what platform.window().icon() reads, drawn in the window
+    bool        own     = false;  // the program's own icon, until R again
+    bool        refused = false;  // the system kept its icon when handed a picture
+    std::size_t handed  = kNone;  // the pair last handed over
+    std::string shownName;        // what the window's icon is, in words
+    Icon        shown;            // what platform.window().icon() reads
+    Icon        drawn;            // the picture the window draws: the one shown, or a named icon's pair
     std::vector<std::uint8_t> raster;
     std::uint64_t             generation = 0;
 
-    // Reads the icon the system shows into the picture the window draws and the name beneath it.
+    // The named icon last asked for: 0 the program's own, then kNamed's in order. It starts at the one that shows —
+    // on a phone the icon the system kept from the last run.
+    std::size_t named = 0;
+    for (std::size_t i = 0; i < kNamed.size(); ++i) {
+        if (platform.window().icon().name == kNamed[i].name) named = i + 1;
+    }
+
+    // Reads the icon the system shows into the picture the window draws and the name beneath it. A named icon
+    // carries no pixels, so the window draws the pair its file is drawn in.
     const auto readShown = [&] {
-        shown      = platform.window().icon();
-        raster     = rasterBytes(shown);
-        ++generation;
-        shownName  = "THE PROGRAMS OWN";
+        shown     = platform.window().icon();
+        drawn     = shown;
+        shownName = "THE PROGRAMS OWN";
         for (std::size_t i = 0; i < pictures.size(); ++i) {
             if (shown == pictures[i]) shownName = kPairs[i].name;
         }
+        for (const Named& icon : kNamed) {
+            if (shown.name == icon.name) {
+                drawn     = pictures[icon.pair];
+                shownName = capitals(icon.name);
+            }
+        }
+        raster = rasterBytes(drawn);
+        ++generation;
     };
     // Hands one pair's picture to the window. A system that refuses it leaves icon() as it was.
     const auto hand = [&](std::size_t pair) {
@@ -203,19 +247,29 @@ int main() {
     readShown();  // on Linux and Windows the declared icon, shown from the first frame
 
     loop.simTick([&](const InputState& in) {
+        const std::size_t due = (loop.tickCount() / ticksPerPair) % kPairs.size();
         if (in.justPressed(Action::Quit)) loop.exitRequest();
         if (in.justPressed(Action::Own)) {
-            own = !own;
+            own   = !own || named != 0;  // while a named icon shows, R puts the program's own back
+            named = 0;
             if (own) {
                 platform.window().icon(Icon{});
-                readShown();
             } else {
                 refused = false;  // the colors again, from the pair the second names
                 handed  = kNone;
             }
         }
-        const std::size_t due = (loop.tickCount() / ticksPerPair) % kPairs.size();
-        if (!own && !refused && due != handed) hand(due);
+        if (in.justPressed(Action::Named)) {
+            named = (named + 1) % (kNamed.size() + 1);  // the program's own, purple, red, the program's own
+            if (named == 0) {
+                platform.window().icon(Icon{});
+                handed = due;  // the program's own until the next second's pair
+            } else {
+                platform.window().icon(kNamed[named - 1].name);
+            }
+        }
+        if (platform.window().icon() != shown) readShown();
+        if (!own && !refused && named == 0 && shown.name.empty() && due != handed) hand(due);
     });
 
     FrameDrawState frame;
@@ -223,10 +277,11 @@ int main() {
         std::vector<Sprite> words;
         writeCentered(words, font, text, 12, "PROGRAM ICON", "title");
         writeCentered(words, font, text, kShownY + kPlate, shownName, "shown");
-        const std::string_view keys = refused ? "THE SYSTEM KEPT ITS OWN"
-                                      : own   ? "R  THE COLORS AGAIN"
-                                              : "R  THE PROGRAMS OWN";
-        writeCentered(words, font, text, kViewH - 28, keys, "keys");
+        const std::string_view keys = refused                  ? "THE SYSTEM KEPT ITS OWN"
+                                      : own && named == 0      ? "R  THE COLORS AGAIN"
+                                                               : "R  THE PROGRAMS OWN";
+        writeCentered(words, font, text, kViewH - 40, keys, "keys");
+        writeCentered(words, font, text, kViewH - 20, "N  THE NEXT NAMED ICON", "named");
 
         frame.layers.clear();
         frame.layers.push_back({.key     = "backdrop",
@@ -241,8 +296,8 @@ int main() {
                                     .size    = {.width = kViewW, .height = kViewH},
                                     .scroll  = {.x = -kShownX, .y = -kShownY},
                                     .content = RasterContent{.pixels     = raster,
-                                                             .width      = shown.width,
-                                                             .height     = shown.height,
+                                                             .width      = drawn.width,
+                                                             .height     = drawn.height,
                                                              .format     = RasterPixelFormat::Rgba8888,
                                                              .fit        = {.width = kShown, .height = kShown},
                                                              .generation = generation}});
@@ -257,7 +312,10 @@ int main() {
     std::printf(
         "Program icon: every second the program's icon changes to the next of six color pairs — the Dock tile on\n"
         "macOS, the window and its taskbar button on Windows, the window on Linux — and the window draws the icon\n"
-        "the system shows. R puts the program's own icon back, and R again returns to the colors. Escape quits.\n\n");
+        "the system shows. R puts the program's own icon back, and R again returns to the colors. N, or a tap on a\n"
+        "touchscreen, steps through the icons the program declares by name, purple and red, and the program's own —\n"
+        "on Android the launcher's icon and the recents card, on iOS the home screen's, with the system's alert.\n"
+        "Escape quits.\n\n");
 
     WindowedHost{loop, platform}.run();
     return 0;

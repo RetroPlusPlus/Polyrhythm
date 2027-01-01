@@ -201,13 +201,24 @@ public:
     [[nodiscard]] Vec2i windowPosition() const override;
     void windowPosition(Vec2i pos) override;
 
-    // The window's icon through SDL_SetWindowIcon: on Windows the window's and the taskbar button's icon
+    // The window's icon. A picture goes to SDL_SetWindowIcon: on Windows the window's and the taskbar button's icon
     // (WM_SETICON), on X11 the window's _NET_WM_ICON, on Wayland the toplevel's icon where the compositor offers
-    // xdg_toplevel_icon_v1, on macOS the Dock tile (NSApplication.applicationIconImage). The empty icon is the
-    // program's declared one on Linux and Windows, which the constructor sets on the window, and the Dock's own on
-    // macOS. See the Platform seam for the contract.
+    // xdg_toplevel_icon_v1, on macOS the Dock tile (NSApplication.applicationIconImage); SDL refuses it on Android and
+    // iOS. A built-in icon by name is, on Linux and Windows, the 256-pixel rendition the build bakes into the program
+    // (detail::alternateIconPng) decoded and handed to SDL_SetWindowIcon; on macOS that rendition's PNG handed to
+    // AppKit for the Dock tile (detail::setDockIcon); on Android the launcher's icon, its activity alias enabled
+    // through the package manager (detail::androidIcon); on iOS the home screen's, through UIKit
+    // (detail::setAlternateIcon), a change asked before the app is active made once it is. The empty icon is the
+    // program's declared one on Linux and Windows, which the constructor sets on the window, the Dock's own on macOS,
+    // and the declared icon on the launcher and the home screen on Android and iOS. On iOS windowIcon() answers the
+    // home screen's icon as UIKit last reported it (detail::alternateIconName), so it follows once iOS has applied a
+    // change. See the Platform seam for the contract.
     void windowIcon(const Icon& icon) override;
+#if defined(SDL_PLATFORM_IOS)
+    [[nodiscard]] const Icon& windowIcon() const override;
+#else
     [[nodiscard]] const Icon& windowIcon() const override { return shownIcon_; }
+#endif
 
     // Frame pacing: monotonic time (SDL_GetTicksNS), the live display refresh period
     // (SDL_GetCurrentDisplayMode, 60 Hz fallback), and a precise sleep (SDL_DelayPrecise, guarded
@@ -431,7 +442,11 @@ private:
     bool fullscreen_ = false;  // current fullscreen state (seeded from config at construction)
     Orientations orientations_ = Orientations::Any;  // the kind in force (seeded from config at construction)
     bool chromeSuppressed_ = false;  // native OS chrome suppressed (seeded from config at construction)
-    Icon shownIcon_;                 // the icon the system shows; empty while it shows its own
+#if defined(SDL_PLATFORM_IOS)
+    mutable Icon shownIcon_;         // the named icon the home screen shows, read from UIKit by windowIcon()
+#else
+    Icon shownIcon_;                 // the icon the system shows, a name or a picture; empty while it shows its own
+#endif
     bool quit_       = false;
 
     // ── Typed text ──
