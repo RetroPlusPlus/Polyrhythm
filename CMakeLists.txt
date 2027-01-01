@@ -3509,6 +3509,15 @@ if(RETROPP_BUILD_EXAMPLES)
     # display_link_test.cpp prove the pacing.
     retropp_add_example(late_frame)
 
+    # ── Program-icon demo — the program's icon in the next of six color pairs every second, handed to
+    # window().icon(): the Dock tile on macOS, the window and its taskbar button on Windows, the window on Linux;
+    # the window draws the icon the system shows, with its name beneath. R puts the program's own icon back and R
+    # again returns to the colors; a system that refuses the picture keeps its own, and the window says so. It
+    # declares ICON, so the window on Linux and Windows shows examples/program_icon/icon.png from the first frame,
+    # and the Android launcher and the iOS home screen show it as the program's icon. Dev-run only; the cases in
+    # window_icon_test.cpp prove the window's icon.
+    retropp_add_example(program_icon ICON examples/program_icon/icon.png)
+
     # ── Background demo — a cartridge on its own thread, its picture changing color every frame, across the
     # program leaving the screen and coming back. Once a second it prints its uptime, the tick count and the
     # cartridge's frame count. On Android the machine parks and its battery save is written as the program
