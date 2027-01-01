@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "retropp/draw_state.h"  // Region — a drag handle is a drawn Region
@@ -121,19 +122,35 @@ public:
     [[nodiscard]] Orientations orientations() const;
     void orientations(Orientations kind);
 
-    // The picture the system shows for the running program: on Windows the window's and its taskbar button's icon,
-    // on Linux the window's, on macOS the Dock tile. icon(picture) shows it from the call on; the empty icon, Icon{},
-    // puts the program's own back — on Linux and Windows the one its declaration names (retropp_add_program's ICON),
-    // which the window shows from its first frame, and on macOS the application's own in the Dock. icon() reads the
-    // icon shown: on Linux and Windows the declared icon from the first frame, and the empty icon while the system
-    // shows its own. A program that declares no icon has none to put back on Linux and Windows, where the window keeps
-    // the picture it shows. Call it from a tick, on the main thread. A non-empty icon with a width or height that is
-    // not positive, or with a pixel count other than width × height, throws std::invalid_argument and changes nothing.
-    // A picture the system refuses — on a Wayland compositor without the toplevel-icon protocol; on Android and iOS,
-    // where the program's icon is the launcher's and the home screen's — is logged with the system's reason and
-    // leaves icon() unchanged.
+    // The icon the system shows for the running program: on Windows the window's and its taskbar button's icon, on
+    // Linux the window's, on macOS the Dock tile, on Android the launcher's icon and the program's card among the
+    // recent apps, on iOS the home screen's. An icon is one of three things (Icon): the program's own, Icon{}; a
+    // built-in icon by name, one the program declares with retropp_add_program's ALTERNATE_ICONS; a picture. Call the
+    // setters from a tick, on the main thread.
+    //
+    // icon(Icon{.name = "night"}), or icon("night"), shows the built-in icon named night, on every platform, from the
+    // rendition the build makes of its declared file. On Android the launcher follows within about two seconds and
+    // the game keeps running; on iOS the system shows its own alert as it applies the change, and icon() follows once
+    // it has; on the desktop the change is immediate. On Android and iOS the system keeps the icon across launches.
+    // icon(picture) shows a picture on the desktop; Android and iOS refuse one. icon(Icon{}) puts the program's own
+    // back — on Linux and Windows the one its declaration names (retropp_add_program's ICON), which the window shows
+    // from its first frame; on macOS the application's own in the Dock; on Android and iOS the declared icon on the
+    // launcher and the home screen.
+    //
+    // icon() reads the icon shown: Icon{.name = "night"} while a built-in icon shows — on Android and iOS, from the
+    // first tick, the one the system kept from the last run; the picture while a picture handed over shows; on Linux
+    // and Windows the declared icon's picture while the program's own shows; and Icon{} while the system shows its
+    // own. A program that declares no icon has none to put back on Linux and Windows, where the window keeps the
+    // picture it shows.
+    //
+    // Two kinds of icon throw std::invalid_argument and change nothing: a malformed one — a name with a width, a
+    // height or pixels, or a picture with a width or height that is not positive or a pixel count other than
+    // width × height — and a name the program does not declare, the message naming the ones it does. An icon the
+    // system refuses — a picture on a Wayland compositor without the toplevel-icon protocol, or on Android and iOS —
+    // is logged with the system's reason and leaves icon() unchanged.
     [[nodiscard]] const Icon& icon() const;
     void icon(const Icon& icon);
+    void icon(std::string_view name);  // icon(Icon{.name = std::string{name}})
 
     // Declare the drag handles: an array of drawn Regions; a mouse press inside any of them drags the
     // window via the OS. One call declares the whole set ({titleBar} — or {titleBar, dockTab} for

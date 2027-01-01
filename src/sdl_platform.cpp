@@ -55,7 +55,8 @@ namespace {
 }
 
 // Linux and Windows show the program's declared icon on the window from its first frame; the build bakes it into
-// the program there (retropp_add_program's ICON).
+// the program there (retropp_add_program's ICON), and bakes the program's named icons (ALTERNATE_ICONS) into it on
+// macOS, Windows and Linux.
 #if (defined(SDL_PLATFORM_LINUX) && !defined(SDL_PLATFORM_ANDROID)) || defined(SDL_PLATFORM_WINDOWS)
 constexpr bool kWindowShowsDeclaredIcon = true;
 #else
@@ -72,6 +73,17 @@ bool setSdlWindowIcon(SDL_Window* window, const Icon& icon) {
     if (!set) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "The window's icon was refused: %s", SDL_GetError());
     SDL_DestroySurface(surface);
     return set;
+}
+
+// The names of the icons the program declares (retropp_add_program's ALTERNATE_ICONS), in its order, for the message
+// that refuses a name it does not declare.
+std::string declaredIconNames() {
+    std::string names;
+    for (const detail::AlternateIcon& icon : detail::alternateIconNames()) {
+        if (!names.empty()) names += ", ";
+        names += icon.name;
+    }
+    return names.empty() ? std::string{"none"} : names;
 }
 
 // How long the destructor keeps updating the pads after its stop, and how often: SDL's Switch driver
@@ -1262,11 +1274,37 @@ void SdlPlatform::windowPosition(Vec2i pos) {
 
 void SdlPlatform::windowIcon(const Icon& icon) {
     const bool empty = icon.width == 0 && icon.height == 0 && icon.pixels.empty();
+    if (!icon.name.empty() && !empty) {
+        throw std::invalid_argument("Window::icon: an icon is a name or a picture; \"" + icon.name +
+                                    "\" comes with a " + std::to_string(icon.width) + " x " +
+                                    std::to_string(icon.height) + " picture");
+    }
     if (!empty && (icon.width <= 0 || icon.height <= 0 ||
                    icon.pixels.size() != static_cast<std::size_t>(icon.width) * static_cast<std::size_t>(icon.height))) {
         throw std::invalid_argument("Window::icon: a " + std::to_string(icon.width) + " x " +
                                     std::to_string(icon.height) + " icon needs width x height pixels; it holds " +
                                     std::to_string(icon.pixels.size()));
+    }
+    if (!icon.name.empty()) {
+        // The rendition the build baked of the declared file.
+        const std::span<const std::uint8_t> png = detail::alternateIconPng(icon.name);
+        if (png.empty()) {
+            throw std::invalid_argument("Window::icon: no icon named \"" + icon.name +
+                                        "\" is declared; the program declares " + declaredIconNames());
+        }
+#if defined(SDL_PLATFORM_MACOS)
+        // AppKit reads the PNG for the Dock tile, so a program on macOS links no PNG decoder for it.
+        const bool shown = detail::setDockIcon(png);
+        if (!shown) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "The window's icon was refused: AppKit reads no picture from the icon named %s",
+                        icon.name.c_str());
+        }
+#else
+        const bool shown = setSdlWindowIcon(window_, iconFrom(loadPngFromMemory(png)));
+#endif
+        if (shown) shownIcon_ = Icon{.name = icon.name};
+        return;
     }
     if (!empty) {
         if (setSdlWindowIcon(window_, icon)) shownIcon_ = icon;

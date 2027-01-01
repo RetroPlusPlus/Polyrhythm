@@ -1,6 +1,7 @@
 #include "retropp/window.h"
 
 #include <cmath>
+#include <string>
 
 #include "retropp/platform.h"
 #include "retropp/postprocess.h"  // curveRegionContains — the region gate's CPU containment mirror
@@ -64,6 +65,8 @@ void Window::icon(const Icon& icon) {
     platform_.windowIcon(icon);  // first, so an icon the seam throws for leaves the diff base as it was
     lastIcon_ = icon;
 }
+
+void Window::icon(std::string_view name) { icon(Icon{.name = std::string{name}}); }
 
 void Window::dragHandles(std::span<const Region> regions) {
     dragRegions_.assign(regions.begin(), regions.end());

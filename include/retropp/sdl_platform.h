@@ -203,9 +203,11 @@ public:
 
     // The window's icon through SDL_SetWindowIcon: on Windows the window's and the taskbar button's icon
     // (WM_SETICON), on X11 the window's _NET_WM_ICON, on Wayland the toplevel's icon where the compositor offers
-    // xdg_toplevel_icon_v1, on macOS the Dock tile (NSApplication.applicationIconImage). The empty icon is the
-    // program's declared one on Linux and Windows, which the constructor sets on the window, and the Dock's own on
-    // macOS. See the Platform seam for the contract.
+    // xdg_toplevel_icon_v1, on macOS the Dock tile (NSApplication.applicationIconImage). A built-in icon by name is
+    // the 256-pixel rendition the build bakes into the program (detail::alternateIconPng): on Linux and Windows
+    // decoded and handed to SDL_SetWindowIcon, on macOS handed as its PNG to AppKit for the Dock tile
+    // (detail::setDockIcon). The empty icon is the program's declared one on Linux and Windows, which the constructor
+    // sets on the window, and the Dock's own on macOS. See the Platform seam for the contract.
     void windowIcon(const Icon& icon) override;
     [[nodiscard]] const Icon& windowIcon() const override { return shownIcon_; }
 
@@ -431,7 +433,7 @@ private:
     bool fullscreen_ = false;  // current fullscreen state (seeded from config at construction)
     Orientations orientations_ = Orientations::Any;  // the kind in force (seeded from config at construction)
     bool chromeSuppressed_ = false;  // native OS chrome suppressed (seeded from config at construction)
-    Icon shownIcon_;                 // the icon the system shows; empty while it shows its own
+    Icon shownIcon_;                 // the icon the system shows, a name or a picture; empty while it shows its own
     bool quit_       = false;
 
     // ── Typed text ──
