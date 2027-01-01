@@ -7,8 +7,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 project(retropp-engine VERSION 0.1.0 LANGUAGES CXX C)
 # Objective-C++ on Apple platforms, for the files that reach what Apple offers only to Objective-C: the window's
-# display link (src/sdl_platform_display_link.mm) and, on macOS, the Dock tile's icon (src/sdl_platform_dock_icon.mm).
-# Enabled here, before any subdirectory, so every directory below sees it.
+# display link (src/sdl_platform_display_link.mm), on macOS the Dock tile's icon (src/sdl_platform_dock_icon.mm) and
+# on iOS the home screen's icon by name (src/sdl_platform_alternate_icon.mm). Enabled here, before any subdirectory, so every directory below sees it.
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -2093,6 +2093,10 @@ if(APPLE)
     set_source_files_properties(src/sdl_platform_display_link.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     if(IOS)
         target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework UIKit")
+        # The home screen's icon by name — one of the program's named icons shown on it, and the program's own handed
+        # back — which UIKit offers only to Objective-C.
+        target_sources(retroppengine PRIVATE src/sdl_platform_alternate_icon.mm)
+        set_source_files_properties(src/sdl_platform_alternate_icon.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     else()
         target_link_libraries(retroppengine PRIVATE "-framework QuartzCore" "-framework AppKit")
         # The Dock tile for the window's icon — a built-in icon's PNG shown on it, and the tile handed back to the
@@ -2647,6 +2651,18 @@ if(RETROPP_BUILD_TESTS)
                          -DPLUTIL=${RETROPP_IOS_PLUTIL}
                          -DBUNDLE=$<TARGET_BUNDLE_DIR:retroppengine-tests>
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_plist.cmake)
+        # The test program's app bundle carries its named icons — their renditions and their CFBundleAlternateIcons
+        # entries — and hello_world's, a program that declares none, names none (tests/bundle_alternate_icons.cmake).
+        set(_retropp_plain_bundle "")
+        if(RETROPP_BUILD_EXAMPLES)
+            set(_retropp_plain_bundle "-DPLAIN_BUNDLE=$<TARGET_BUNDLE_DIR:retropp-hello-world>")
+        endif()
+        add_test(NAME ProgramIcon.BundleCarriesTheNamedIcons
+                 COMMAND ${CMAKE_COMMAND}
+                         -DPLUTIL=${RETROPP_IOS_PLUTIL}
+                         -DBUNDLE=$<TARGET_BUNDLE_DIR:retroppengine-tests>
+                         ${_retropp_plain_bundle}
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/bundle_alternate_icons.cmake)
     endif()
 
     # Shader lint (device-free, every platform): no dynamically-indexed StructuredBuffer in engine HLSL.

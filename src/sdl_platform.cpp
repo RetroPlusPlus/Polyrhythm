@@ -76,12 +76,22 @@ bool setSdlWindowIcon(SDL_Window* window, const Icon& icon) {
     return set;
 }
 
-// The names of the icons the program declares (retropp_add_program's ALTERNATE_ICONS), in its order, for the message
-// that refuses a name it does not declare.
+// The names of the icons the program declares (retropp_add_program's ALTERNATE_ICONS), for the message that refuses a
+// name it does not declare: in the program's order, and on iOS in alphabetical order.
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+// On a phone the system's record of the program holds them: on Android the launcher's aliases, on iOS the keys of the
+// Info.plist's CFBundleAlternateIcons.
+const std::vector<std::string>& phoneIconNames() noexcept {
 #if defined(SDL_PLATFORM_ANDROID)
+    return detail::androidIconNames();
+#else
+    return detail::iosIconNames();
+#endif
+}
+
 std::string declaredIconNames() {
     std::string names;
-    for (const std::string& name : detail::androidIconNames()) {
+    for (const std::string& name : phoneIconNames()) {
         if (!names.empty()) names += ", ";
         names += name;
     }
@@ -1304,14 +1314,19 @@ void SdlPlatform::windowIcon(const Icon& icon) {
                                     std::to_string(icon.pixels.size()));
     }
     if (!icon.name.empty()) {
-#if defined(SDL_PLATFORM_ANDROID)
-        // The launcher's icon: the named icon's alias enabled, then the shown one's disabled.
-        const std::vector<std::string>& names = detail::androidIconNames();
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+        const std::vector<std::string>& names = phoneIconNames();
         if (std::find(names.begin(), names.end(), icon.name) == names.end()) {
             throw std::invalid_argument("Window::icon: no icon named \"" + icon.name +
                                         "\" is declared; the program declares " + declaredIconNames());
         }
+#if defined(SDL_PLATFORM_ANDROID)
+        // The launcher's icon: the named icon's alias enabled, then the shown one's disabled.
         if (detail::androidIcon(icon.name, shownIcon_.name)) shownIcon_ = Icon{.name = icon.name};
+#else
+        // The home screen's icon, which UIKit changes on its own queue; windowIcon() follows once it has.
+        detail::setAlternateIcon(icon.name.c_str());
+#endif
         return;
 #else
         // The rendition the build baked of the declared file.
@@ -1347,10 +1362,12 @@ void SdlPlatform::windowIcon(const Icon& icon) {
     // The program's own icon on the launcher: its alias enabled, then the named icon's disabled. A program that
     // declares no named icons shows its own there already.
     if (!detail::androidIconNames().empty() && detail::androidIcon("", shownIcon_.name)) shownIcon_ = Icon{};
+#elif defined(SDL_PLATFORM_IOS)
+    // The program's own icon on the home screen. A program that declares no named icons shows its own there already.
+    if (!detail::iosIconNames().empty()) detail::setAlternateIcon(nullptr);
 #else
     // On Linux and Windows the program's own icon is the declared one, which the build bakes in. With none declared
-    // there is nothing to put back, and the window keeps the picture it shows. On iOS the program's own icon is the
-    // home screen's, which is what shows.
+    // there is nothing to put back, and the window keeps the picture it shows.
     if constexpr (kWindowShowsDeclaredIcon) {
         if (const std::span<const std::uint8_t> png = detail::programIconPng(); !png.empty()) {
             Icon declared = iconFrom(loadPngFromMemory(png));
@@ -1359,6 +1376,15 @@ void SdlPlatform::windowIcon(const Icon& icon) {
     }
 #endif
 }
+
+#if defined(SDL_PLATFORM_IOS)
+// The home screen's icon as UIKit last reported it: the named icon, or the program's own while UIKit names none. It is
+// the icon iOS kept from the last run until a change, and the icon a change shows once iOS has applied it.
+const Icon& SdlPlatform::windowIcon() const {
+    shownIcon_ = Icon{.name = detail::alternateIconName()};
+    return shownIcon_;
+}
+#endif
 
 #if defined(__ANDROID__)
 // The program leaving the screen: the gate closes and every machine thread parks — its battery save

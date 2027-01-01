@@ -18,17 +18,20 @@
 # hoc, and install-<target> and start-<target> reach the Simulator device that is booted.
 #
 # retropp_ios_bundle(<target> PACKAGE <id> LABEL <text>), which retropp_add_program calls for every program on
-# iOS, makes the program's executable an app bundle, reading the version and the icon from the target's properties:
+# iOS, makes the program's executable an app bundle, reading the version and the icons from the target's properties:
 #   1. the Info.plist is written from Info.plist.in beside this file: PACKAGE is the bundle identifier, LABEL the
 #      name the home screen shows, RETROPP_VERSION_SHORT the CFBundleShortVersionString and RETROPP_VERSION_CODE the
 #      CFBundleVersion, the deployment target the minimum iOS, and the program runs on iPhone and iPad in every
 #      orientation; it carries the sentence iOS shows when the program first reaches the local network, and with an
-#      icon it names the home-screen icon's renditions in CFBundleIcons and CFBundleIcons~ipad;
+#      icon it names the home-screen icon's renditions in CFBundleIcons and CFBundleIcons~ipad, each dictionary naming
+#      the renditions of every named icon under CFBundleAlternateIcons, keyed by the icon's name;
 #   2. with an icon — the target's RETROPP_APPLE_ICON, or its RETROPP_ICON where that is absent — retropp-iconscale
 #      scales it into the home-screen icon's four renditions, AppIcon60x60@2x.png (120 pixels) and
 #      AppIcon60x60@3x.png (180) for iPhone and AppIcon76x76@2x~ipad.png (152) and AppIcon83.5x83.5@2x~ipad.png
-#      (167) for iPad, which are copied after the link to the bundle's root beside the executable; the system makes
-#      every smaller size from them;
+#      (167) for iPad, and each named icon — the target's RETROPP_ALTERNATE_ICONS, a RETROPP_APPLE_ALTERNATE_ICONS
+#      file standing in for the one of its name — into four of its own, AppIcon-<name>60x60@2x.png and the rest; all
+#      are copied after the link to the bundle's root beside the executable, and the system makes every smaller size
+#      from them;
 #   3. once every other step after the program's link has run, the asset copies among them, the bundle is signed:
 #      ad hoc for the Simulator; for a device, the profile goes in as embedded.mobileprovision, the bundle is
 #      signed with the identity and the entitlements written from Entitlements.plist.in (the application
@@ -205,6 +208,16 @@ function(retropp_ios_bundle _target)
     if(NOT _icon)
         get_target_property(_icon ${_target} RETROPP_ICON)
     endif()
+    # The named icons, each <name>=<file>: the target's RETROPP_ALTERNATE_ICONS, a file of RETROPP_APPLE_ALTERNATE_ICONS
+    # standing in for the one of its name. ALTERNATE_ICONS needs ICON, so a program with named icons has an icon.
+    get_target_property(_alternates ${_target} RETROPP_ALTERNATE_ICONS)
+    if(NOT _alternates)
+        set(_alternates "")
+    endif()
+    get_target_property(_apple_alternates ${_target} RETROPP_APPLE_ALTERNATE_ICONS)
+    if(NOT _apple_alternates)
+        set(_apple_alternates "")
+    endif()
 
     set(_root "${CMAKE_BINARY_DIR}/ios/${_target}")
     # The home-screen icon's renditions, made before the link and copied to the bundle's root after it; a changed
@@ -225,6 +238,51 @@ function(retropp_ios_bundle _target)
                 VERBATIM)
             list(APPEND _renditions "${_icons}/${_file}")
         endforeach()
+        # Each named icon's four renditions, AppIcon-<name>60x60@2x.png and the rest, and its entry in the two
+        # CFBundleAlternateIcons dictionaries.
+        set(_alternate_keys "")
+        set(_alternate_keys_ipad "")
+        foreach(_entry IN LISTS _alternates)
+            string(REGEX REPLACE "=.*$" "" _name "${_entry}")
+            string(REGEX REPLACE "^[^=]*=" "" _source "${_entry}")
+            foreach(_apple IN LISTS _apple_alternates)
+                if(_apple MATCHES "^${_name}=(.*)$")
+                    set(_source "${CMAKE_MATCH_1}")
+                endif()
+            endforeach()
+            foreach(_file _size IN ZIP_LISTS _names _sizes)
+                string(REPLACE "AppIcon" "AppIcon-${_name}" _named_file "${_file}")
+                add_custom_command(OUTPUT "${_icons}/${_named_file}"
+                    COMMAND ${_scale} "${_source}" ${_size} "${_icons}/${_named_file}"
+                    DEPENDS "${_source}" ${_scale_dep}
+                    COMMENT "Scaling ${_target}'s icon ${_name} to ${_size} pixels"
+                    VERBATIM)
+                list(APPEND _renditions "${_icons}/${_named_file}")
+            endforeach()
+            string(CONCAT _alternate_keys "${_alternate_keys}"
+                "\n      <key>${_name}</key>"
+                "\n      <dict>"
+                "\n        <key>CFBundleIconFiles</key>"
+                "\n        <array><string>AppIcon-${_name}60x60</string></array>"
+                "\n      </dict>")
+            string(CONCAT _alternate_keys_ipad "${_alternate_keys_ipad}"
+                "\n      <key>${_name}</key>"
+                "\n      <dict>"
+                "\n        <key>CFBundleIconFiles</key>"
+                "\n        <array><string>AppIcon-${_name}60x60</string><string>AppIcon-${_name}76x76</string>"
+                "<string>AppIcon-${_name}83.5x83.5</string></array>"
+                "\n      </dict>")
+        endforeach()
+        if(_alternates)
+            string(CONCAT _alternate_keys
+                "\n    <key>CFBundleAlternateIcons</key>"
+                "\n    <dict>${_alternate_keys}"
+                "\n    </dict>")
+            string(CONCAT _alternate_keys_ipad
+                "\n    <key>CFBundleAlternateIcons</key>"
+                "\n    <dict>${_alternate_keys_ipad}"
+                "\n    </dict>")
+        endif()
         target_sources(${_target} PRIVATE ${_renditions})
         set_property(TARGET ${_target} APPEND PROPERTY LINK_DEPENDS ${_renditions})
         add_custom_command(TARGET ${_target} POST_BUILD
@@ -239,7 +297,7 @@ function(retropp_ios_bundle _target)
             "\n    <dict>"
             "\n      <key>CFBundleIconFiles</key>"
             "\n      <array><string>AppIcon60x60</string></array>"
-            "\n    </dict>"
+            "\n    </dict>${_alternate_keys}"
             "\n  </dict>"
             "\n  <key>CFBundleIcons~ipad</key>"
             "\n  <dict>"
@@ -248,7 +306,7 @@ function(retropp_ios_bundle _target)
             "\n      <key>CFBundleIconFiles</key>"
             "\n      <array><string>AppIcon60x60</string><string>AppIcon76x76</string>"
             "<string>AppIcon83.5x83.5</string></array>"
-            "\n    </dict>"
+            "\n    </dict>${_alternate_keys_ipad}"
             "\n  </dict>")
     endif()
     # The Info.plist, naming the renditions when there are any.

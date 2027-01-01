@@ -8,7 +8,9 @@
 // that shows no window icon (the offscreen driver of a machine with no display) and a Wayland compositor without the
 // toplevel-icon protocol refuse both; the two window checks skip there, naming the driver and SDL's reason. On Android
 // the names are the test program's launcher aliases, and the launcher's icon is switched to night and back to the
-// program's own, the package manager's reading and a new platform's reading at startup both checked.
+// program's own, the package manager's reading and a new platform's reading at startup both checked. On iOS the names
+// are the keys of the test program's CFBundleAlternateIcons, and the home screen's icon is switched the same way; iOS
+// shows its alert at each change and reports it done once OK is tapped, and the case waits a minute for each.
 
 #include <gtest/gtest.h>
 
@@ -143,22 +145,56 @@ TEST(NamedIcon, ANameWithAPictureIsRefused) {
 }
 
 TEST(NamedIcon, AnUndeclaredNameIsRefused) {
-#if defined(SDL_PLATFORM_IOS)
-    GTEST_SKIP() << "the platform reads no declared icon names on iOS";
-#else
     const std::unique_ptr<SdlPlatform> platform = dummyPlatform();
     const Icon before = platform->window().icon();  // on a phone, the icon the system kept from the last run
 
     const std::string message = refusal([&] { platform->window().icon("nope"); });
     EXPECT_NE(message.find("\"nope\""), std::string::npos) << message;
+#if defined(SDL_PLATFORM_IOS)
+    EXPECT_NE(message.find("dawn, night"), std::string::npos) << message;  // the plist's keys, in alphabetical order
+#else
     EXPECT_NE(message.find("night, dawn"), std::string::npos) << message;
-    EXPECT_EQ(platform->window().icon(), before);
 #endif
+    EXPECT_EQ(platform->window().icon(), before);
 }
+
+#if defined(SDL_PLATFORM_IOS)
+// Whether the platform's icon reads `icon` within a minute. iOS shows its alert for each change and reports the change
+// done once the alert is dismissed, so someone taps OK on each; a change asked while the app is not active — before it
+// first is, or while an alert shows — is made once it is. The main run loop turns between the reads, so both happen.
+::testing::AssertionResult readsWithinAMinute(SdlPlatform& platform, const Icon& icon) {
+    const Uint64 until = SDL_GetTicks() + 60000;
+    while (platform.window().icon() != icon) {
+        if (SDL_GetTicks() >= until) {
+            return ::testing::AssertionFailure() << "the home screen shows \"" << platform.window().icon().name
+                                                 << "\" a minute on; iOS reports a change done once OK is tapped on "
+                                                    "its alert";
+        }
+        SDL_PumpEvents();
+        SDL_Delay(10);
+    }
+    return ::testing::AssertionSuccess();
+}
+#endif
 
 TEST(NamedIcon, ANamedIconIsShown) {
 #if defined(SDL_PLATFORM_IOS)
-    GTEST_SKIP() << "the platform reads no declared icon names on iOS";
+    if (!detail::supportsAlternateIcons()) GTEST_SKIP() << "the system does not allow this app to change its icon";
+    {
+        // The program's own icon first, so a run after one that stopped midway starts from it.
+        const std::unique_ptr<SdlPlatform> platform = machinePlatform();
+        platform->window().icon(Icon{});
+        ASSERT_TRUE(readsWithinAMinute(*platform, Icon{}));
+
+        platform->window().icon("night");
+        EXPECT_TRUE(readsWithinAMinute(*platform, Icon{.name = "night"}));
+    }
+    // iOS keeps the icon, so the next platform reads it from the start.
+    const std::unique_ptr<SdlPlatform> next = machinePlatform();
+    EXPECT_EQ(next->window().icon(), (Icon{.name = "night"}));
+
+    next->window().icon(Icon{});
+    EXPECT_TRUE(readsWithinAMinute(*next, Icon{}));
 #elif defined(SDL_PLATFORM_ANDROID)
     {
         // The program's own icon first, so a run after one that stopped midway starts from it.

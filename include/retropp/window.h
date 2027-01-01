@@ -130,12 +130,13 @@ public:
     //
     // icon(Icon{.name = "night"}), or icon("night"), shows the built-in icon named night, on every platform, from the
     // rendition the build makes of its declared file. On Android the launcher follows within about two seconds and
-    // the game keeps running; on iOS the system shows its own alert as it applies the change, and icon() follows once
-    // it has; on the desktop the change is immediate. On Android and iOS the system keeps the icon across launches.
-    // icon(picture) shows a picture on the desktop; Android and iOS refuse one. icon(Icon{}) puts the program's own
-    // back — on Linux and Windows the one its declaration names (retropp_add_program's ICON), which the window shows
-    // from its first frame; on macOS the application's own in the Dock; on Android and iOS the declared icon on the
-    // launcher and the home screen.
+    // the game keeps running; on iOS the system shows its own alert for the change, a change asked before the app is
+    // active (on the first tick, say, or while the alert shows) waits until it is, and icon() follows once the player
+    // has dismissed the alert; on the desktop the change is immediate. On Android and iOS the system keeps the icon
+    // across launches. icon(picture) shows a picture on the desktop; Android and iOS refuse one. icon(Icon{}) puts the
+    // program's own back — on Linux and Windows the one its declaration names (retropp_add_program's ICON), which the
+    // window shows from its first frame; on macOS the application's own in the Dock; on Android and iOS the declared
+    // icon on the launcher and the home screen.
     //
     // icon() reads the icon shown: Icon{.name = "night"} while a built-in icon shows — on Android and iOS, from the
     // first tick, the one the system kept from the last run; the picture while a picture handed over shows; on Linux

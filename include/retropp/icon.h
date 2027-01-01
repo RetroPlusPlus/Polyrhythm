@@ -62,6 +62,20 @@ void registerAlternateIcons(std::span<const AlternateIcon> icons) noexcept;
 [[nodiscard]] bool setDockIcon(std::span<const std::uint8_t> png) noexcept;
 void resetDockIcon() noexcept;
 
+// The home screen's icon on iOS (UIApplication's alternate icon), which UIKit offers only to Objective-C:
+// src/sdl_platform_alternate_icon.mm. Each is called on the main thread. iosIconNames() is the program's named icons,
+// the keys of the Info.plist's CFBundleAlternateIcons in alphabetical order, read once; alternateIconName() is the
+// named icon the home screen shows, empty while it shows the program's own — read from UIKit before the first change
+// is asked and, after that, the icon of the last change UIKit reports done; supportsAlternateIcons() is whether the
+// system lets the app change its icon. setAlternateIcon(name) asks UIKit to show the icon named, or the program's own
+// for nullptr; iOS shows its alert, and UIKit reports the change done once the player dismisses it. A refusal is
+// logged with the system's reason. Asked while the app is not active — before it first is, or while the alert shows —
+// the change is made when the app becomes active, the latest one asked in the meantime.
+[[nodiscard]] const std::vector<std::string>& iosIconNames() noexcept;
+[[nodiscard]] std::string alternateIconName() noexcept;
+[[nodiscard]] bool supportsAlternateIcons() noexcept;
+void setAlternateIcon(const char* name) noexcept;
+
 }  // namespace detail
 
 }  // namespace retropp
