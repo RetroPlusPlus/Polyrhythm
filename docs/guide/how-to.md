@@ -643,7 +643,22 @@ loop.simTick([&](const InputState&) {
 });
 ```
 
-The picture shows in the Dock tile on macOS, on the window and its taskbar button on Windows, and on the window on Linux. A Wayland compositor without the toplevel-icon protocol, Android and iOS keep the icon they show, and `platform.window().icon()` reads the icon shown either way. See [platform-and-windowing.md](platform-and-windowing.md#the-window-window) and `examples/program_icon`.
+The picture shows in the Dock tile on macOS, on the window and its taskbar button on Windows, and on the window on Linux. A Wayland compositor without the toplevel-icon protocol, Android and iOS keep the icon they show, and `platform.window().icon()` reads the icon shown either way.
+
+On every platform a game can show an icon it declares by name, and on Android and iOS, which refuse a picture, that is how it changes its icon. `ALTERNATE_ICONS` declares them on the same line, each a square PNG of 1024 × 1024 pixels named after its file:
+
+```cmake
+retropp_add_program(my-game PACKAGE com.mystudio.mygame LABEL "My Game" ICON art/icon.png
+                    ALTERNATE_ICONS art/night.png SOURCES src/main.cpp)
+```
+
+```cpp
+loop.simTick([&](const InputState&) {
+    platform.window().icon(night ? Icon{.name = "night"} : Icon{});   // icon("night") is the same call
+});
+```
+
+On the desktop the named icon shows at once, where a picture does. On Android the launcher's icon and the recents card follow within about two seconds, and the game keeps running; on iOS the system shows its own alert for the change, and `icon()` names the icon once the player dismisses it. Both keep the icon across launches, and `platform.window().icon().name` reads it from the first tick. See [platform-and-windowing.md](platform-and-windowing.md#the-window-window) and `examples/program_icon`.
 
 ## Change the picture's size during play <a id="resize-the-viewport"></a>
 

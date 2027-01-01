@@ -3,7 +3,7 @@
 #if defined(__ANDROID__)
 
 #include <SDL3/SDL_log.h>
-#include <SDL3/SDL_system.h>  // SDL_GetAndroidActivity, SDL_GetAndroidSDKVersion
+#include <SDL3/SDL_system.h>  // SDL_GetAndroidActivity
 #include <jni.h>
 
 #include <string>
@@ -23,9 +23,6 @@ constexpr jint kStateDefault           = 0;    // PackageManager.COMPONENT_ENABL
 constexpr jint kStateEnabled           = 1;    // PackageManager.COMPONENT_ENABLED_STATE_ENABLED
 constexpr jint kStateDisabled          = 2;    // PackageManager.COMPONENT_ENABLED_STATE_DISABLED
 constexpr jint kDontKillApp            = 1;    // PackageManager.DONT_KILL_APP
-
-// The first API with ActivityManager.TaskDescription(String, int), which names the card's icon by its resource.
-constexpr int kTaskIconByResource = 28;
 
 // The aliases' names after "<package>.": the program's own icon's, and the prefix of a named icon's.
 constexpr std::string_view kOwnAlias   = "ProgramIcon";
@@ -236,8 +233,8 @@ bool setAlias(Calls& calls, const Package& in, const std::string& icon, jint sta
     return !calls.threw("setComponentEnabledSetting");
 }
 
-// The named icon's launcher icon drawn into a bitmap at its own size, for the card's icon below API 28, where the card
-// takes a bitmap: an adaptive icon is a drawable, not a bitmap, so it is drawn.
+// The named icon's launcher icon drawn into a bitmap at its own size, for the card's icon: the recent apps read a
+// task's icon from a bitmap, and an adaptive icon is a drawable, not a bitmap, so it is drawn.
 jobject drawnIcon(Calls& calls, jobject resources, jint id) noexcept {
     JNIEnv* const   env           = calls.env();
     const jclass    resourcesType = calls.type("android/content/res/Resources");
@@ -275,8 +272,9 @@ jobject drawnIcon(Calls& calls, jobject resources, jint id) noexcept {
     return bitmap;
 }
 
-// Sets the task's card to the named icon's launcher icon, mipmap/icon_<name>, or, for the empty name, to the
-// description's defaults, which show the program's own.
+// Sets the task's card to the named icon's launcher icon, mipmap/icon_<name>, drawn (drawnIcon), with the launcher
+// icon's background, color/icon_background, as the description's primary color — the ground the recent apps draw a
+// task's icon on — or, for the empty name, to the description's defaults, which show the program's own.
 bool setTaskIcon(Calls& calls, const Package& in, const std::string& icon) noexcept {
     JNIEnv* const   env               = calls.env();
     const jclass    activity          = env->GetObjectClass(in.activity);
@@ -295,12 +293,16 @@ bool setTaskIcon(Calls& calls, const Package& in, const std::string& icon) noexc
         const jclass    resourcesType = calls.type("android/content/res/Resources");
         const jmethodID getIdentifier = calls.method(resourcesType, "getIdentifier",
                                                      "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I");
+        const jmethodID getColor      = calls.method(resourcesType, "getColor",
+                                                     "(ILandroid/content/res/Resources$Theme;)I");
         if (calls.failed()) return false;
         const jobject resources = env->CallObjectMethod(in.activity, getResources);
         if (calls.threw("getResources") || resources == nullptr) return false;
-        const jstring resourceName = jni::toJava(env, "icon_" + icon);
-        const jstring mipmap       = jni::toJava(env, "mipmap");
-        if (resourceName == nullptr || mipmap == nullptr) {
+        const jstring resourceName   = jni::toJava(env, "icon_" + icon);
+        const jstring mipmap         = jni::toJava(env, "mipmap");
+        const jstring backgroundName = jni::toJava(env, "icon_background");
+        const jstring color          = jni::toJava(env, "color");
+        if (resourceName == nullptr || mipmap == nullptr || backgroundName == nullptr || color == nullptr) {
             calls.fail("the icon's resource name could not be made");
             return false;
         }
@@ -310,18 +312,20 @@ bool setTaskIcon(Calls& calls, const Package& in, const std::string& icon) noexc
             calls.fail("the package has no launcher icon mipmap/icon_" + icon);
             return false;
         }
-        if (SDL_GetAndroidSDKVersion() >= kTaskIconByResource) {
-            const jmethodID make = calls.method(descriptionType, "<init>", "(Ljava/lang/String;I)V");
-            if (calls.failed()) return false;
-            description = env->NewObject(descriptionType, make, nullptr, id);
-        } else {
-            const jobject bitmap = drawnIcon(calls, resources, id);
-            if (calls.failed()) return false;
-            const jmethodID make =
-                calls.method(descriptionType, "<init>", "(Ljava/lang/String;Landroid/graphics/Bitmap;)V");
-            if (calls.failed()) return false;
-            description = env->NewObject(descriptionType, make, nullptr, bitmap);
+        const jint backgroundId = env->CallIntMethod(resources, getIdentifier, backgroundName, color, in.javaName);
+        if (calls.threw("getIdentifier")) return false;
+        if (backgroundId == 0) {
+            calls.fail("the package has no launcher icon background color/icon_background");
+            return false;
         }
+        const jint background = env->CallIntMethod(resources, getColor, backgroundId, nullptr);
+        if (calls.threw("getColor")) return false;
+        const jobject bitmap = drawnIcon(calls, resources, id);
+        if (calls.failed()) return false;
+        const jmethodID make =
+            calls.method(descriptionType, "<init>", "(Ljava/lang/String;Landroid/graphics/Bitmap;I)V");
+        if (calls.failed()) return false;
+        description = env->NewObject(descriptionType, make, nullptr, bitmap, background);
     }
     if (calls.threw("TaskDescription") || description == nullptr) return false;
     env->CallVoidMethod(in.activity, setTaskDescription, description);

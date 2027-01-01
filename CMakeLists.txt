@@ -1075,9 +1075,8 @@ endfunction()
 
 # retropp_add_program(<target> PACKAGE <id> [LABEL <text>] [VERSION <version>] [ICON <png>] [APPLE_ICON <png|icns>]
 #                     [ALTERNATE_ICONS <png>…] [APPLE_ALTERNATE_ICONS <png|icns>…] SOURCES <files…>): one declaration
-# of a program, the same on every platform. On macOS,
-# Windows and Linux it is add_executable(<target> <files…>) — linking the engine, the language standard and the
-# warnings stay the caller's own lines. On Android
+# of a program, the same on every platform. On macOS, Windows and Linux it is add_executable(<target> <files…>) —
+# linking the engine, the language standard and the warnings stay the caller's own lines. On Android
 # the program is the shared library SDL's activity loads: the sources plus src/android_entry.c (whose SDL_main
 # forwards to the game's main()), linked with an export list that keeps only the names SDL's activity
 # resolves, so the linker drops everything else, stripped after the link, then packaged as
@@ -3639,11 +3638,14 @@ if(RETROPP_BUILD_EXAMPLES)
     # ── Program-icon demo — the program's icon in the next of six color pairs every second, handed to
     # window().icon(): the Dock tile on macOS, the window and its taskbar button on Windows, the window on Linux;
     # the window draws the icon the system shows, with its name beneath. R puts the program's own icon back and R
-    # again returns to the colors; a system that refuses the picture keeps its own, and the window says so. It
-    # declares ICON, so the window on Linux and Windows shows examples/program_icon/icon.png from the first frame,
-    # and the Android launcher and the iOS home screen show it as the program's icon. Dev-run only; the cases in
-    # window_icon_test.cpp prove the window's icon.
-    retropp_add_example(program_icon ICON examples/program_icon/icon.png)
+    # again returns to the colors; a system that refuses the picture keeps its own, and the window says so. N, or a
+    # tap on a touchscreen, steps through the two icons it declares by name, purple and red, and the program's own:
+    # where the pictures show on the desktop, the launcher's icon and the recents card on Android, the home screen's
+    # icon on iOS. It declares ICON, so the window on Linux and Windows shows examples/program_icon/icon.png from
+    # the first frame, and the Android launcher and the iOS home screen show it as the program's icon. Dev-run only;
+    # the cases in window_icon_test.cpp and named_icon_test.cpp prove the window's icon.
+    retropp_add_example(program_icon ICON examples/program_icon/icon.png
+                        ALTERNATE_ICONS examples/program_icon/purple.png examples/program_icon/red.png)
 
     # ── Background demo — a cartridge on its own thread, its picture changing color every frame, across the
     # program leaving the screen and coming back. Once a second it prints its uptime, the tick count and the
