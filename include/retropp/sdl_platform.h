@@ -201,6 +201,14 @@ public:
     [[nodiscard]] Vec2i windowPosition() const override;
     void windowPosition(Vec2i pos) override;
 
+    // The window's icon through SDL_SetWindowIcon: on Windows the window's and the taskbar button's icon
+    // (WM_SETICON), on X11 the window's _NET_WM_ICON, on Wayland the toplevel's icon where the compositor offers
+    // xdg_toplevel_icon_v1, on macOS the Dock tile (NSApplication.applicationIconImage). The empty icon is the
+    // program's declared one on Linux and Windows, which the constructor sets on the window, and the Dock's own on
+    // macOS. See the Platform seam for the contract.
+    void windowIcon(const Icon& icon) override;
+    [[nodiscard]] const Icon& windowIcon() const override { return shownIcon_; }
+
     // Frame pacing: monotonic time (SDL_GetTicksNS), the live display refresh period
     // (SDL_GetCurrentDisplayMode, 60 Hz fallback), and a precise sleep (SDL_DelayPrecise, guarded
     // > 0). See the Platform seam for the contract; the timer realization's deadline arithmetic lives in
@@ -423,6 +431,7 @@ private:
     bool fullscreen_ = false;  // current fullscreen state (seeded from config at construction)
     Orientations orientations_ = Orientations::Any;  // the kind in force (seeded from config at construction)
     bool chromeSuppressed_ = false;  // native OS chrome suppressed (seeded from config at construction)
+    Icon shownIcon_;                 // the icon the system shows; empty while it shows its own
     bool quit_       = false;
 
     // ── Typed text ──

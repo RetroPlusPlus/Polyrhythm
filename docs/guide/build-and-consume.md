@@ -150,7 +150,28 @@ retropp_add_program(my-game PACKAGE com.mystudio.mygame LABEL "My Game" SOURCES 
 target_link_libraries(my-game PRIVATE retropp::engine)
 ```
 
-On macOS, Windows and Linux it is `add_executable(my-game src/main.cpp src/world.cpp)` and nothing more — linking the platform, the language standard and the warnings stay your own lines, as with any target. On Android it declares the shared library `libmy-game.so` that SDL's activity loads, links the platform's entry into it (SDL calls the entry, and the entry calls your `main()`), and packages it as an APK. `PACKAGE` is the Android application id, required on every platform so the call is identical everywhere; `LABEL` is the name the launcher shows, the target name when omitted. Your `main()` is the same function on every platform.
+On macOS, Windows and Linux it is `add_executable(my-game src/main.cpp src/world.cpp)` — linking the platform, the language standard and the warnings stay your own lines, as with any target — with, on Linux and Windows, the program's icon baked in when it declares one. On Android it declares the shared library `libmy-game.so` that SDL's activity loads, links the platform's entry into it (SDL calls the entry, and the entry calls your `main()`), and packages it as an APK. `PACKAGE` is the Android application id, required on every platform so the call is identical everywhere; `LABEL` is the name the launcher shows, the target name when omitted. Your `main()` is the same function on every platform.
+
+The program's version and its icon are declared on the same line:
+
+```cmake
+retropp_add_program(my-game PACKAGE com.mystudio.mygame LABEL "My Game"
+                    VERSION 1.2.0 ICON art/icon.png APPLE_ICON art/icon.icns
+                    SOURCES src/main.cpp src/world.cpp)
+```
+
+**`VERSION`** is the program's version: one to four whole numbers separated by periods, `major[.minor[.patch[.tweak]]]`, with major from 0 to 2099 and the others from 0 to 99. A program that declares none takes its project's version, the `PROJECT_VERSION` of the calling directory (`project(my-game VERSION 1.2.0)`), and the configure stops, naming the program, when neither gives one. The build reads the version into one whole number that grows with every later version, `major × 1000000 + minor × 10000 + patch × 100 + tweak` — `1.2.0` is 1020000 and `1.2.0.1` is 1020001 — and the APK and the iOS bundle carry both ([What the Android build produces](#what-the-android-build-produces), [What the iOS build produces](#what-the-ios-build-produces)). The target carries the three forms as its properties `RETROPP_VERSION` (the version as declared), `RETROPP_VERSION_SHORT` (`major.minor.patch`, an absent part 0) and `RETROPP_VERSION_CODE` (the number).
+
+**`ICON`** is the program's icon, one square PNG of 1024 × 1024 pixels. **`APPLE_ICON`** is its icon on Apple platforms, a PNG of 1024 × 1024 pixels or an ICNS file, and `ICON` stands in for it where it is absent. Each is a path relative to the calling directory or absolute, and each is optional. The configure checks both on every platform and stops for a file that is missing, is of another kind or has another size, naming what it found; a changed file reconfigures. The build scales the picture to the sizes each platform reads with `retropp-iconscale`, a tool of the platform's own, built for the build machine the first time a rendition needs it — on Android and iOS under the build tree's `host-tools/iconscale/`:
+
+| Platform | What the build does with the icon |
+|---|---|
+| Linux, Windows | `ICON` at 256 pixels, baked into the program: the window, and on Windows its taskbar button, shows it from the first frame |
+| macOS | nothing: the Dock tile shows the application's own icon, and a picture the game hands the window shows there while the program runs |
+| Android | `ICON` as the launcher icon at each screen density, and as the adaptive icon's foreground over a black background |
+| iOS | `APPLE_ICON`, or `ICON` where it is absent, as the home-screen icon |
+
+A game changes the icon while it runs through the window — [platform-and-windowing.md § The window: `Window`](platform-and-windowing.md#the-window-window). `examples/program_icon` declares `ICON` and changes the icon every second.
 
 An `add_executable` target keeps building on Android as a plain executable; it is not packaged, and Android does not start it.
 
@@ -173,7 +194,8 @@ adb shell am start -W -n com.mystudio.mygame/.MainActivity --esa args first,seco
 
 What goes into the APK:
 
-- **The manifest.** One activity, full screen, kept across rotation; the vibration, network and Wi-Fi multicast permissions, the last so a datagram socket hears its network.
+- **The manifest.** One activity, full screen, kept across rotation; the program's version, its number as `versionCode` and the version itself as `versionName`; the vibration, network and Wi-Fi multicast permissions, the last so a datagram socket hears its network; and with an icon, the launcher icon.
+- **The icon.** With `ICON`, the launcher icon at 48, 72, 96, 144 and 192 pixels for the five screen densities, which Android 7 shows, and the adaptive icon Android 8 and later show: the picture across the whole of its 108 dp foreground at each density, over a black background. The launcher cuts the adaptive icon to its own shape and shows the middle 66 dp of it, so the outer part of the picture falls outside what the launcher shows.
 - **One library.** SDL, the platform, the C++ runtime and the game are linked statically into `lib/arm64-v8a/lib<target>.so`. It exports only the names SDL's activity resolves (`SDL_main`, `JNI_OnLoad` and SDL's `Java_*` functions), so the linker drops everything those do not reach, and a Release build carries no debug information. The program's temp directory (`TMPDIR`, `std::filesystem::temp_directory_path()`) is the app's cache directory.
 - **Assets.** The [asset scan](assets-and-embedding.md) puts each LoadFromPath file in the APK's `assets/` tree at its logical path, and the loaders read it there through SDL's file stream; an Embed asset is baked into the library, as on every platform. A relative `assetRoot` stays relative on Android, and an absolute one is used as it is.
 - **Shaders.** Compiled to SPIR-V by the build machine's `glslang`; SDL's GPU runs them on Vulkan.
@@ -213,7 +235,7 @@ The floor is iOS 18: a configure with a lower `CMAKE_OSX_DEPLOYMENT_TARGET` stop
 
 ### What the iOS build produces
 
-For each program, `cmake --build` writes `<target>.app` where the desktop build writes the program's executable — `build-ios/examples/retropp-hello-world.app` for `hello_world`. Its Info.plist is written from `PACKAGE` and `LABEL`: the bundle identifier and the name the home screen shows, the deployment target as the minimum iOS, iPhone and iPad in every orientation, and the sentence iOS shows the player the first time the program reaches the local network.
+For each program, `cmake --build` writes `<target>.app` where the desktop build writes the program's executable — `build-ios/examples/retropp-hello-world.app` for `hello_world`. Its Info.plist is written from `PACKAGE`, `LABEL` and `VERSION`: the bundle identifier and the name the home screen shows, the version's `major.minor.patch` as `CFBundleShortVersionString` and its number as `CFBundleVersion`, the deployment target as the minimum iOS, iPhone and iPad in every orientation, the sentence iOS shows the player the first time the program reaches the local network, and with an icon the home-screen icon's renditions, named in `CFBundleIcons` and `CFBundleIcons~ipad`.
 
 **Signing.** For the Simulator the bundle is signed ad hoc. For a device it embeds a development provisioning profile and is signed with a development identity, both the team's; the configure resolves each one it is not given and prints what it uses:
 
@@ -244,6 +266,7 @@ xcrun simctl launch --console-pty booted com.mystudio.mygame first second
 What goes into the bundle:
 
 - **One executable.** SDL, the platform and the game are linked statically into `<target>.app/<target>`; the platform draws through SDL's GPU alone, so SDL carries no OpenGL ES.
+- **The icon.** With `APPLE_ICON`, or `ICON` where it is absent, four renditions of the home-screen icon at the bundle's root beside the executable: `AppIcon60x60@2x.png` and `AppIcon60x60@3x.png`, 120 and 180 pixels, for iPhone, and `AppIcon76x76@2x~ipad.png` and `AppIcon83.5x83.5@2x~ipad.png`, 152 and 167 pixels, for iPad. iOS makes the smaller sizes it shows from them, rounds their corners and shows a transparent pixel as black. Of an ICNS file the build reads the largest rendition stored as a PNG, and a file that stores none stops the build, naming it.
 - **Assets.** The [asset scan](assets-and-embedding.md) puts each LoadFromPath file inside the bundle at its logical path, beside the executable, and the loaders read it as they do on the desktop: the bundle is the program's base path and its working directory. An Embed asset is baked into the executable, as on every platform.
 - **Shaders.** Compiled to metallibs for the SDK in use, `iphoneos` or `iphonesimulator`, by the build machine's Metal toolchain; the configure prints `Metal SDK: <sdk>`.
 - **SNES code.** The 65816 and SPC700 assemblers an Embed routine or the SNES sound driver runs at build time are the build machine's own, built under `build-ios/host-tools/` during the build.
@@ -264,6 +287,8 @@ In this repository `hello_world` and every example in its own directory are prog
 `retropp::version()` (declared in `retropp/version.h`) returns the platform's semantic version as a
 `std::string_view` — e.g. `"0.1.0-dev"`, where `-dev` marks an unreleased working tree; never empty.
 It's an identity stamp a consumer can log or display, and carries no behavior.
+
+A program's own version is the one its declaration names, `retropp_add_program`'s `VERSION` or its project's version ([Declaring a program](#declaring-a-program)): the APK's manifest and the iOS bundle's Info.plist carry it, and the target carries it as `RETROPP_VERSION`, `RETROPP_VERSION_SHORT` and `RETROPP_VERSION_CODE`. `retropp::version()` is the platform's version, whichever program links it.
 
 ## Dependencies
 

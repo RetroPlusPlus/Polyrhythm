@@ -186,8 +186,8 @@ public:
     [[nodiscard]] virtual bool suppressNativeWindowChrome() const = 0;
 
     // ── The window surface ────────────────────────────────────────────────────────
-    // The one window, as an object: noun setter/getter pairs for position/size/fullscreen/orientations, the drawn
-    // drag handles, and the automatic movement. See window.h for the full surface.
+    // The one window, as an object: noun setter/getter pairs for position/size/fullscreen/orientations/icon, the
+    // drawn drag handles, and the automatic movement. See window.h for the full surface.
     [[nodiscard]] Window& window() noexcept { return window_; }
 
     // The aggregate window declaration: applies exactly the engaged fields of `s` through the same
@@ -197,6 +197,7 @@ public:
         if (s.size) window_.size(*s.size);
         if (s.fullscreen) window_.fullscreen(*s.fullscreen);
         if (s.orientations) window_.orientations(*s.orientations);
+        if (s.icon) window_.icon(*s.icon);
         if (s.dragHandles) {
             window_.dragHandles(std::span<const Region>{s.dragHandles->data(), s.dragHandles->size()});
         }
@@ -211,6 +212,15 @@ public:
     // changes nothing.
     [[nodiscard]] virtual Vec2i windowPosition() const = 0;
     virtual void windowPosition(Vec2i pos) = 0;
+
+    // Seam primitive behind Window::icon — the picture the system shows for the running program: on Windows the
+    // window's and its taskbar button's icon, on Linux the window's, on macOS the Dock tile. windowIcon(icon) hands a
+    // picture over, and the empty icon puts the program's own back; windowIcon() reads the icon shown. A malformed
+    // icon throws std::invalid_argument; a picture the system refuses is logged with its reason and leaves the read
+    // unchanged. The developer surface is window().icon(). On Android and iOS the program's icon is the launcher's
+    // and the home screen's, and a picture handed over is refused.
+    virtual void windowIcon(const Icon& icon) = 0;
+    [[nodiscard]] virtual const Icon& windowIcon() const = 0;
 
     // ── Drag hit-test ─────────────────────────────────────────────────────────────
     // The predicate behind OS-native window dragging: "does this VIEWPORT point sit in a drag region?"

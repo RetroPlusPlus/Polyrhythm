@@ -133,6 +133,15 @@ public:
     void windowPosition(Vec2i pos) override { position_ = pos; }
     [[nodiscard]] Vec2i windowPosition() const override { return position_; }
 
+    // Headless window icon: store and reflect the icon handed over (no window to show it), and record every call in
+    // order.
+    void windowIcon(const Icon& icon) override {
+        icon_ = icon;
+        windowIconCalls_.push_back(icon);
+    }
+    [[nodiscard]] const Icon& windowIcon() const override { return icon_; }
+    [[nodiscard]] const std::vector<Icon>& windowIconCalls() const noexcept { return windowIconCalls_; }
+
     // ── Frame pacing ──
     // Deterministic, device-free stand-ins for the pacing seam. nowMonotonic returns a controllable
     // clock; displayRefreshPeriod is settable (default 60 Hz); sleepPrecise never waits — it records the
@@ -266,6 +275,8 @@ private:
     bool pointerCaptured_ = false;
     bool cursorVisible_ = true;   // host-OS cursor shown by default (matches SdlPlatform)
     Vec2i position_{};            // headless window position (0,0 default)
+    Icon icon_;                   // headless window icon (the empty icon by default)
+    std::vector<Icon> windowIconCalls_;  // every windowIcon(icon) call, in order
     InputSample sample_;
     PixelSize drawable_{640, 576};   // 4× the GB viewport by default
     PixelSize usable_{4096, 4096};   // a roomy default "display" for headless scale-fit tests

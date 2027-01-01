@@ -3,6 +3,8 @@
 #include <SDL3/SDL_main.h>  // SDL_SetMainReady — the engine owns the entry-point handshake (SDL_MAIN_HANDLED)
 
 #include "retropp/frame_acquire.h"
+#include "retropp/icon.h"
+#include "retropp/image.h"  // loadPngFromMemory — the program's baked icon
 #include "retropp/output_rect.h"
 #include "control_sampling.h"
 #include "sdl_platform_testing.h"
@@ -50,6 +52,26 @@ namespace {
     if (window != nullptr) SDL_DestroyWindow(window);
     SDL_Quit();
     throw std::runtime_error(std::string{what} + ": " + why);
+}
+
+// Linux and Windows show the program's declared icon on the window from its first frame; the build bakes it into
+// the program there (retropp_add_program's ICON).
+#if (defined(SDL_PLATFORM_LINUX) && !defined(SDL_PLATFORM_ANDROID)) || defined(SDL_PLATFORM_WINDOWS)
+constexpr bool kWindowShowsDeclaredIcon = true;
+#else
+constexpr bool kWindowShowsDeclaredIcon = false;
+#endif
+
+// Hands a well-formed, non-empty icon to SDL, which converts it into a copy of its own. On a refusal the system's
+// reason is logged and false returned.
+bool setSdlWindowIcon(SDL_Window* window, const Icon& icon) {
+    // SDL reads the pixels and never writes them; the surface wraps them without a copy.
+    SDL_Surface* const surface = SDL_CreateSurfaceFrom(icon.width, icon.height, SDL_PIXELFORMAT_RGBA32,
+                                                       const_cast<Rgba8*>(icon.pixels.data()), icon.width * 4);
+    const bool set = surface != nullptr && SDL_SetWindowIcon(window, surface);
+    if (!set) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "The window's icon was refused: %s", SDL_GetError());
+    SDL_DestroySurface(surface);
+    return set;
 }
 
 // How long the destructor keeps updating the pads after its stop, and how often: SDL's Switch driver
@@ -272,6 +294,10 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     chromeSuppressed_ = false;
     if (config.window.suppressNativeWindowChrome) suppressNativeWindowChrome(true);
 #endif
+    // On Linux and Windows the window and its taskbar button show the program's declared icon from the first frame.
+    if constexpr (kWindowShowsDeclaredIcon) {
+        if (!detail::programIconPng().empty()) windowIcon(Icon{});
+    }
 
     // The window and the input are all an input-only platform has: no GPU device, nothing drawn. Its
     // window is paced by the display all the same.
@@ -1230,6 +1256,37 @@ Vec2i SdlPlatform::windowPosition() const {
 
 void SdlPlatform::windowPosition(Vec2i pos) {
     SDL_SetWindowPosition(window_, pos.x, pos.y);  // logical points, handed to the OS as given
+}
+
+// ── The window's icon ─────────────────────────────────────────────────────────────
+
+void SdlPlatform::windowIcon(const Icon& icon) {
+    const bool empty = icon.width == 0 && icon.height == 0 && icon.pixels.empty();
+    if (!empty && (icon.width <= 0 || icon.height <= 0 ||
+                   icon.pixels.size() != static_cast<std::size_t>(icon.width) * static_cast<std::size_t>(icon.height))) {
+        throw std::invalid_argument("Window::icon: a " + std::to_string(icon.width) + " x " +
+                                    std::to_string(icon.height) + " icon needs width x height pixels; it holds " +
+                                    std::to_string(icon.pixels.size()));
+    }
+    if (!empty) {
+        if (setSdlWindowIcon(window_, icon)) shownIcon_ = icon;
+        return;
+    }
+#if defined(SDL_PLATFORM_MACOS)
+    // The Dock tile shows the application's own icon.
+    detail::resetDockIcon();
+    shownIcon_ = Icon{};
+#else
+    // On Linux and Windows the program's own icon is the declared one, which the build bakes in. With none declared
+    // there is nothing to put back, and the window keeps the picture it shows. On Android and iOS the program's own
+    // icon is the launcher's, which is what shows.
+    if constexpr (kWindowShowsDeclaredIcon) {
+        if (const std::span<const std::uint8_t> png = detail::programIconPng(); !png.empty()) {
+            Icon declared = iconFrom(loadPngFromMemory(png));
+            if (setSdlWindowIcon(window_, declared)) shownIcon_ = std::move(declared);
+        }
+    }
+#endif
 }
 
 #if defined(__ANDROID__)

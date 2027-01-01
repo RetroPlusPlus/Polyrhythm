@@ -31,10 +31,12 @@ Recipes:
 - [Keep the player's other files](#user-files)
 - [Ship an asset inside the binary](#embed-an-asset)
 - [Go fullscreen, or scale the window](#fullscreen)
+- [Give the window an icon, and change it](#window-icon)
 - [Change the picture's size during play](#resize-the-viewport)
 - [Rumble the controller](#rumble)
 - [Read what the player types](#read-typed-text)
 - [Hide the cursor, or read the mouse as a spinner](#pointer-modes)
+- [Put touch controls on a phone's screen](#virtual-controls)
 - [Run a routine as original hardware code](#run-a-routine)
 
 ---
@@ -619,6 +621,29 @@ what the display can actually show. The viewport itself is unchanged by any of t
 renders at its internal resolution and blits, so going fullscreen changes how many screen pixels a
 game pixel covers, never how much of the world is visible. See
 [platform-and-windowing.md](platform-and-windowing.md).
+
+## Give the window an icon, and change it <a id="window-icon"></a>
+
+A program declares its icon on the line that declares the program, one square PNG of 1024 × 1024 pixels:
+
+```cmake
+retropp_add_program(my-game PACKAGE com.mystudio.mygame LABEL "My Game" ICON art/icon.png
+                    SOURCES src/main.cpp)
+```
+
+On Linux and Windows the window shows it from its first frame, on Android it is the launcher's icon, and on iOS the home screen's. While the game runs it hands the window any picture, and the empty icon puts the program's own back:
+
+```cpp
+#include "retropp/icon.h"   // Icon, iconFrom
+
+const Icon badge = iconFrom(loadPng(assetPath("art/badge.png")));   // once, at startup
+
+loop.simTick([&](const InputState&) {
+    platform.window().icon(unread > 0 ? badge : Icon{});   // restating the same icon changes nothing
+});
+```
+
+The picture shows in the Dock tile on macOS, on the window and its taskbar button on Windows, and on the window on Linux. A Wayland compositor without the toplevel-icon protocol, Android and iOS keep the icon they show, and `platform.window().icon()` reads the icon shown either way. See [platform-and-windowing.md](platform-and-windowing.md#the-window-window) and `examples/program_icon`.
 
 ## Change the picture's size during play <a id="resize-the-viewport"></a>
 

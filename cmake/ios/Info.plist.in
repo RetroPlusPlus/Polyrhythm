@@ -9,8 +9,8 @@
   <key>CFBundleName</key><string>@LABEL@</string>
   <key>CFBundleDisplayName</key><string>@LABEL@</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION_SHORT@</string>
+  <key>CFBundleVersion</key><string>@VERSION_CODE@</string>@ICON_KEYS@
   <key>CFBundleSupportedPlatforms</key><array><string>@PLATFORM@</string></array>
   <key>DTPlatformName</key><string>@SDK@</string>
   <key>DTSDKName</key><string>@SDK@@SDK_VERSION@</string>

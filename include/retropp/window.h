@@ -9,6 +9,7 @@
 
 #include "retropp/draw_state.h"  // Region — a drag handle is a drawn Region
 #include "retropp/geometry.h"    // Vec2i, PixelSize
+#include "retropp/icon.h"        // Icon — the picture the window's icon shows
 #include "retropp/input.h"       // InputSample, ActionLike / actionId — the trigger grammar
 
 namespace retropp {
@@ -57,14 +58,16 @@ struct WindowState {
     std::optional<PixelSize>           size;
     std::optional<bool>                fullscreen;
     std::optional<Orientations>        orientations = {};
+    std::optional<Icon>                icon;
     std::optional<std::vector<Region>> dragHandles;
     std::optional<WindowMovement>      autoMove;
 };
 
 // The one window, as an object — returned by platform.window() (the platform is single-window by
-// design; multiple windows are separate renderers). Noun setter/getter pairs; a setter is a no-op
-// unless its value differs from the last one set through this surface, and it touches nothing else,
-// so repeated calls never re-assert window state against a native drag or a user resize.
+// design; multiple windows are separate renderers). Noun setter/getter pairs — position, size, fullscreen,
+// orientations, icon; a setter is a no-op unless its value differs from the last one set through this
+// surface, and it touches nothing else, so repeated calls never re-assert window state against a native
+// drag or a user resize.
 //
 // Two complementary paths move the window, one declaration each:
 //
@@ -118,6 +121,20 @@ public:
     [[nodiscard]] Orientations orientations() const;
     void orientations(Orientations kind);
 
+    // The picture the system shows for the running program: on Windows the window's and its taskbar button's icon,
+    // on Linux the window's, on macOS the Dock tile. icon(picture) shows it from the call on; the empty icon, Icon{},
+    // puts the program's own back — on Linux and Windows the one its declaration names (retropp_add_program's ICON),
+    // which the window shows from its first frame, and on macOS the application's own in the Dock. icon() reads the
+    // icon shown: on Linux and Windows the declared icon from the first frame, and the empty icon while the system
+    // shows its own. A program that declares no icon has none to put back on Linux and Windows, where the window keeps
+    // the picture it shows. Call it from a tick, on the main thread. A non-empty icon with a width or height that is
+    // not positive, or with a pixel count other than width × height, throws std::invalid_argument and changes nothing.
+    // A picture the system refuses — on a Wayland compositor without the toplevel-icon protocol; on Android and iOS,
+    // where the program's icon is the launcher's and the home screen's — is logged with the system's reason and
+    // leaves icon() unchanged.
+    [[nodiscard]] const Icon& icon() const;
+    void icon(const Icon& icon);
+
     // Declare the drag handles: an array of drawn Regions; a mouse press inside any of them drags the
     // window via the OS. One call declares the whole set ({titleBar} — or {titleBar, dockTab} for
     // several handles) and replaces the previous set; an empty set clears it. The regions' shapes are
@@ -160,6 +177,7 @@ private:
     std::optional<PixelSize>      lastSize_;        // last value set through size(PixelSize)
     std::optional<bool>           lastFullscreen_;  // last value set through fullscreen(bool)
     std::optional<Orientations>   lastOrientations_;  // last value set through orientations(Orientations)
+    std::optional<Icon>           lastIcon_;          // last value set through icon(const Icon&)
     Vec2                          moveRemainder_{};  // sub-point motion carried between frames
 };
 

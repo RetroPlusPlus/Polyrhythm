@@ -7,10 +7,17 @@
 # that provides it. The build generates one debug keystore that every program's APK is signed with.
 #
 # retropp_android_apk(<target> PACKAGE <id> LABEL <text>), which retropp_add_program calls for every program
-# on Android, turns the program's shared library into build/android/<target>.apk:
+# on Android, turns the program's shared library into build/android/<target>.apk, reading the program's version
+# and icon from the target's RETROPP_VERSION, RETROPP_VERSION_CODE and RETROPP_ICON properties:
 #   1. the manifest, the activity and the label are written from the templates beside this file; the manifest
-#      declares the vibration, network and Wi-Fi multicast permissions;
-#   2. aapt2 compiles the label and links the manifest against android.jar, which writes R.java;
+#      carries the version, its code as versionCode and the version as versionName, and declares the vibration,
+#      network and Wi-Fi multicast permissions. For a program with an icon the manifest names it as the launcher
+#      icon, and retropp-iconscale makes the icon's renditions under res/: the launcher icon at the five screen
+#      densities, 48 to 192 pixels in mipmap-<density>/, and the adaptive icon's foreground at the same five,
+#      108 to 432 pixels in drawable-<density>/, the picture covering the whole layer; the adaptive icon
+#      (mipmap-anydpi-v26/icon.xml) and its black background color (values/colors.xml) are written from the
+#      templates;
+#   2. aapt2 compiles the res/ directory and links the manifest against android.jar, which writes R.java;
 #   3. javac compiles SDL's Java classes, the activity and R.java; jar and d8 turn them into classes.dex;
 #   4. the stripped library goes to lib/<abi>/, beside classes.dex and the assets/ tree the asset scan fills
 #      at each LoadFromPath asset's logical path, and zip adds the three to the linked APK;
@@ -105,36 +112,88 @@ function(retropp_android_apk _target)
     set(MIN_SDK    "${ANDROID_PLATFORM_LEVEL}")
     set(TARGET_SDK "${RETROPP_ANDROID_TARGET_SDK}")
     _retropp_android_xml_string(LABEL "${_apk_LABEL}")
+    get_target_property(VERSION_CODE ${_target} RETROPP_VERSION_CODE)
+    get_target_property(VERSION_NAME ${_target} RETROPP_VERSION)
+    get_target_property(_icon ${_target} RETROPP_ICON)
+    if(_icon)
+        set(ICON_ATTRIBUTE "android:icon=\"@mipmap/icon\"")
+    else()
+        set(ICON_ATTRIBUTE "")
+    endif()
 
     set(_root "${CMAKE_BINARY_DIR}/android/${_target}")
     set(_src  "${_root}/src")
+    set(_res  "${_src}/res")
     set(_work "${_root}/work")
     string(REPLACE "." "/" _package_dir "${PACKAGE}")
     configure_file("${RETROPP_ANDROID_TEMPLATE_DIR}/AndroidManifest.xml.in" "${_src}/AndroidManifest.xml" @ONLY)
     configure_file("${RETROPP_ANDROID_TEMPLATE_DIR}/Activity.java.in"
                    "${_src}/java/${_package_dir}/${ACTIVITY}.java" @ONLY)
-    configure_file("${RETROPP_ANDROID_TEMPLATE_DIR}/strings.xml.in" "${_src}/res/values/strings.xml" @ONLY)
+    configure_file("${RETROPP_ANDROID_TEMPLATE_DIR}/strings.xml.in" "${_res}/values/strings.xml" @ONLY)
     file(MAKE_DIRECTORY "${_root}/assets")
 
     file(GLOB _sdl_java CONFIGURE_DEPENDS
         "${RETROPP_ENGINE_SOURCE_DIR}/third_party/sdl/android-project/app/src/main/java/org/libsdl/app/*.java")
 
+    # 1. The icon's resources: each density's launcher icon and adaptive foreground, scaled from the one picture,
+    # then the adaptive icon and its background color. A program without an icon has none of them under res/, so a
+    # build tree whose program drops its icon removes the ones an earlier configure made.
+    set(_densities         mdpi hdpi xhdpi xxhdpi xxxhdpi)
+    set(_launcher_sizes    48   72   96    144    192)
+    set(_foreground_sizes  108  162  216   324    432)
+    set(_resources "${_res}/values/strings.xml")
+    set(_icon_resources "")
+    foreach(_density IN LISTS _densities)
+        list(APPEND _icon_resources "mipmap-${_density}/icon.png" "drawable-${_density}/icon_foreground.png")
+    endforeach()
+    list(APPEND _icon_resources "mipmap-anydpi-v26/icon.xml" "values/colors.xml")
+    if(_icon)
+        retropp_iconscale(_scale _scale_dep)
+        foreach(_density _launcher _foreground IN ZIP_LISTS _densities _launcher_sizes _foreground_sizes)
+            file(MAKE_DIRECTORY "${_res}/mipmap-${_density}" "${_res}/drawable-${_density}")
+            add_custom_command(
+                OUTPUT "${_res}/mipmap-${_density}/icon.png"
+                COMMAND ${_scale} "${_icon}" ${_launcher} "${_res}/mipmap-${_density}/icon.png"
+                DEPENDS "${_icon}" ${_scale_dep}
+                COMMENT "Scaling ${_target}'s ${_density} launcher icon to ${_launcher} pixels"
+                VERBATIM)
+            add_custom_command(
+                OUTPUT "${_res}/drawable-${_density}/icon_foreground.png"
+                COMMAND ${_scale} "${_icon}" ${_foreground} "${_res}/drawable-${_density}/icon_foreground.png"
+                DEPENDS "${_icon}" ${_scale_dep}
+                COMMENT "Scaling ${_target}'s ${_density} adaptive icon foreground to ${_foreground} pixels"
+                VERBATIM)
+        endforeach()
+        configure_file("${RETROPP_ANDROID_TEMPLATE_DIR}/icon.xml.in" "${_res}/mipmap-anydpi-v26/icon.xml" COPYONLY)
+        configure_file("${RETROPP_ANDROID_TEMPLATE_DIR}/colors.xml.in" "${_res}/values/colors.xml" COPYONLY)
+        foreach(_resource IN LISTS _icon_resources)
+            list(APPEND _resources "${_res}/${_resource}")
+        endforeach()
+    else()
+        foreach(_resource IN LISTS _icon_resources)
+            file(REMOVE "${_res}/${_resource}")
+        endforeach()
+    endif()
+    # The list of resources, rewritten only when it changes, so a resource that leaves the list compiles res/ again.
+    string(REPLACE ";" "\n" _resource_list "${_resources}")
+    file(CONFIGURE OUTPUT "${_root}/resources.txt" CONTENT "${_resource_list}\n" @ONLY)
+
     # 2. Resources and the linked manifest; aapt2 writes R.java for the activity's package.
-    set(_flat   "${_work}/values_strings.arsc.flat")
-    set(_linked "${_work}/linked.apk")
-    set(_r_java "${_work}/gen/${_package_dir}/R.java")
+    set(_compiled "${_work}/res.zip")
+    set(_linked   "${_work}/linked.apk")
+    set(_r_java   "${_work}/gen/${_package_dir}/R.java")
     add_custom_command(
-        OUTPUT "${_flat}"
+        OUTPUT "${_compiled}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${_work}"
-        COMMAND "${RETROPP_ANDROID_AAPT2}" compile "${_src}/res/values/strings.xml" -o "${_work}"
-        DEPENDS "${_src}/res/values/strings.xml"
+        COMMAND "${RETROPP_ANDROID_AAPT2}" compile --dir "${_res}" -o "${_compiled}"
+        DEPENDS ${_resources} "${_root}/resources.txt"
         COMMENT "Compiling ${_target}'s Android resources"
         VERBATIM)
     add_custom_command(
         OUTPUT "${_linked}" "${_r_java}"
         COMMAND "${RETROPP_ANDROID_AAPT2}" link -I "${RETROPP_ANDROID_JAR}" --manifest "${_src}/AndroidManifest.xml"
-                --java "${_work}/gen" -o "${_linked}" "${_flat}"
-        DEPENDS "${_flat}" "${_src}/AndroidManifest.xml"
+                --java "${_work}/gen" -o "${_linked}" "${_compiled}"
+        DEPENDS "${_compiled}" "${_src}/AndroidManifest.xml"
         COMMENT "Linking ${_target}'s Android manifest"
         VERBATIM)
 

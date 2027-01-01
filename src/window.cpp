@@ -57,6 +57,14 @@ void Window::orientations(Orientations kind) {
     platform_.orientations(kind);
 }
 
+const Icon& Window::icon() const { return platform_.windowIcon(); }
+
+void Window::icon(const Icon& icon) {
+    if (lastIcon_ == icon) return;
+    platform_.windowIcon(icon);  // first, so an icon the seam throws for leaves the diff base as it was
+    lastIcon_ = icon;
+}
+
 void Window::dragHandles(std::span<const Region> regions) {
     dragRegions_.assign(regions.begin(), regions.end());
 }

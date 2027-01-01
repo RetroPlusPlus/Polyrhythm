@@ -8,6 +8,7 @@ depends on a live device — plus the startup configuration that drives it all.
 #include "retropp/platform.h"        // Platform (the abstract seam) — includes the window surface
 #include "retropp/sdl_platform.h"    // SdlPlatform (the production implementation)
 #include "retropp/window.h"          // Window, WindowState, WindowMovement, MotionSource
+#include "retropp/icon.h"            // Icon, iconFrom (the window's icon)
 #include "retropp/windowed_host.h"   // WindowedHost (the hosted-mode driver)
 #include "retropp/engine_config.h"   // EngineConfig, WindowConfig, EnhancementToggles
 ```
@@ -184,6 +185,7 @@ public:
     PixelSize size() const;        void size(PixelSize);      // window size (LOGICAL points)
     bool      fullscreen() const;  void fullscreen(bool);     // OS-native fullscreen
     Orientations orientations() const;  void orientations(Orientations);  // which way a phone's screen may turn
+    const Icon& icon() const;      void icon(const Icon&);    // the picture the system shows for the program
 
     void dragHandles(std::span<const Region>);                // drawn Regions the OS drags the window by
     void dragHandles(std::initializer_list<Region>);          //   ({titleBar} / {titleBar, dockTab})
@@ -208,12 +210,13 @@ struct WindowState {                     // the aggregate declaration — platfo
     std::optional<PixelSize>           size;
     std::optional<bool>                fullscreen;
     std::optional<Orientations>        orientations;
+    std::optional<Icon>                icon;
     std::optional<std::vector<Region>> dragHandles;
     std::optional<WindowMovement>      autoMove;
 };
 ```
 
-The window is an object on the platform: `platform.window()` returns it, and everything about the window — placement, size, fullscreen, orientation, drag handles, input-driven movement — reads and writes through it (Polyrhythm is single-window by design; multiple windows are separate renderers). Making a borderless window fully movable is two lines:
+The window is an object on the platform: `platform.window()` returns it, and everything about the window — placement, size, fullscreen, orientation, its icon, drag handles, input-driven movement — reads and writes through it (Polyrhythm is single-window by design; multiple windows are separate renderers). Making a borderless window fully movable is two lines:
 
 ```cpp
 platform.window().dragHandles({titleBar});               // the drawn bar IS the drag handle
@@ -254,9 +257,19 @@ through an internal `update()`; a game never calls it.
 
 **Placement, size, fullscreen, orientation — the noun pairs.** `position` is the window's top-left in logical points, signed (a window legitimately sits at negative coordinates on a multi-monitor desktop): declare it to center on launch, snap, or restore a saved position; read it for where the window actually is. `size` is the window's size in logical points — the read reflects user resizes and OS clamps. `fullscreen` enters and leaves the OS-native fullscreen. `orientations` is which way a phone's screen may turn, read as the kind in force; on a desktop the kind is recorded and the window keeps its shape ([§ The window on Android: the screen](#the-window-on-android-the-screen)). A game that wants to drive movement itself reads the inputs and writes `position` per tick — the same drag `autoMove` serves, written by hand.
 
-See `examples/window_drag` (native drag + automatic movement, and a toggle between the automatic
-drag and the same drag hand-written over `position`) and `examples/Numberator` (the painted
-classic-Mac title bar declared draggable).
+**The icon.** `icon` is the picture the system shows for the running program: on Windows the window's icon and its taskbar button, on Linux the window's icon, on macOS the Dock tile while the program runs. An `Icon` (`retropp/icon.h`) is a value — `width` × `height` pixels of `Rgba8`, row-major from the top-left, with straight alpha — and `iconFrom` makes one from a decoded PNG:
+
+```cpp
+platform.window().icon(iconFrom(loadPng(assetPath("art/badge.png"))));                // a picture from a file
+platform.window().icon(Icon{.width = 32, .height = 32, .pixels = std::move(pixels)});  // one the game drew
+platform.window().icon(Icon{});                                                       // the program's own icon back
+const Icon& shown = platform.window().icon();                                         // what the system shows
+platform.window(WindowState{.icon = badge});                                          // the aggregate form
+```
+
+`Icon{}`, the empty icon, is the program's own: on Linux and Windows the icon its declaration names (`retropp_add_program`'s `ICON`, [build-and-consume.md § Declaring a program](build-and-consume.md#declaring-a-program)), which the window shows from its first frame, and on macOS the application's own in the Dock. `icon()` reads the icon the system shows — on Linux and Windows the declared icon from the first frame — and the empty icon while the system shows its own. A program that declares no icon has none to put back on Linux and Windows, and there the window keeps the picture it shows. Call the setter from a tick, on the main thread. A non-empty icon whose width or height is not positive, or whose pixel count is not width × height, throws `std::invalid_argument` and changes nothing. A picture the system refuses is logged with SDL's reason and leaves `icon()` as it was: a Wayland compositor without the `xdg_toplevel_icon_v1` protocol refuses every picture, and so do Android and iOS, where the program's icon is the launcher's and the home screen's, declared by `ICON` and `APPLE_ICON`. `iconFrom` reads an RGBA image by the high byte of each 16-bit channel, an indexed image through its palette and a grayscale image as its gray level, opaque; an index past the palette throws `std::invalid_argument` naming it.
+
+See `examples/window_drag` (native drag + automatic movement, and a toggle between the automatic drag and the same drag hand-written over `position`), `examples/Numberator` (the painted classic-Mac title bar declared draggable) and `examples/program_icon` (the icon in the next of six color pairs every second, the window drawing the icon the system shows, and R putting the program's own back).
 
 **High-DPI.** The window is created with `SDL_WINDOW_HIGH_PIXEL_DENSITY`, so on a Retina/HiDPI display its drawable is the true physical pixel resolution. `drawableSize()` reports physical pixels and the renderer fills in physical pixels, so the art renders crisp at native resolution automatically (the fill reads the larger drawable). See [rendering.md](rendering.md). On Android a point is a pixel: the window's size and its drawable are the same number, and the picture is drawn at the scale the screen's safe area fits.
 
@@ -480,6 +493,7 @@ EngineConfig::setActive(config);   // a renderer made after this fills at the la
   application). Set it once, keep it stable forever; it names the per-user save directory
   ([persistence.md](persistence.md)).
 - **Window title:** `EngineConfig::window.title`. The window *size* is `enhancements.windowScale × viewport` (clamped to the display), not a `WindowConfig` field — change the scale, or the viewport (`EngineConfig::viewport` at startup, `Renderer::viewport` during play) to change what the game renders into.
+- **The program's icon:** `retropp_add_program`'s `ICON` and `APPLE_ICON` declare it ([build-and-consume.md § Declaring a program](build-and-consume.md#declaring-a-program)); `window().icon(picture)` changes it while the program runs, and `window().icon(Icon{})` puts the program's own back.
 - **Input bindings:** no config field — hand the game's `ActionMap` to the platform
   (`SdlPlatform::actions`; see [input.md](input.md)).
 - **Presentation scale / fullscreen / sampling / the fill / the pixel aspect:** start from `EngineConfig::enhancements` (`windowScale` / `fullscreen` / `sampling` / `scale` / `pixelAspect`); toggle live via `window().size()` (size to `viewport × N`, clamp with `fitWindowScale` + `usableDisplaySize()`), `window().fullscreen()`, and the renderer's `samplingMode` / `scaleMode` / `pixelAspect` (details in [rendering.md](rendering.md)).
