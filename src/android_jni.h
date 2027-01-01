@@ -1,8 +1,8 @@
 #pragma once
 
-// The JNI the Android networking files share: the calling thread's environment, a frame that frees every local
-// reference made inside it, the read of an exception a Java call left pending, and the conversions between the
-// engine's bytes and Java's. Included by the Android-only files of the transport alone.
+// The JNI the engine's Android files share: the calling thread's environment, a frame that frees every local reference
+// made inside it, the read of an exception a Java call left pending, and the conversions between the engine's bytes and
+// Java's. Included by the Android-only files that call into Java.
 
 #if defined(__ANDROID__)
 
@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-namespace retropp::net::jni {
+namespace retropp::jni {
 
 // The environment of the calling thread, or null when there is none. SDL attaches a thread to the VM the first
 // time it asks and detaches it when the thread ends, so a thread the engine starts has one as well as SDL's own.
@@ -45,7 +45,7 @@ private:
     bool    pushed_ = false;
 };
 
-// Takes the exception the last call left pending and clears it, so none leaves the transport. Null when the call
+// Takes the exception the last call left pending and clears it, so none leaves the engine's call. Null when the call
 // threw nothing. Every call into Java is followed by this before the next one: the VM permits no other call while
 // an exception is pending.
 [[nodiscard]] inline jthrowable takeException(JNIEnv* env) noexcept {
@@ -113,6 +113,6 @@ private:
     return made;
 }
 
-}  // namespace retropp::net::jni
+}  // namespace retropp::jni
 
 #endif  // __ANDROID__

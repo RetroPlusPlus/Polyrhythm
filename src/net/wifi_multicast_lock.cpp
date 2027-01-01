@@ -12,7 +12,7 @@
 
 #if defined(__ANDROID__)
 
-#include "src/net/android_jni.h"
+#include "src/android_jni.h"
 
 #include <cstddef>
 #include <mutex>

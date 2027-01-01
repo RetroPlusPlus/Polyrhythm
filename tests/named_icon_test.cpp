@@ -6,7 +6,9 @@
 // dummy video driver, which shows no icon, a name that comes with a picture and a name the program does not declare
 // throw; under the machine's own driver a named icon is shown and the empty icon puts the program's own back. A driver
 // that shows no window icon (the offscreen driver of a machine with no display) and a Wayland compositor without the
-// toplevel-icon protocol refuse both; the two window checks skip there, naming the driver and SDL's reason.
+// toplevel-icon protocol refuse both; the two window checks skip there, naming the driver and SDL's reason. On Android
+// the names are the test program's launcher aliases, and the launcher's icon is switched to night and back to the
+// program's own, the package manager's reading and a new platform's reading at startup both checked.
 
 #include <gtest/gtest.h>
 
@@ -26,6 +28,9 @@
 #include "retropp/sdl_platform.h"
 #include "retropp/window.h"
 #include "src/sdl_platform_testing.h"  // detail::SdlPlatformTestAccess — a platform with its window and no GPU device
+#if defined(SDL_PLATFORM_ANDROID)
+#include "src/android_icon.h"  // detail::androidShownIcon — the alias the package manager has enabled
+#endif
 
 #include "mock_platform.h"
 
@@ -128,30 +133,52 @@ TEST(NamedIcon, TheAggregateFormAppliesTheName) {
 
 TEST(NamedIcon, ANameWithAPictureIsRefused) {
     const std::unique_ptr<SdlPlatform> platform = dummyPlatform();
+    const Icon before = platform->window().icon();  // on a phone, the icon the system kept from the last run
     const Icon both{.name = "night", .width = 1, .height = 1, .pixels = {Rgba8{.r = 1, .g = 2, .b = 3, .a = 255}}};
 
     const std::string message = refusal([&] { platform->window().icon(both); });
     EXPECT_NE(message.find("night"), std::string::npos) << message;
     EXPECT_NE(message.find("1 x 1"), std::string::npos) << message;
-    EXPECT_EQ(platform->window().icon(), Icon{});
+    EXPECT_EQ(platform->window().icon(), before);
 }
 
 TEST(NamedIcon, AnUndeclaredNameIsRefused) {
-#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
-    GTEST_SKIP() << "the platform reads no declared icon names on Android and iOS";
+#if defined(SDL_PLATFORM_IOS)
+    GTEST_SKIP() << "the platform reads no declared icon names on iOS";
 #else
     const std::unique_ptr<SdlPlatform> platform = dummyPlatform();
+    const Icon before = platform->window().icon();  // on a phone, the icon the system kept from the last run
 
     const std::string message = refusal([&] { platform->window().icon("nope"); });
     EXPECT_NE(message.find("\"nope\""), std::string::npos) << message;
     EXPECT_NE(message.find("night, dawn"), std::string::npos) << message;
-    EXPECT_EQ(platform->window().icon(), Icon{});
+    EXPECT_EQ(platform->window().icon(), before);
 #endif
 }
 
 TEST(NamedIcon, ANamedIconIsShown) {
-#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
-    GTEST_SKIP() << "the platform reads no declared icon names on Android and iOS";
+#if defined(SDL_PLATFORM_IOS)
+    GTEST_SKIP() << "the platform reads no declared icon names on iOS";
+#elif defined(SDL_PLATFORM_ANDROID)
+    {
+        // The program's own icon first, so a run after one that stopped midway starts from it.
+        const std::unique_ptr<SdlPlatform> platform = machinePlatform();
+        platform->window().icon(Icon{});
+        ASSERT_EQ(platform->window().icon(), Icon{});
+        ASSERT_EQ(detail::androidShownIcon(), "");
+
+        platform->window().icon("night");
+        EXPECT_EQ(platform->window().icon(), (Icon{.name = "night"}));
+        EXPECT_EQ(detail::androidShownIcon(), "night") << "the package manager has night's alias enabled";
+    }
+    // Android keeps the icon, so the next platform — Android has one window, so the first is gone — reads it at
+    // startup.
+    const std::unique_ptr<SdlPlatform> next = machinePlatform();
+    EXPECT_EQ(next->window().icon(), (Icon{.name = "night"}));
+
+    next->window().icon(Icon{});
+    EXPECT_EQ(next->window().icon(), Icon{});
+    EXPECT_EQ(detail::androidShownIcon(), "") << "the package manager has the program's own alias enabled";
 #else
     const std::unique_ptr<SdlPlatform> platform = machinePlatform();
     const Icon                         before   = platform->window().icon();

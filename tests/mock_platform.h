@@ -275,7 +275,7 @@ private:
     bool pointerCaptured_ = false;
     bool cursorVisible_ = true;   // host-OS cursor shown by default (matches SdlPlatform)
     Vec2i position_{};            // headless window position (0,0 default)
-    Icon icon_;                   // headless window icon (the empty icon by default)
+    Icon icon_;                   // headless window icon, a name or a picture (the empty icon by default)
     std::vector<Icon> windowIconCalls_;  // every windowIcon(icon) call, in order
     InputSample sample_;
     PixelSize drawable_{640, 576};   // 4× the GB viewport by default

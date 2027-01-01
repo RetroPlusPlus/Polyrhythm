@@ -24,7 +24,7 @@ struct Icon {
     std::string        name = {};  // the built-in icon's name; empty for the program's own icon and for a picture
     int                width  = 0;
     int                height = 0;
-    std::vector<Rgba8> pixels;  // row-major from the top-left
+    std::vector<Rgba8> pixels = {};  // row-major from the top-left
     [[nodiscard]] bool operator==(const Icon&) const = default;
 };
 

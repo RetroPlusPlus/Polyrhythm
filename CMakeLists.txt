@@ -2103,9 +2103,10 @@ if(APPLE)
 endif()
 # On Android a LoadFromPath asset is inside the APK, and the loaders read it through SDL's file stream; the
 # one file that does is compiled there only (src/android_assets.h). The gate every machine thread parks at
-# while the program is off the screen is Android's alone (src/app_lifecycle.h).
+# while the program is off the screen is Android's alone (src/app_lifecycle.h), and so is the launcher's icon by
+# name, an activity alias per icon switched through the package manager (src/android_icon.h).
 if(ANDROID)
-    target_sources(retroppengine PRIVATE src/android_assets.cpp src/app_lifecycle.cpp)
+    target_sources(retroppengine PRIVATE src/android_assets.cpp src/app_lifecycle.cpp src/android_icon.cpp)
 endif()
 
 # ── Custom-shader parameter reflection ────────────────────────────────────────────
@@ -2625,6 +2626,18 @@ if(RETROPP_BUILD_TESTS)
                          -DAAPT2=${RETROPP_ANDROID_AAPT2}
                          -DAPK=${CMAKE_BINARY_DIR}/android/retroppengine-tests.apk
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apk_badging.cmake)
+        # The test program's APK carries its named icons — the launch activity, an alias per icon and each icon's
+        # resources — and hello_world's, a program that declares none, carries no alias (tests/apk_aliases.cmake).
+        set(_retropp_plain_apk "")
+        if(RETROPP_BUILD_EXAMPLES)
+            set(_retropp_plain_apk "-DPLAIN_APK=${CMAKE_BINARY_DIR}/android/retropp-hello-world.apk")
+        endif()
+        add_test(NAME ProgramIcon.ApkCarriesTheNamedIcons
+                 COMMAND ${CMAKE_COMMAND}
+                         -DAAPT2=${RETROPP_ANDROID_AAPT2}
+                         -DAPK=${CMAKE_BINARY_DIR}/android/retroppengine-tests.apk
+                         ${_retropp_plain_apk}
+                         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/apk_aliases.cmake)
     endif()
     # The test program's app bundle carries its version and its home-screen icon, read on the build machine from the
     # built bundle (tests/bundle_plist.cmake).

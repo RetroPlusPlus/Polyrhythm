@@ -28,6 +28,7 @@
 #include <SDL3/SDL_system.h>  // SDL_GetAndroidJNIEnv, SDL_GetAndroidActivity
 #include <jni.h>
 
+#include "android_icon.h"
 #include "app_lifecycle.h"
 #endif
 
@@ -77,6 +78,16 @@ bool setSdlWindowIcon(SDL_Window* window, const Icon& icon) {
 
 // The names of the icons the program declares (retropp_add_program's ALTERNATE_ICONS), in its order, for the message
 // that refuses a name it does not declare.
+#if defined(SDL_PLATFORM_ANDROID)
+std::string declaredIconNames() {
+    std::string names;
+    for (const std::string& name : detail::androidIconNames()) {
+        if (!names.empty()) names += ", ";
+        names += name;
+    }
+    return names.empty() ? std::string{"none"} : names;
+}
+#else
 std::string declaredIconNames() {
     std::string names;
     for (const detail::AlternateIcon& icon : detail::alternateIconNames()) {
@@ -85,6 +96,7 @@ std::string declaredIconNames() {
     }
     return names.empty() ? std::string{"none"} : names;
 }
+#endif
 
 // How long the destructor keeps updating the pads after its stop, and how often: SDL's Switch driver
 // writes a held-back stop on the first update 30 ms after its last write, and closing a pad then waits
@@ -305,6 +317,12 @@ SdlPlatform::SdlPlatform(const EngineConfig& config, Devices devices)
     fullscreen_       = true;
     chromeSuppressed_ = false;
     if (config.window.suppressNativeWindowChrome) suppressNativeWindowChrome(true);
+    // The named icon Android kept from the last run shows on the launcher; the task's card among the recent apps shows
+    // it from the first frame, and icon() reads it from the first tick.
+    if (std::string kept = detail::androidShownIcon(); !kept.empty()) {
+        detail::androidTaskIcon(kept);
+        shownIcon_ = Icon{.name = std::move(kept)};
+    }
 #endif
     // On Linux and Windows the window and its taskbar button show the program's declared icon from the first frame.
     if constexpr (kWindowShowsDeclaredIcon) {
@@ -1286,6 +1304,16 @@ void SdlPlatform::windowIcon(const Icon& icon) {
                                     std::to_string(icon.pixels.size()));
     }
     if (!icon.name.empty()) {
+#if defined(SDL_PLATFORM_ANDROID)
+        // The launcher's icon: the named icon's alias enabled, then the shown one's disabled.
+        const std::vector<std::string>& names = detail::androidIconNames();
+        if (std::find(names.begin(), names.end(), icon.name) == names.end()) {
+            throw std::invalid_argument("Window::icon: no icon named \"" + icon.name +
+                                        "\" is declared; the program declares " + declaredIconNames());
+        }
+        if (detail::androidIcon(icon.name, shownIcon_.name)) shownIcon_ = Icon{.name = icon.name};
+        return;
+#else
         // The rendition the build baked of the declared file.
         const std::span<const std::uint8_t> png = detail::alternateIconPng(icon.name);
         if (png.empty()) {
@@ -1305,6 +1333,7 @@ void SdlPlatform::windowIcon(const Icon& icon) {
 #endif
         if (shown) shownIcon_ = Icon{.name = icon.name};
         return;
+#endif
     }
     if (!empty) {
         if (setSdlWindowIcon(window_, icon)) shownIcon_ = icon;
@@ -1314,10 +1343,14 @@ void SdlPlatform::windowIcon(const Icon& icon) {
     // The Dock tile shows the application's own icon.
     detail::resetDockIcon();
     shownIcon_ = Icon{};
+#elif defined(SDL_PLATFORM_ANDROID)
+    // The program's own icon on the launcher: its alias enabled, then the named icon's disabled. A program that
+    // declares no named icons shows its own there already.
+    if (!detail::androidIconNames().empty() && detail::androidIcon("", shownIcon_.name)) shownIcon_ = Icon{};
 #else
     // On Linux and Windows the program's own icon is the declared one, which the build bakes in. With none declared
-    // there is nothing to put back, and the window keeps the picture it shows. On Android and iOS the program's own
-    // icon is the launcher's, which is what shows.
+    // there is nothing to put back, and the window keeps the picture it shows. On iOS the program's own icon is the
+    // home screen's, which is what shows.
     if constexpr (kWindowShowsDeclaredIcon) {
         if (const std::span<const std::uint8_t> png = detail::programIconPng(); !png.empty()) {
             Icon declared = iconFrom(loadPngFromMemory(png));
